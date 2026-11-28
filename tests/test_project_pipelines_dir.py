@@ -269,6 +269,59 @@ def test_a_motherduck_raw_skips_the_local_state_check(tmp_path: Path, monkeypatc
     assert "DLT_DATA_DIR" not in os.environ
 
 
+class TestMotherDuckCarryOver:
+    """#524: an md: raw can't be checked, so the plan rests on dlt's restore setting."""
+
+    def _dirs(self, tmp_path: Path) -> tuple[Path, Path]:
+        shared = tmp_path / "shared"
+        (shared / "github").mkdir(parents=True)
+        (shared / "github" / "state.json").write_text('{"_version_hash": "abc"}')
+        return tmp_path / "project", shared
+
+    def test_restore_on_leaves_it_to_dlt(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "true")
+        project, shared = self._dirs(tmp_path)
+        plan = ps.plan_motherduck_carry_over("github", project, shared)
+        assert plan.action is ps.CarryOver.RESTORE_FROM_DESTINATION
+
+    def test_restore_off_copies_with_a_warning(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
+        project, shared = self._dirs(tmp_path)
+        plan = ps.plan_motherduck_carry_over("github", project, shared)
+        assert plan.action is ps.CarryOver.COPY_UNVERIFIED
+        assert "restore_from_destination is off" in plan.reason
+
+    def test_existing_project_state_is_kept(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
+        project, shared = self._dirs(tmp_path)
+        (project / "github").mkdir(parents=True)
+        assert ps.plan_motherduck_carry_over("github", project, shared).action is ps.CarryOver.NOT_NEEDED
+
+    def test_runner_copies_shared_state_for_an_md_raw_with_restore_off(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated: Path
+    ) -> None:
+        import tycoon.utils.console as console
+
+        warnings: list[str] = []
+        monkeypatch.setattr(console, "warn", warnings.append)
+        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
+        a = _project(tmp_path, "project_a", monkeypatch)
+        shared = ps.shared_pipelines_dir() / "github"
+        shared.mkdir(parents=True)
+        (shared / "state.json").write_text('{"_version_hash": "abc"}')
+
+        def no_check(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("plan_carry_over must not read an md: raw target")
+
+        monkeypatch.setattr(ps, "plan_carry_over", no_check)
+        with runner._project_dlt_state("github", "raw_github", "md:raw"):
+            pass
+
+        assert (ps.project_pipelines_dir(a.root) / "github" / "state.json").is_file()
+        assert (shared / "state.json").is_file()
+        assert any("restore_from_destination is off" in w for w in warnings)
+
+
 class TestDoctor:
     def _messages(self, monkeypatch: pytest.MonkeyPatch, cfg: TycoonConfig) -> list[tuple[str, str]]:
         from tycoon.commands import doctor
