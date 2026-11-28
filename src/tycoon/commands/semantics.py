@@ -5,8 +5,8 @@ Two subcommands:
 * ``scaffold`` — read marts from the warehouse, write
   ``dbt_project/semantic/osi.yaml``. Conservative dial: scaffold
   datasets + dimensional fields only, no metrics.
-* ``doctor`` — validate the generated YAML against the vendored OSI
-  v0.1.1 JSON Schema. Hard exit code (CI-friendly).
+* ``doctor`` — validate the generated YAML against the vendored Apache
+  Ossie JSON Schema. Hard exit code (CI-friendly).
 
 dbt MetricFlow remains the source of truth; OSI is a portable
 *published view* downstream consumers (Snowflake Cortex, ThoughtSpot,
@@ -23,6 +23,7 @@ from tycoon.config import config
 from tycoon.motherduck import require_motherduck_token
 from tycoon.project import TransformationTool
 from tycoon.scaffolding.osi_generator import (
+    OSI_VERSION,
     scaffold_osi,
     validate_osi_yaml,
 )
@@ -71,7 +72,7 @@ def scaffold(
         ),
     ),
 ) -> None:
-    """Generate an OSI v0.1.1 YAML from the warehouse's marts.
+    """Generate an Apache Ossie (OSI) YAML from the warehouse's marts.
 
     Looks for tables prefixed `mart_`, `fct_`, `dim_`, `obt_` in any
     non-system schema of the warehouse, a local DuckDB file or a
@@ -134,7 +135,7 @@ def doctor(
         help="OSI YAML to validate. Default: <dbt_project_dir>/semantic/osi.yaml.",
     ),
 ) -> None:
-    """Validate an OSI YAML against the vendored v0.1.1 JSON Schema.
+    """Validate an OSI YAML against the vendored Apache Ossie JSON Schema.
 
     Exits 0 on schema-valid, 1 on any validation error. Uses a vendored
     schema file — no network access needed.
@@ -150,7 +151,7 @@ def doctor(
 
     errors = validate_osi_yaml(osi_path)
     if not errors:
-        success(f"{osi_path} is valid OSI v0.1.1.")
+        success(f"{osi_path} is valid Apache Ossie {OSI_VERSION}.")
         raise typer.Exit(0)
 
     error(f"{osi_path} has {len(errors)} validation error(s):")
@@ -172,7 +173,7 @@ def run_osi_check(path: Path | None = None) -> int:
 
     errors = validate_osi_yaml(osi_path)
     if not errors:
-        success(f"OSI: {osi_path} is valid OSI v0.1.1.")
+        success(f"OSI: {osi_path} is valid Apache Ossie {OSI_VERSION}.")
         return 0
 
     warn(f"OSI: {osi_path} has {len(errors)} validation error(s) — run `tycoon semantics doctor` for details.")
