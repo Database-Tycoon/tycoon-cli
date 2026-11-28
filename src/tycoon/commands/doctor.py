@@ -79,7 +79,8 @@ def _check_project_venv() -> None:
     Purely informational either way: doesn't affect doctor's overall
     pass/fail.
     """
-    from tycoon.venv import venv_path
+    from tycoon.constants import DEFAULT_SETUP_PYTHON
+    from tycoon.venv import is_supported_version, venv_path, venv_python_version
 
     target = venv_path(config.root)
     if not target.exists():
@@ -104,6 +105,17 @@ def _check_project_venv() -> None:
             f"or run it directly with `{venv_tycoon}`."
         )
     elif _venv_runs_python(target):
+        venv_python = venv_python_version(target)
+        if venv_python is not None and not is_supported_version(venv_python):
+            supported = f">={_fmt_ver(_MIN_PYTHON)},<{_fmt_ver(_MAX_PYTHON_EXCLUSIVE)}"
+            warn(
+                f"Project environment: {target} is on Python {_fmt_ver(venv_python)}, outside tycoon's "
+                f"supported range ({supported}), so tycoon can't be installed into it and runs from "
+                f"{running_prefix}. Built-in sources and dbt keep working this way, but catalog sources "
+                f"need tycoon in this .venv. Run `tycoon setup --python {DEFAULT_SETUP_PYTHON} --force` to "
+                f"rebuild it on Python {DEFAULT_SETUP_PYTHON}, which re-resolves this project's dependencies."
+            )
+            return
         if (config.root / "pyproject.toml").is_file():
             next_step = "run `uv add database-tycoon` here"
         else:

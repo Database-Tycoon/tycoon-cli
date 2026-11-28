@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file. The format 
 ### Fixed
 
 - **`tycoon doctor` warns when a project's dlt state can't be kept per project** ([#524][]). In a project whose `.tycoon/dlt` can't be written, such as a read-only checkout, runs fall back to dlt's shared `~/.dlt/pipelines`, but doctor still printed `OK dlt state: kept per project`. Doctor now runs the same write check as a run and prints a WARN naming the directory, the reason, and the shared directory the runs use, for a local raw database and for a MotherDuck one. To make that check, doctor creates an empty `.tycoon/dlt/pipelines` when it is missing, as the next run would.
+- **`tycoon doctor` no longer suggests `uv add database-tycoon` for a `.venv` on an unsupported Python** ([#524][]). A working `.venv` on Python 3.11 or 3.14 with tycoon installed elsewhere was told to run `uv add database-tycoon`, which can't resolve against tycoon's `>=3.12,<3.14`. Doctor now reads the version from `.venv/pyvenv.cfg`, names it and the supported range, and suggests `tycoon setup --python 3.13 --force`, which rebuilds the `.venv` and re-resolves the project's dependencies. A `.venv` on 3.12 or 3.13, or one whose `pyvenv.cfg` has no readable version, gets the same advice as before.
 
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
 
