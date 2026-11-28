@@ -509,6 +509,11 @@ def validate_osi_yaml(yaml_path: Path) -> list[str]:
     except yaml.YAMLError as exc:
         return [f"YAML parse error: {exc}"]
 
+    from tycoon.scaffolding.osi_upgrade import is_legacy_osi, legacy_message
+
+    if is_legacy_osi(body):
+        return [legacy_message(yaml_path)]
+
     schema = json.loads(osi_schema_path().read_text())
     validator = Draft202012Validator(schema)
     errors = sorted(validator.iter_errors(body), key=lambda e: e.path)

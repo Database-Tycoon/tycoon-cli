@@ -113,6 +113,17 @@ A future tycoon may preserve metrics + relationships across re-runs.
 For v0.1.6, the rule is binary: sentinel = regenerable, no sentinel =
 yours.
 
+## Upgrading a file from OSI 0.1.1
+
+Files written before v0.2.6 use OSI 0.1.1, which Ossie converters reject, and
+`tycoon semantics doctor` says so. Run `tycoon semantics scaffold`:
+
+- A file that still has the sentinel is regenerated in the current format, as on any re-run.
+- A file without the sentinel is upgraded in place. Datasets, metrics and
+  relationships are kept, `custom_extensions` become `nonportable_extensions`,
+  and YAML comments are dropped (the command says how many). A file with more
+  than one semantic model is left unchanged with an error; split it first.
+
 ## Auto-regenerate after every dbt build
 
 Useful once you've stabilized your metric definitions:
