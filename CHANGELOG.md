@@ -1,5 +1,13 @@
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **The CI risk check fails when the base branch has no `check_ci_risks.py`** ([#523][]). The check runs the script from the PR's base commit so a PR cannot edit the rules that judge it, but when the base had no copy it ran the PR's own, which a PR could replace with an empty checker. The step now fails with an error asking for a rebase onto a branch that has the script. For contributors; installing tycoon from PyPI is unaffected.
+
+[#523]: https://github.com/Database-Tycoon/tycoon-cli/issues/523
+
 ## [0.2.5] - 2026-11-20
 
 ### Added
