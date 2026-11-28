@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file. The format 
 ### Fixed
 
 - **`tycoon data schema --schema` no longer blames the pattern when no database could be read** ([#524][]). When the database was missing, or the MotherDuck connection failed, the WARN row was followed by `No tables in a schema matching '<pattern>'`, which pointed at the pattern when the database was the problem. That line now prints only when at least one database was read and none of them had a matching table.
+- **`tycoon fire --run <history id>` no longer shows the previous run for a transform that captured nothing** ([#524][]). When `run_results.json` was stale, `tycoon data transform` skipped the capture but still recorded the run in `tycoon data history`, and `fire --run` with that history id showed the failures of the previous run of the same command if it had been captured in the last 10 minutes. A capture now matches a history id only when no other dbt run was recorded between the two, so that id reports `No run found` instead.
 
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
 
