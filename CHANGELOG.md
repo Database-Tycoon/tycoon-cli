@@ -1,5 +1,13 @@
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`tycoon doctor` warns when a project's dlt state can't be kept per project** ([#524][]). In a project whose `.tycoon/dlt` can't be written, such as a read-only checkout, runs fall back to dlt's shared `~/.dlt/pipelines`, but doctor still printed `OK dlt state: kept per project`. Doctor now runs the same write check as a run and prints a WARN naming the directory, the reason, and the shared directory the runs use, for a local raw database and for a MotherDuck one. To make that check, doctor creates an empty `.tycoon/dlt/pipelines` when it is missing, as the next run would.
+
+[#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
+
 ## [0.2.5] - 2026-11-20
 
 ### Added

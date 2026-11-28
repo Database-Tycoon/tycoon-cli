@@ -251,6 +251,24 @@ def _write_self_ignoring_gitignore(directory: Path) -> None:
         gitignore.write_text("# Created by tycoon: per-project dlt state, never commit it.\n*\n")
 
 
+def project_pipelines_write_error(project_root: Path) -> OSError | None:
+    """Why the project's pipelines directory can't hold dlt state, or ``None`` when it can.
+
+    Creates the directory and writes a throwaway file in it. A run and
+    ``tycoon doctor`` both ask here, so doctor reports the fallback to the
+    shared directory exactly when a run would take it.
+    """
+    pipelines = project_pipelines_dir(project_root)
+    try:
+        pipelines.mkdir(parents=True, exist_ok=True)
+        _write_self_ignoring_gitignore(project_dlt_data_dir(project_root))
+        with tempfile.TemporaryFile(dir=pipelines):
+            pass
+    except OSError as exc:
+        return exc
+    return None
+
+
 @contextmanager
 def project_pipelines_env(project_root: Path) -> Iterator[Path | None]:
     """Point dlt at the project's own pipelines directory for the duration.

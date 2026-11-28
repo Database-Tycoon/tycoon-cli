@@ -77,6 +77,7 @@ For a project that ingests with dlt, reports where each source's dlt state lives
 - `dlt state for '<source>': the next run will start fresh instead of copying <shared dir>, because <reason>.` This project has never loaded that dataset.
 - `WARN dlt state for '<source>': the next run will copy its state, unverified, from <shared dir>, because <reason>.` Nothing to check it against. Check the row counts after that run if another project uses the same source name.
 - `WARN dlt state: DLT_DATA_DIR is set to <dir>, ...` You chose the directory, so tycoon leaves it alone. Projects that share it share incremental state.
+- `WARN dlt state: couldn't write <project>/.tycoon/dlt (<reason>), so runs keep their dlt state in <shared dir> as before. ...` The project directory is read-only, so runs fall back to dlt's shared directory and same-named sources in other projects share incremental state. Set `DLT_DATA_DIR` to a writable directory to keep it apart. Doctor finds this out the way a run does, by creating `.tycoon/dlt/pipelines` if it is missing and writing a temporary file there.
 
 Purely informational: doesn't affect doctor's overall pass/fail.
 

@@ -344,6 +344,15 @@ def _check_dlt_state() -> None:
             f"{project_dir}. Projects that share that directory share incremental state for same-named sources."
         )
         return
+    write_error = ps.project_pipelines_write_error(config.root)
+    if write_error is not None:
+        warn(
+            f"dlt state: couldn't write {ps.project_dlt_data_dir(config.root)} "
+            f"({write_error.strerror or write_error}), so runs keep their dlt state in "
+            f"{ps.shared_pipelines_dir()} as before. Projects that share that directory share incremental "
+            "state for same-named sources. Set DLT_DATA_DIR to a writable directory to keep it per project."
+        )
+        return
     if config.raw_is_motherduck:
         info("dlt state: skipped, the raw database is on MotherDuck.")
         return
