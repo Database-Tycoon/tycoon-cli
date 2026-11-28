@@ -1,9 +1,10 @@
 # Export marts as portable OSI YAML
 
-If you want consumers outside dbt — Snowflake Cortex, ThoughtSpot,
-RelationalAI, or any future tool that reads the [Open Semantic
-Interchange](https://open-semantic-interchange.org/) format — to consume
-your warehouse semantics, OSI is the published view. dbt MetricFlow
+If you want consumers outside dbt (Snowflake Cortex, ThoughtSpot,
+RelationalAI, or any future tool that reads the [Apache
+Ossie](https://ossie.apache.org/) format, formerly Open Semantic
+Interchange or OSI) to consume your warehouse semantics, OSI is the
+published view. dbt MetricFlow
 stays the source of truth; OSI is the regenerable export.
 
 ## TL;DR
@@ -18,7 +19,7 @@ tycoon semantics scaffold
 # 3. Edit metrics + relationships by hand (the scaffold leaves these empty).
 $EDITOR dbt_project/semantic/osi.yaml
 
-# 4. Validate against the OSI v0.1.1 schema before shipping.
+# 4. Validate against the Apache Ossie 0.3.0.dev0 schema before shipping.
 tycoon semantics doctor
 ```
 
@@ -66,30 +67,33 @@ your warehouse:
 
 Tycoon doesn't scaffold metrics or relationships — those are SQL
 expressions and join definitions tycoon can't reasonably guess.
-Add them under the `semantic_model` block:
+Add them at the root of the document, next to `datasets`:
 
 ```yaml
-semantic_model:
-  - name: my-project
-    datasets: [...]                # tycoon-generated
-    metrics:
-      - name: total_revenue
-        expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: SUM(mart_orders.total_amount)
-      - name: paid_order_count
-        expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: COUNT(CASE WHEN mart_orders.is_paid THEN 1 END)
-    relationships:
-      - name: orders_to_customer
-        from: mart_orders
-        to: dim_customer
-        from_columns: [customer_id]
-        to_columns: [id]
+version: 0.3.0.dev0
+name: my-project
+datasets: [...]                # tycoon-generated
+metrics:
+  - name: total_revenue
+    expression:
+      dialects:
+        - dialect: ANSI_SQL
+          expression: SUM(mart_orders.total_amount)
+  - name: paid_order_count
+    expression:
+      dialects:
+        - dialect: ANSI_SQL
+          expression: COUNT(CASE WHEN mart_orders.is_paid THEN 1 END)
+relationships:
+  - name: orders_to_customer
+    from: mart_orders
+    to: dim_customer
+    from_columns: [customer_id]
+    to_columns: [id]
 ```
+
+Metric expressions at the root name fields as `dataset.field`, and
+`from_columns` and `to_columns` name fields of the two datasets.
 
 ## Preserving your edits across re-runs
 
@@ -128,7 +132,7 @@ when you're confident the Conservative scaffold matches your project.
 
 ```bash
 tycoon semantics doctor
-# ✓ /Users/me/proj/dbt_project/semantic/osi.yaml is valid OSI v0.1.1.
+# ✓ /Users/me/proj/dbt_project/semantic/osi.yaml is valid Apache Ossie 0.3.0.dev0.
 ```
 
 Exits 0 on success, 1 on any schema violation. Use in CI:
