@@ -223,6 +223,41 @@ def plan_carry_over(
     )
 
 
+def plan_motherduck_carry_over(pipeline_name: str, project_pipelines: Path, shared_pipelines: Path) -> StatePlan:
+    """``plan_carry_over`` for a raw database on MotherDuck.
+
+    The stored state there can't be checked without connecting, which
+    could start a browser sign-in, so the plan rests on dlt's restore
+    setting alone: with it on, dlt restores the project's own state from
+    MotherDuck; with it off, the shared state is copied as the local path
+    does when it can't verify.
+    """
+    shared = shared_pipelines / pipeline_name
+    project = project_pipelines / pipeline_name
+
+    def plan(action: CarryOver, reason: str) -> StatePlan:
+        return StatePlan(pipeline_name, action, reason, shared, project)
+
+    if project.exists():
+        return plan(CarryOver.NOT_NEEDED, "the project already has its own dlt state")
+    if not (shared / "state.json").is_file():
+        return plan(CarryOver.NOT_NEEDED, "there is no shared dlt state to carry over")
+    try:
+        restores = restores_from_destination(pipeline_name)
+    except Exception:
+        restores = False
+    if restores:
+        return plan(
+            CarryOver.RESTORE_FROM_DESTINATION,
+            "the raw database is on MotherDuck, so dlt restores this project's own state from it instead",
+        )
+    return plan(
+        CarryOver.COPY_UNVERIFIED,
+        "the raw database is on MotherDuck and restore_from_destination is off or unreadable, so the "
+        "shared state is copied as is, which is what the run would have used before",
+    )
+
+
 def carry_over(plan: StatePlan) -> None:
     """Copy the shared working directory into the project when the plan says so.
 

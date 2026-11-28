@@ -1,5 +1,13 @@
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **The first run on a MotherDuck raw database keeps its dlt state when `restore_from_destination` is off** ([#524][]). Since v0.2.5 each project keeps its own dlt state, and the first run after upgrading decides whether to copy the shared state. With a raw database on MotherDuck, tycoon skipped that decision and left it to dlt to restore state from MotherDuck. With `restore_from_destination` off, the run started fresh instead, and an append resource could load its rows a second time. The run now copies the shared state as is and warns, as it already did for a local raw database it couldn't check. tycoon still never connects to MotherDuck to make this decision.
+
+[#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
+
 ## [0.2.5] - 2026-11-20
 
 ### Added
