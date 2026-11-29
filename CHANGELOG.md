@@ -1,5 +1,11 @@
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **The description in a generated `osi.yaml` no longer promises to keep hand-edited metrics** ([#548][]). It said metrics and relationships added by hand would be preserved on regenerate while the first-line sentinel stayed in place. The opposite was true: with the sentinel there, the next `tycoon semantics scaffold`, including the one after `tycoon data transform`, rewrote the whole file and dropped them. The description now says to remove the sentinel before editing by hand. Existing files keep the old text until they are regenerated.
+
 ## [0.2.5] - 2026-11-20
 
 ### Added
@@ -51,6 +57,7 @@ All notable changes to this project will be documented in this file. The format 
 - **`--help` no longer shows literal RST double backticks** ([#443][]). Help text comes from command docstrings, and several of them used RST double-backtick markup, which `--help` prints as-is. `tycoon setup`, `tycoon data sources add`, `tycoon data clean`, `tycoon docs`, `tycoon doctor`, `tycoon notify`, `tycoon observability`, `tycoon register` and `tycoon schedule` now use single backticks. A test walks every registered command and fails if a help text, short help, epilog or option help contains a double backtick.
 - **A Google Sheets run no longer opens a browser sign-in when given the wrong key file** ([#349][]). The run shim passed any JSON at `credentials_path` to dlt, which reads an OAuth client file as interactive credentials and opens a browser, so cron and CI runs hung. A path that isn't a file used to pass no credentials at all, with the same result. The shim now stops with an error that names the file and says how to create a service-account key. A blank path still falls back to dlt's own credential lookup. Projects that added the source earlier pick up the new shim when the source is reinstalled.
 
+[#548]: https://github.com/Database-Tycoon/tycoon-cli/issues/548
 [#349]: https://github.com/Database-Tycoon/tycoon-cli/issues/349
 [#526]: https://github.com/Database-Tycoon/tycoon-cli/issues/526
 [#510]: https://github.com/Database-Tycoon/tycoon-cli/issues/510
