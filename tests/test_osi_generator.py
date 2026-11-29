@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from tycoon.scaffolding.osi_generator import (
+    GENERATED_DESCRIPTION,
     OSI_VERSION,
     SENTINEL_PREFIX,
     osi_schema_path,
@@ -125,6 +126,21 @@ class TestSentinelGuard:
         assert result.skipped_due_to_sentinel is False
         # User comment is gone — file was regenerated.
         assert "# user note" not in out.read_text()
+
+    def test_description_matches_what_a_re_run_does_to_hand_edits(self, warehouse, tmp_path):
+        out = tmp_path / "osi.yaml"
+        scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
+        body = yaml.safe_load(out.read_text())
+        model = body["semantic_model"][0]
+        assert model["description"] == GENERATED_DESCRIPTION
+        # Follow the old advice: add a metric and keep the sentinel.
+        model["metrics"] = [{"name": "revenue"}]
+        out.write_text(out.read_text().splitlines()[0] + "\n" + yaml.dump(body, sort_keys=False))
+        scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
+        assert yaml.safe_load(out.read_text())["semantic_model"][0]["metrics"] == []
+        # So the description must send the reader to the sentinel, not promise to keep the edit.
+        assert "Remove the first-line sentinel" in GENERATED_DESCRIPTION
+        assert "preserve" not in GENERATED_DESCRIPTION
 
     def test_re_run_without_sentinel_skips(self, warehouse, tmp_path):
         out = tmp_path / "osi.yaml"
