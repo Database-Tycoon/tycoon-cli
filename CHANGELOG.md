@@ -1,5 +1,13 @@
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **The city opens framed on the whole city** ([#386][]). The opening camera used to size itself from the flat footprint of the catalog, so a real catalog could open as a thin strip of buildings in a frame of grass with its tallest towers cut off at the top. The opening view is now fitted to the city in three dimensions, rooftop spires and usage beacons included, with a small margin. It refits when the window is resized until you move the camera, and `H` or `Home` returns to it. It follows an `R` refresh to a changed catalog, and `H` pressed in the second after a drag lands on it rather than drifting with the drag's inertia. The fit frames the full canvas, so the always-on legend can still cover part of the city at some window sizes; that is a follow-up.
+
+[#386]: https://github.com/Database-Tycoon/tycoon-cli/issues/386
+
 ## [0.2.5] - 2026-11-20
 
 ### Added
