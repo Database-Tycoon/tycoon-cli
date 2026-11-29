@@ -186,7 +186,8 @@ class TestValidation:
         model = {"name": "x", "datasets": [{"name": "d", "source": "a.b.c"}]}
         out.write_text(yaml.dump({"version": "0.1.1", "semantic_model": [model]}))
         errors = validate_osi_yaml(out)
-        assert any("semantic_model" in e for e in errors)
+        assert len(errors) == 1
+        assert "OSI 0.1.1 format" in errors[0]
 
     def test_generated_document_puts_the_model_at_the_root(self, warehouse, tmp_path):
         out = tmp_path / "osi.yaml"
