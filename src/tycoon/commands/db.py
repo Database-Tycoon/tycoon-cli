@@ -126,14 +126,15 @@ def schema(
     header("Database Schema")
 
     rows: list[SchemaRow] = []
-    shown = 0
+    shown: list[int] = []
     for db_path, label, target in databases:
         if db_path is None:
             md_rows, count = _motherduck_schema_rows(target, label, schema_pattern, include_dlt, exact)
         else:
             md_rows, count = _local_schema_rows(db_path, f"{label} database", schema_pattern, include_dlt)
         rows.extend(md_rows)
-        shown += count
+        if count is not None:
+            shown.append(count)
 
     data_dir = config.data_dir
     seen = {p.resolve() for p in (raw_db, local_db) if p is not None}
@@ -146,10 +147,11 @@ def schema(
                 continue
             file_rows, count = _local_schema_rows(db_file, db_file.name, schema_pattern, include_dlt)
             rows.extend(file_rows)
-            shown += count
+            if count is not None:
+                shown.append(count)
 
     console.print(status_table(rows, title="Database Schema"))
-    if schema_pattern is not None and shown == 0:
+    if schema_pattern is not None and shown and not any(shown):
         warn(f"No tables in a schema matching '{schema_pattern}'.")
 
 
