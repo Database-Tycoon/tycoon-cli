@@ -140,6 +140,24 @@ Keep entries parallel in grammar and level of detail.
 
 Do not create a category for a single entry when a simple list would be clearer.
 
+## Release pages
+
+Each release has a long-form page at `docs/releases/v<ver>.md`. It stays published after the tag, so write it as a record of what shipped, not of the state before the release. Use this structure, in this order:
+
+1. `# v<ver>`
+2. `_Released: YYYY-MM-DD_`. Keep it as `_Released: TBD_` until the date-set commit; the publish workflow refuses to release a page that still says `TBD`.
+3. `Headline: **<name>**.` The maintainer names the release.
+4. One to three paragraphs for a user deciding whether to upgrade. A claim must hold for every surface it names (CLI, city, docs).
+5. `## Landed`: one bold outcome per entry with its issue link, matching the `CHANGELOG.md` entry. Group entries under `###` headings only when it helps scanning.
+6. `## Upgrading from <previous version>`: what users must do. When there is nothing, keep the section and write "No action needed."
+7. `## Known limitations`: gaps and accepted defects in this release, each with an issue link, such as a feature that landed in the CLI but not yet in the city. When there are none, keep the section and write "None known."
+8. `## For contributors`: only when the contributor workflow changed.
+9. `## What's next`: the themes of the next milestone, linked to it. No dates.
+
+Pre-release material, such as a QA report with open findings or a pending sign-off, goes in the release PR description, not on the page. It describes a state that is over once the release ships.
+
+Adding the page also means adding it to the Releases nav in `mkdocs.yml` and updating the "current release" line in `docs/releases/index.md`; see step 3 of the release process in `CONTRIBUTING.md`.
+
 ## Evidence and claims
 
 Do not claim that a release is faster, safer, or more reliable without evidence.
