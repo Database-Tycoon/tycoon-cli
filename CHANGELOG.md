@@ -9,9 +9,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Security
 
+- **The CI risk check fails when the base branch has no `check_ci_risks.py`** ([#523][]). The check runs the script from the PR's base commit so a PR cannot edit the rules that judge it, but when the base had no copy it ran the PR's own, which a PR could replace with an empty checker. The step now fails with an error asking for a rebase onto a branch that has the script. For contributors; installing tycoon from PyPI is unaffected.
 - **`tycoon init` in an existing repository now ignores secret files** ([#494][]). When the project already had a `.gitignore`, `init` skipped it, so `.env`, `.dlt/secrets.toml` and `profiles.yml` files stayed trackable and a later `git add .` could commit credentials. `init` now appends whichever of those rules are missing, under an `# Added by tycoon` comment, and leaves the existing lines alone. Running it again adds nothing. `tycoon init --upgrade` adds the missing rules to an existing project the same way. A `profiles.yml` rule you wrote yourself is never undercut: tycoon adds its `!dbt_project/profiles.yml` exception only when it adds the blanket rule in the same edit.
 
 [#494]: https://github.com/Database-Tycoon/tycoon-cli/issues/494
+[#523]: https://github.com/Database-Tycoon/tycoon-cli/issues/523
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
 
 ## [0.2.5] - 2026-11-20
