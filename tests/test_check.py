@@ -291,6 +291,65 @@ class TestProjectVenvCheck:
         assert "empty or broken" not in combined
         assert f"uv pip install --python {venv} database-tycoon" in combined
 
+    def _venv_on(self, tmp_path, cfg_line):
+        """A venv whose interpreter is present and whose pyvenv.cfg holds ``cfg_line``."""
+        venv = tmp_path / ".venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "bin" / "python").touch()
+        (venv / "pyvenv.cfg").write_text(f"home = /usr/bin\n{cfg_line}\n")
+        return venv
+
+    @pytest.mark.parametrize(
+        ("cfg_line", "label"),
+        [
+            ("version_info = 3.11.13", "3.11"),
+            ("version_info = 3.14.6", "3.14"),
+            ("version = 3.11.9", "3.11"),
+        ],
+    )
+    def test_venv_on_unsupported_python_points_at_setup(self, monkeypatch, tmp_path, capsys, cfg_line, label):
+        """gh-524: `uv add database-tycoon` can't resolve in a .venv on 3.11
+        or 3.14, so the advice has to be a rebuild on a supported Python. uv
+        writes `version_info` to pyvenv.cfg, the stdlib venv writes `version`."""
+        import sys
+
+        from tycoon.commands import doctor
+
+        self._patch_config(monkeypatch, tmp_path)
+        venv = self._venv_on(tmp_path, cfg_line)
+        monkeypatch.setattr(sys, "prefix", str((tmp_path / "uv-tool-env").resolve()))
+        monkeypatch.setenv("COLUMNS", "500")
+
+        doctor._check_project_venv()
+        captured = capsys.readouterr()
+        combined = " ".join((captured.out + captured.err).split())
+        assert f"{venv} is on Python {label}, outside tycoon's supported range (>=3.12,<3.14)" in combined
+        assert "tycoon setup --python 3.13 --force" in combined
+        assert "uv add database-tycoon" not in combined
+        assert "uv pip install" not in combined
+        assert "empty or broken" not in combined
+
+    @pytest.mark.parametrize("cfg_line", ["version_info = 3.12.0", "version_info = 3.13.4", "version_info = soon", ""])
+    def test_venv_on_supported_or_unknown_python_keeps_the_install_advice(
+        self, monkeypatch, tmp_path, capsys, cfg_line
+    ):
+        """A pyvenv.cfg that names a supported Python, or none doctor can read, changes nothing."""
+        import sys
+
+        from tycoon.commands import doctor
+
+        self._patch_config(monkeypatch, tmp_path)
+        self._venv_on(tmp_path, cfg_line)
+        monkeypatch.setattr(sys, "prefix", str((tmp_path / "uv-tool-env").resolve()))
+        monkeypatch.setenv("COLUMNS", "500")
+
+        doctor._check_project_venv()
+        captured = capsys.readouterr()
+        combined = " ".join((captured.out + captured.err).split())
+        assert "uv add database-tycoon" in combined
+        assert "outside tycoon's supported range" not in combined
+        assert "tycoon setup" not in combined
+
     @pytest.mark.parametrize("shape", ["plain_file", "dangling_symlink", "no_interpreter"])
     def test_unusable_venv_is_still_broken(self, monkeypatch, tmp_path, capsys, shape):
         """Only a .venv that can't run Python keeps the rebuild advice."""
