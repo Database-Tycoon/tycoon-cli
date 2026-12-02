@@ -197,7 +197,16 @@ def _invocation_for_history_id(metadata_db: Path, prefix: str) -> list[str]:
         return []
     earliest = event.timestamp - _EVENT_CAPTURE_WINDOW
     candidates = [(at, inv) for inv, at in rows if at is not None and earliest <= at <= event.timestamp]
-    return [max(candidates)[1]] if candidates else []
+    if not candidates:
+        return []
+    at, invocation_id = max(candidates)
+    # A transform that skips the capture (stale run_results.json) still writes
+    # its event. Another event after the candidate's capture means the capture
+    # belongs to that earlier transform, not to this one.
+    others = (e.timestamp for e in events if isinstance(e, DbtRunCompleted) and e.event_id != event.event_id)
+    if any(at < other < event.timestamp for other in others):
+        return []
+    return [invocation_id]
 
 
 def _resolve_run(metadata_db: Path, ref: str) -> str | None:

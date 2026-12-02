@@ -55,10 +55,15 @@ def _count_detail(count: int | None) -> str:
 
 def _local_schema_rows(
     db_path: Path, label: str, schema_pattern: str | None, include_dlt: bool
-) -> tuple[list[SchemaRow], int]:
+) -> tuple[list[SchemaRow], int | None]:
+    """Schema rows for a local DuckDB file, and how many tables they list.
+
+    The count is ``None`` when the file is missing, which is not the same
+    as a database that was read and had nothing to show.
+    """
     size = db_file_size_mb(db_path)
     if size is None:
-        return [(label, "WARN", "not found")], 0
+        return [(label, "WARN", "not found")], None
     tables, hidden_dlt = _select_tables(get_tables(db_path), schema_pattern, include_dlt)
     rows = [(label, "OK", f"{size:.1f} MB")]
     rows.extend(_table_rows(tables, hidden_dlt, lambda t: _count_detail(get_row_count(db_path, t[0], t[1]))))
@@ -79,12 +84,13 @@ def _motherduck_schema_rows(
     schema_pattern: str | None = None,
     include_dlt: bool = False,
     exact: bool = False,
-) -> tuple[list[SchemaRow], int]:
+) -> tuple[list[SchemaRow], int | None]:
     """Schema rows for a MotherDuck database, read over one connection.
 
     Row counts come from the catalog's estimate unless ``exact`` is set.
     Filtering happens first, so --exact runs count(*) only on the tables
-    that are shown.
+    that are shown. The table count is ``None`` when the database could
+    not be read.
     """
     try:
         con = duckdb.connect(target)
@@ -116,5 +122,5 @@ def _motherduck_schema_rows(
         finally:
             con.close()
     except duckdb.Error as exc:
-        return [(f"{label} database", "WARN", f"MotherDuck {display_target(target)}: {redact_secrets(str(exc))}")], 0
+        return [(f"{label} database", "WARN", f"MotherDuck {display_target(target)}: {redact_secrets(str(exc))}")], None
     return rows, len(tables)

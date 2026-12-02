@@ -489,6 +489,43 @@ class TestSchemaFilters:
         assert result.exit_code == 0, result.stdout
         assert "No tables in a schema matching 'nope'" in result.stdout
 
+    def test_missing_database_does_not_blame_the_pattern(self, tmp_path, monkeypatch, cli_runner):
+        """gh-524: nothing was read, so "no match" would point at the wrong cause."""
+        self._setup(tmp_path, monkeypatch)
+        (tmp_path / "data" / "raw.duckdb").unlink()
+        result = cli_runner.invoke(app, ["data", "schema", "--raw", "--schema", "raw_*"])
+        assert result.exit_code == 0, result.stdout
+        assert "WARN" in result.stdout
+        assert "not found" in result.stdout
+        assert "No tables in a schema matching" not in result.stdout
+
+    def test_failed_motherduck_connection_does_not_blame_the_pattern(self, tmp_path, monkeypatch, cli_runner):
+        from tycoon.config import TycoonConfig
+
+        self._setup(tmp_path, monkeypatch)
+        (tmp_path / "tycoon.yml").write_text("name: test\nsources: {}\ndatabase:\n  warehouse: 'md:x'\n")
+        monkeypatch.setattr("tycoon.commands.db.config", TycoonConfig(project_root=tmp_path))
+        monkeypatch.setenv("MOTHERDUCK_TOKEN", "not-a-real-token")
+
+        def failing_connect(database: str = ":memory:", **kwargs):
+            raise duckdb.IOException("connection refused")
+
+        monkeypatch.setattr(duckdb, "connect", failing_connect)
+        result = cli_runner.invoke(app, ["data", "schema", "--warehouse", "--schema", "main_marts"])
+        assert result.exit_code == 0, result.stdout
+        assert "WARN" in result.stdout
+        assert "connection refused" in result.stdout
+        assert "No tables in a schema matching" not in result.stdout
+
+    def test_no_match_still_warns_when_another_database_is_missing(self, tmp_path, monkeypatch, cli_runner):
+        """The raw database was read and has no such schema, so the line still applies."""
+        self._setup(tmp_path, monkeypatch)
+        (tmp_path / "data" / "warehouse.duckdb").unlink()
+        result = cli_runner.invoke(app, ["data", "schema", "--schema", "nope"])
+        assert result.exit_code == 0, result.stdout
+        assert "not found" in result.stdout
+        assert "No tables in a schema matching 'nope'" in result.stdout
+
     def test_raw_shows_only_the_raw_database(self, tmp_path, monkeypatch, cli_runner):
         self._setup(tmp_path, monkeypatch)
         result = cli_runner.invoke(app, ["data", "schema", "--raw"])

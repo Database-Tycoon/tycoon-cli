@@ -126,6 +126,12 @@ _GITIGNORE_DBT_PROFILE_EXCEPTION = """\
 !dbt_project/profiles.yml
 """
 
+# The secret rules from _GITIGNORE_CONTENT, appended to a user's existing
+# .gitignore when any are missing (gh-494). Keep in sync with the block above.
+_GITIGNORE_SECRET_RULES = (".env", ".dlt/secrets.toml", "**/profiles.yml")
+_GITIGNORE_DBT_PROFILE_RULE = "!dbt_project/profiles.yml"
+_GITIGNORE_SECRET_MARKER = "# Added by tycoon: keep secrets out of commits"
+
 
 def scaffold_blank_project(
     target: Path,
@@ -654,7 +660,7 @@ def scaffold_from_template(
 
 
 def _write_gitignore(target: Path, *, track_dbt_profile: bool = False) -> None:
-    """Write ``.gitignore`` if it does not already exist.
+    """Write ``.gitignore``, or add tycoon's secret rules to an existing one.
 
     ``track_dbt_profile`` un-ignores ``dbt_project/profiles.yml``. Pass it
     only when tycoon itself scaffolded that dbt project; any other
@@ -662,11 +668,47 @@ def _write_gitignore(target: Path, *, track_dbt_profile: bool = False) -> None:
     """
     gitignore = target / ".gitignore"
     if gitignore.exists():
-        warn(".gitignore already exists, skipping")
+        added = ensure_gitignore_secret_rules(target, track_dbt_profile=track_dbt_profile)
+        if added:
+            info(f"Added {', '.join(added)} to the existing .gitignore")
+        else:
+            info(".gitignore already ignores tycoon's secret files")
     else:
         exception = _GITIGNORE_DBT_PROFILE_EXCEPTION if track_dbt_profile else ""
         gitignore.write_text(_GITIGNORE_CONTENT.replace("_DBT_PROFILE_EXCEPTION_SLOT\n", exception))
         info("Created .gitignore")
+
+
+def ensure_gitignore_secret_rules(target: Path, *, track_dbt_profile: bool = False) -> list[str]:
+    """Append any of tycoon's secret rules missing from ``target/.gitignore``.
+
+    The user's own lines are left alone, and nothing they ignore is
+    un-ignored: ``track_dbt_profile`` adds the ``dbt_project/profiles.yml``
+    exception only when this call also adds ``**/profiles.yml``. Missing rules go at the end under
+    a marked comment, so a second run finds them and adds nothing. A rule
+    counts as present only when the file has that exact line; an
+    equivalent pattern spelled differently gets a redundant (harmless)
+    copy. Returns the rules that were added, in file order.
+    """
+    gitignore = target / ".gitignore"
+    existing = gitignore.read_text() if gitignore.exists() else ""
+    present = {line.strip() for line in existing.splitlines()}
+
+    missing = [rule for rule in _GITIGNORE_SECRET_RULES if rule not in present]
+    if track_dbt_profile and "**/profiles.yml" in missing and _GITIGNORE_DBT_PROFILE_RULE not in present:
+        # Only alongside a **/profiles.yml this call adds: a blanket rule the
+        # user wrote themselves is never undercut by a negation from tycoon.
+        missing.append(_GITIGNORE_DBT_PROFILE_RULE)
+    if not missing:
+        return []
+
+    prefix = existing
+    if prefix and not prefix.endswith("\n"):
+        prefix += "\n"
+    if prefix:
+        prefix += "\n"
+    gitignore.write_text(prefix + _GITIGNORE_SECRET_MARKER + "\n" + "\n".join(missing) + "\n")
+    return missing
 
 
 def scaffold_rill_dir(rill_dir: Path) -> None:
