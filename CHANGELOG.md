@@ -7,6 +7,11 @@ All notable changes to this project will be documented in this file. The format 
 - **`tycoon data schema --schema` no longer blames the pattern when no database could be read** ([#524][]). When the database was missing, or the MotherDuck connection failed, the WARN row was followed by `No tables in a schema matching '<pattern>'`, which pointed at the pattern when the database was the problem. That line now prints only when at least one database was read and none of them had a matching table.
 - **`tycoon fire --run <history id>` no longer shows the previous run for a transform that captured nothing** ([#524][]). When `run_results.json` was stale, `tycoon data transform` skipped the capture but still recorded the run in `tycoon data history`, and `fire --run` with that history id showed the failures of the previous run of the same command if it had been captured in the last 10 minutes. A capture now matches a history id only when no other dbt run was recorded between the two, so that id reports `No run found` instead.
 
+### Security
+
+- **`tycoon init` in an existing repository now ignores secret files** ([#494][]). When the project already had a `.gitignore`, `init` skipped it, so `.env`, `.dlt/secrets.toml` and `profiles.yml` files stayed trackable and a later `git add .` could commit credentials. `init` now appends whichever of those rules are missing, under an `# Added by tycoon` comment, and leaves the existing lines alone. Running it again adds nothing. `tycoon init --upgrade` adds the missing rules to an existing project the same way. A `profiles.yml` rule you wrote yourself is never undercut: tycoon adds its `!dbt_project/profiles.yml` exception only when it adds the blanket rule in the same edit.
+
+[#494]: https://github.com/Database-Tycoon/tycoon-cli/issues/494
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
 
 ## [0.2.5] - 2026-11-20
