@@ -215,19 +215,22 @@ class TestBlankScaffold:
         assert (real / "dbt_project" / "profiles.yml").exists()
         assert "!dbt_project/profiles.yml" in (real / ".gitignore").read_text()
 
-    def test_existing_gitignore_is_left_untouched(self, tmp_path, monkeypatch):
-        """Upgrade path: a repo that already has a .gitignore (for example one
+    def test_existing_gitignore_keeps_user_lines_and_gains_missing_rules(self, tmp_path, monkeypatch):
+        """gh-494: a repo that already has a .gitignore (for example one
         written by an older tycoon, with `**/profiles.yml` and no exception)
-        keeps it byte for byte. tycoon never edits it, so it cannot un-ignore
-        a profiles.yml the user chose to ignore."""
+        keeps its own lines and gets only the missing secret rules. The
+        user's blanket `**/profiles.yml` is not undercut by a negation."""
         monkeypatch.chdir(tmp_path)
         original = ".env\n**/profiles.yml\n"
         (tmp_path / ".gitignore").write_text(original)
 
         scaffold_blank_project(tmp_path, "test-project")
 
+        content = (tmp_path / ".gitignore").read_text()
         assert (tmp_path / "dbt_project" / "profiles.yml").exists()
-        assert (tmp_path / ".gitignore").read_text() == original
+        assert content.startswith(original)
+        assert content[len(original) :].splitlines()[-1] == ".dlt/secrets.toml"
+        assert "!dbt_project/profiles.yml" not in content
 
     def test_scaffolded_yml_loads_with_load_project(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -497,6 +500,20 @@ class TestUpgrade:
 
         assert result.exit_code == 0
         assert "up to date" in result.stdout
+
+    def test_upgrade_adds_missing_secret_rules(self, cli_runner, tmp_path, monkeypatch):
+        """gh-494: `init --upgrade` on an existing project closes the gap too."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "tycoon.yml").write_text("name: old-project\nversion: 1.0.0\n")
+        (tmp_path / ".gitignore").write_text("node_modules/\n")
+
+        result = cli_runner.invoke(app, ["init", "--upgrade"])
+
+        assert result.exit_code == 0
+        lines = (tmp_path / ".gitignore").read_text().splitlines()
+        assert lines[0] == "node_modules/"
+        assert {".env", ".dlt/secrets.toml", "**/profiles.yml"} <= set(lines)
+        assert "!dbt_project/profiles.yml" not in lines
 
     def test_upgrade_future_schema_version_exits_nonzero_cleanly(self, cli_runner, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -1028,3 +1045,68 @@ def _ok_venv(target):
     from tycoon import venv as venv_mod
 
     return venv_mod.VenvResult(ok=True, message="Created .venv", venv_path=target / ".venv")
+
+
+class TestEnsureGitignoreSecretRules:
+    """gh-494: tycoon's secret rules reach an existing .gitignore."""
+
+    RULES = [".env", ".dlt/secrets.toml", "**/profiles.yml"]
+
+    def test_no_file_gets_the_rules(self, tmp_path):
+        from tycoon.scaffolding.templates import ensure_gitignore_secret_rules
+
+        assert ensure_gitignore_secret_rules(tmp_path) == self.RULES
+        lines = (tmp_path / ".gitignore").read_text().splitlines()
+        assert lines[0].startswith("# Added by tycoon")
+        assert lines[1:] == self.RULES
+
+    def test_file_missing_rules_gets_them_under_a_marker(self, tmp_path):
+        from tycoon.scaffolding.templates import ensure_gitignore_secret_rules
+
+        (tmp_path / ".gitignore").write_text("dist/\n.env")  # no trailing newline
+
+        assert ensure_gitignore_secret_rules(tmp_path) == [".dlt/secrets.toml", "**/profiles.yml"]
+        assert (tmp_path / ".gitignore").read_text() == (
+            "dist/\n.env\n\n# Added by tycoon: keep secrets out of commits\n.dlt/secrets.toml\n**/profiles.yml\n"
+        )
+
+    def test_file_with_all_rules_is_unchanged(self, tmp_path):
+        from tycoon.scaffolding.templates import ensure_gitignore_secret_rules
+
+        original = "  .env  \n.dlt/secrets.toml\n**/profiles.yml\n"
+        (tmp_path / ".gitignore").write_text(original)
+
+        assert ensure_gitignore_secret_rules(tmp_path, track_dbt_profile=True) == []
+        assert (tmp_path / ".gitignore").read_text() == original
+
+    def test_second_run_adds_nothing(self, tmp_path):
+        from tycoon.scaffolding.templates import ensure_gitignore_secret_rules
+
+        (tmp_path / ".gitignore").write_text("dist/\n")
+        ensure_gitignore_secret_rules(tmp_path, track_dbt_profile=True)
+        after_first = (tmp_path / ".gitignore").read_text()
+
+        assert ensure_gitignore_secret_rules(tmp_path, track_dbt_profile=True) == []
+        assert (tmp_path / ".gitignore").read_text() == after_first
+
+    def test_scaffolded_dbt_profile_stays_trackable_and_secrets_ignored(self, tmp_path, monkeypatch):
+        """Init in an existing repo with an unrelated .gitignore: secrets are
+        ignored per real git, and the profile tycoon wrote stays trackable."""
+        import shutil
+        import subprocess
+
+        if shutil.which("git") is None:
+            pytest.skip("git not installed")
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".gitignore").write_text("node_modules/\n")
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+
+        scaffold_blank_project(tmp_path, "test-project")
+
+        def ignored(path: str) -> bool:
+            return subprocess.run(["git", "check-ignore", "-q", path], cwd=tmp_path, check=False).returncode == 0
+
+        assert ignored(".env")
+        assert ignored(".dlt/secrets.toml")
+        assert ignored("elsewhere/profiles.yml")
+        assert not ignored("dbt_project/profiles.yml")
