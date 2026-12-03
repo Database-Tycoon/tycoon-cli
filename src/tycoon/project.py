@@ -409,9 +409,12 @@ class TycoonProject(YmlModel):
 
     name: str = Field(default="my-project", description="Project name")
     version: str = Field(default="0.1.0", description="Project version")
-    description: str | None = Field(
+    description: Any = Field(
         default=None,
-        description="Free-form project description. Written by bundled templates; tycoon does not act on it.",
+        description=(
+            "Free-form project description, usually a string. Written by bundled templates; "
+            "tycoon does not act on it, so any value loads."
+        ),
     )
     schema_version: int | None = Field(default=None, description="Tycoon schema version (managed by tycoon)")
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
@@ -442,11 +445,12 @@ class TycoonProject(YmlModel):
         description="Defaults for transform-side commands (`data analyze`, `data sources run`).",
     )
     stack: StackConfig = Field(default_factory=StackConfig)
-    warehouse_connection: dict[str, Any] | None = Field(
+    warehouse_connection: Any = Field(
         default=None,
         description=(
-            "Optional record of the warehouse account, read by `tycoon register warehouse` "
-            "to flag a mismatch with the dbt profile."
+            "Optional record of the warehouse account, usually a mapping with an `account` key. "
+            "`tycoon register warehouse` reads it to flag a mismatch with the dbt profile and "
+            "ignores any other shape, so any value loads."
         ),
     )
     runtimes: dict[str, RuntimeEntry] = Field(
@@ -544,13 +548,15 @@ def save_project(project: TycoonProject, project_root: Path) -> None:
 
     path = project_root / PROJECT_FILENAME
     data = project.model_dump(by_alias=True, exclude_none=True, mode="json")
-    _restore_null_extras(project, data)
     text = path.read_text() if path.exists() else ""
     ryaml = roundtrip_yaml(text)
     existing = ryaml.load(text) if text else None
     if not isinstance(existing, dict):
         path.write_text(yaml.dump(data, default_flow_style=False, sort_keys=False))
         return
+
+    loaded = _interpolate_allowed_fields(yaml.safe_load(text))
+    _keep_written_values(project, data, loaded, existing)
 
     existing_meta = (existing.get("stack") or {}).get("ingestion_metadata")
     if existing_meta is not None and isinstance(data.get("stack"), dict):
@@ -562,25 +568,44 @@ def save_project(project: TycoonProject, project_root: Path) -> None:
             ryaml.dump(existing, f)
 
 
-def _restore_null_extras(value: Any, data: Any) -> None:
-    """Put the unknown keys with a null value back into ``data``, the dump of ``value``.
+# Top-level fields tycoon reads but never writes. Like unknown keys, they are
+# written back exactly as the user wrote them.
+_FREE_FORM_FIELDS = frozenset({"description", "warehouse_connection"})
 
-    The dump drops null values so unset optional fields stay out of the file.
-    That also drops an unknown key written with no value (``key:``), and the
-    merge would then delete it from the file.
+
+def _keep_written_values(value: Any, data: Any, loaded: Any, written: Any) -> None:
+    """Put the on-disk node of every key tycoon doesn't own into ``data``, the dump of ``value``.
+
+    Unknown keys and free-form fields can hold any YAML, and the dump changes
+    some of it: the file was parsed as YAML 1.1 for the model, the dump is
+    JSON-typed, and the merge compares it with a YAML 1.2 parse. A date would
+    come back quoted, ``yes`` as ``true``, ``12:30:00`` as ``45000``, and a
+    key written with no value would be left out and deleted. ``loaded`` is the
+    file as ``load_project`` parsed it and ``written`` its round-trip
+    document. A key is copied only while the model still holds the value it
+    was loaded with, so a value changed in memory is still written.
     """
-    if isinstance(value, BaseModel) and isinstance(data, dict):
-        for key, extra in (value.model_extra or {}).items():
-            if extra is None:
-                data[key] = None
-        for name, field in type(value).model_fields.items():
-            _restore_null_extras(getattr(value, name), data.get(field.alias or name))
-    elif isinstance(value, dict) and isinstance(data, dict):
+    if isinstance(value, list) and isinstance(data, list) and isinstance(loaded, list) and isinstance(written, list):
+        for item in zip(value, data, loaded, written):
+            _keep_written_values(*item)
+        return
+    if not (isinstance(data, dict) and isinstance(loaded, dict) and isinstance(written, dict)):
+        return
+    if isinstance(value, BaseModel):
+        fields = type(value).model_fields
+        unowned = dict(value.model_extra or {})
+        if isinstance(value, TycoonProject):
+            unowned.update({name: getattr(value, name) for name in _FREE_FORM_FIELDS})
+        for key, item in unowned.items():
+            if key in loaded and key in written and loaded[key] == item:
+                data[key] = written[key]
+        for name, field in fields.items():
+            if name not in unowned:
+                key = field.alias or name
+                _keep_written_values(getattr(value, name), data.get(key), loaded.get(key), written.get(key))
+    elif isinstance(value, dict):
         for key, item in value.items():
-            _restore_null_extras(item, data.get(key))
-    elif isinstance(value, list) and isinstance(data, list):
-        for item, item_data in zip(value, data):
-            _restore_null_extras(item, item_data)
+            _keep_written_values(item, data.get(key), loaded.get(key), written.get(key))
 
 
 def _same_scalar(old: Any, new: Any) -> bool:

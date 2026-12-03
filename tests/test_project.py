@@ -472,13 +472,19 @@ class TestSavePreservesFormatting:
 
 # Shaped like a project `tycoon init` 0.1.x wrote (no schema_version,
 # stack.orchestrator, an ask: block), then edited by hand: a template-style
-# description, warehouse_connection.account, and custom keys at each level.
+# description, warehouse_connection.account, and custom keys at each level,
+# including values that YAML 1.1 and 1.2 read differently.
 _OLD_PROJECT_YML = """\
 name: legacy
 version: 0.1.0
 description: Hourly weather readings
 x-owner: data-platform
 x-notes:
+x-created: 2024-01-01
+x-reviewed: yes
+x-archived: no
+x-window: 12:30:00
+x-mode: 0o17
 warehouse_connection:
   account: acme-eu1
 database:
@@ -499,6 +505,7 @@ sources:
       path: data/orders
       file_glob: "*.csv"
       x-cadence: hourly
+      x-landing: ${LANDING_ROOT}/orders
   stale:
     type: rest_api
     schema: raw_stale
@@ -528,6 +535,12 @@ ask:
 _UNKNOWN_KEY_PATHS: tuple[tuple[str | int, ...], ...] = (
     ("x-owner",),
     ("x-notes",),
+    ("x-created",),
+    ("x-reviewed",),
+    ("x-archived",),
+    ("x-window",),
+    ("x-mode",),
+    ("sources", "files", "resources", 0, "x-landing"),
     ("sources", "api", "owner"),
     ("sources", "files", "resources", 0, "x-cadence"),
     ("sync", "sources", 0, "x-reason"),
@@ -611,17 +624,60 @@ class TestSaveKeepsUnknownKeys:
         assert "description" not in (project.model_extra or {})
         assert "warehouse_connection" not in (project.model_extra or {})
 
-    def test_save_without_changes_leaves_unknown_keys_byte_for_byte(self, tmp_path):
+    def test_save_keeps_every_line_of_the_original_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("LANDING_ROOT", "/srv/landing")
         yml = tmp_path / "tycoon.yml"
         yml.write_text(_OLD_PROJECT_YML)
         project = load_project(tmp_path)
         assert project is not None
+
         save_project(project, tmp_path)
-        first = yml.read_text()
 
-        save_project(load_project(tmp_path), tmp_path)
+        # The save adds the declared keys this old file lacks; every line the
+        # user wrote must still be there, unchanged and in order.
+        saved_lines = iter(yml.read_text().splitlines())
+        missing = [line for line in _OLD_PROJECT_YML.splitlines() if line not in saved_lines]
+        assert missing == []
 
-        assert yml.read_text() == first
+    def test_sources_add_keeps_unknown_keys(self, tmp_path, monkeypatch):
+        (tmp_path / "tycoon.yml").write_text(_OLD_PROJECT_YML)
+        monkeypatch.chdir(tmp_path)
+        prompts = ["arcade", "raw_arcade", "games", "data/games", "*.csv", "n"]
+
+        result = CliRunner().invoke(app, ["data", "sources", "add", "filesystem"], input="\n".join(prompts) + "\n")
+
+        assert result.exit_code == 0, result.output
+        on_disk = (tmp_path / "tycoon.yml").read_text()
+        saved = yaml.safe_load(on_disk)
+        assert saved["sources"]["arcade"]["resources"][0]["table_name"] == "games"
+        for line in (
+            "description: Hourly weather readings",
+            "  account: acme-eu1",
+            "x-reviewed: yes",
+            "    owner: alice",
+        ):
+            assert line in on_disk.splitlines()
+
+    @pytest.mark.parametrize(
+        ("yml_value", "expected"),
+        [
+            ("description: 2024", 2024),
+            ("description:\n- line one\n- line two", ["line one", "line two"]),
+            ("description:", None),
+            ("warehouse_connection: acme-eu1", "acme-eu1"),
+            ("warehouse_connection:\n- acme-eu1", ["acme-eu1"]),
+        ],
+    )
+    def test_free_form_fields_load_any_value(self, tmp_path, yml_value, expected):
+        (tmp_path / "tycoon.yml").write_text(f"name: legacy\n{yml_value}\n")
+
+        project = load_project(tmp_path)
+
+        assert project is not None
+        key = yml_value.split(":", 1)[0]
+        assert getattr(project, key) == expected
+        save_project(project, tmp_path)
+        assert (tmp_path / "tycoon.yml").read_text().startswith(f"name: legacy\n{yml_value}\n")
 
 
 class TestMigrateProject:
