@@ -4,7 +4,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Fixed
 
-- **`tycoon data status` prints Last Sync in local time, like `data history` and `data layers`** ([#322][]). Last Sync was printed in UTC while the other two commands converted to your time zone, so one run showed two different clock times. It now prints local time, ending with its UTC offset, as in `2026-12-03 14:05 -0500`. `data history` (the list and `show`) prints the offset too, so its When column is six characters wider. `data layers` still prints local time without an offset. Stored timestamps are unchanged; only the display moves.
+- **`tycoon data layers` prints a source's last sync with its UTC offset, like `data status` and `data history`** ([#557][]). The Last Sync column showed local time without an offset, so the same run read `14:05` here and `2026-12-03 14:05 -0500` in the other two commands. It now prints the shared format, and the freshness labels (`12m ago`) come from the same code as `data status`. Stored timestamps are unchanged; only the display moves.
+- **`tycoon data status` prints Last Sync in local time, like `data history` and `data layers`** ([#322][]). Last Sync was printed in UTC while the other two commands converted to your time zone, so one run showed two different clock times. It now prints local time, ending with its UTC offset, as in `2026-12-03 14:05 -0500`. `data history` (the list and `show`) prints the offset too, so its When column is six characters wider. Stored timestamps are unchanged; only the display moves.
 - **`tycoon doctor` warns when a project's dlt state can't be kept per project** ([#524][]). In a project whose `.tycoon/dlt` can't be written, such as a read-only checkout, runs fall back to dlt's shared `~/.dlt/pipelines`, but doctor still printed `OK dlt state: kept per project`. Doctor now runs the same write check as a run and prints a WARN naming the directory, the reason, and the shared directory the runs use, for a local raw database and for a MotherDuck one. To make that check, doctor creates an empty `.tycoon/dlt/pipelines` when it is missing, as the next run would.
 - **`tycoon doctor` no longer suggests `uv add database-tycoon` for a `.venv` on an unsupported Python** ([#524][]). A working `.venv` on Python 3.11 or 3.14 with tycoon installed elsewhere was told to run `uv add database-tycoon`, which can't resolve against tycoon's `>=3.12,<3.14`. Doctor now reads the version from `.venv/pyvenv.cfg`, names it and the supported range, and suggests `tycoon setup --python 3.13 --force`, which rebuilds the `.venv` and re-resolves the project's dependencies. A `.venv` on 3.12 or 3.13, or one whose `pyvenv.cfg` has no readable version, gets the same advice as before.
 - **`tycoon data schema --schema` no longer blames the pattern when no database could be read** ([#524][]). When the database was missing, or the MotherDuck connection failed, the WARN row was followed by `No tables in a schema matching '<pattern>'`, which pointed at the pattern when the database was the problem. That line now prints only when at least one database was read and none of them had a matching table.
@@ -19,6 +20,7 @@ All notable changes to this project will be documented in this file. The format 
 [#494]: https://github.com/Database-Tycoon/tycoon-cli/issues/494
 [#523]: https://github.com/Database-Tycoon/tycoon-cli/issues/523
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
+[#557]: https://github.com/Database-Tycoon/tycoon-cli/issues/557
 
 ## [0.2.5] - 2026-11-20
 
