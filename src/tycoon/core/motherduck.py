@@ -91,7 +91,7 @@ class MotherDuckTokenMissing(DestinationUnavailable):
     raise this instead. ``message`` is safe to print; ``fix`` is the action to take.
     """
 
-    code = "motherduck_token_missing"
+    code = "motherduck.token_missing"
 
     def __init__(self, target: str) -> None:
         super().__init__(missing_token_message(target), fix=MISSING_TOKEN_FIX)

@@ -18,7 +18,7 @@ class TycoonError(RuntimeError):
     unchanged; ``fix`` is keyword-only.
     """
 
-    code: ClassVar[str] = "tycoon_error"
+    code: ClassVar[str] = "tycoon.error"
 
     def __init__(self, *args: object, fix: str | None = None) -> None:
         super().__init__(*args)
@@ -29,19 +29,19 @@ class TycoonError(RuntimeError):
 class IngestionError(TycoonError):
     """Raised by ingestion with a user-friendly message already set."""
 
-    code = "ingestion_failed"
+    code = "ingestion.failed"
 
 
 class DestinationError(TycoonError):
     """A raw or warehouse database could not be read or loaded into."""
 
-    code = "destination_error"
+    code = "destination.error"
 
 
 class DestinationUnavailable(DestinationError):
     """The database is not there to read: a missing file, or a target that cannot be reached."""
 
-    code = "destination_unavailable"
+    code = "destination.unavailable"
 
 
 class MissingExtra(DestinationUnavailable):
