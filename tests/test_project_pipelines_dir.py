@@ -272,30 +272,17 @@ def test_a_motherduck_raw_skips_the_local_state_check(tmp_path: Path, monkeypatc
 class TestMotherDuckCarryOver:
     """#524: an md: raw can't be checked, so the plan rests on dlt's restore setting."""
 
-    def _dirs(self, tmp_path: Path) -> tuple[Path, Path]:
-        shared = tmp_path / "shared"
-        (shared / "github").mkdir(parents=True)
-        (shared / "github" / "state.json").write_text('{"_version_hash": "abc"}')
-        return tmp_path / "project", shared
+    def _shared_state(self) -> Path:
+        shared = ps.shared_pipelines_dir() / "github"
+        shared.mkdir(parents=True)
+        (shared / "state.json").write_text('{"_version_hash": "abc"}')
+        return shared
 
-    def test_restore_on_leaves_it_to_dlt(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "true")
-        project, shared = self._dirs(tmp_path)
-        plan = ps.plan_motherduck_carry_over("github", project, shared)
-        assert plan.action is ps.CarryOver.RESTORE_FROM_DESTINATION
+    def _forbid_local_check(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def no_check(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("plan_carry_over must not read an md: raw target")
 
-    def test_restore_off_copies_with_a_warning(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
-        project, shared = self._dirs(tmp_path)
-        plan = ps.plan_motherduck_carry_over("github", project, shared)
-        assert plan.action is ps.CarryOver.COPY_UNVERIFIED
-        assert "restore_from_destination is off" in plan.reason
-
-    def test_existing_project_state_is_kept(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
-        project, shared = self._dirs(tmp_path)
-        (project / "github").mkdir(parents=True)
-        assert ps.plan_motherduck_carry_over("github", project, shared).action is ps.CarryOver.NOT_NEEDED
+        monkeypatch.setattr(ps, "plan_carry_over", no_check)
 
     def test_runner_copies_shared_state_for_an_md_raw_with_restore_off(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated: Path
@@ -306,20 +293,37 @@ class TestMotherDuckCarryOver:
         monkeypatch.setattr(console, "warn", warnings.append)
         monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
         a = _project(tmp_path, "project_a", monkeypatch)
-        shared = ps.shared_pipelines_dir() / "github"
-        shared.mkdir(parents=True)
-        (shared / "state.json").write_text('{"_version_hash": "abc"}')
+        shared = self._shared_state()
+        self._forbid_local_check(monkeypatch)
 
-        def no_check(*_args: object, **_kwargs: object) -> None:
-            raise AssertionError("plan_carry_over must not read an md: raw target")
-
-        monkeypatch.setattr(ps, "plan_carry_over", no_check)
         with runner._project_dlt_state("github", "raw_github", "md:raw"):
             pass
 
         assert (ps.project_pipelines_dir(a.root) / "github" / "state.json").is_file()
         assert (shared / "state.json").is_file()
         assert any("restore_from_destination is off" in w for w in warnings)
+
+    def test_runner_leaves_it_to_dlt_for_an_md_raw_with_restore_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated: Path
+    ) -> None:
+        import tycoon.utils.console as console
+
+        infos: list[str] = []
+        monkeypatch.setattr(console, "info", infos.append)
+        monkeypatch.setattr(console, "warn", lambda msg: pytest.fail(f"unexpected warning: {msg}"))
+        a = _project(tmp_path, "project_a", monkeypatch)
+        shared = self._shared_state()
+        self._forbid_local_check(monkeypatch)
+
+        with runner._project_dlt_state("github", "raw_github", "md:raw"):
+            pass
+
+        assert not (ps.project_pipelines_dir(a.root) / "github").exists()
+        assert infos == [
+            f"'github' now keeps its dlt state in {ps.project_pipelines_dir(a.root) / 'github'}. "
+            f"Not copying {shared}: the raw database is on MotherDuck, so dlt restores this project's own "
+            "state from it instead."
+        ]
 
 
 class TestDoctor:
@@ -417,6 +421,40 @@ class TestDoctor:
         assert len(run_warnings) == 1 and "Permission denied" in run_warnings[0]
         assert [level for level, _ in messages] == ["warn"]
         assert "Permission denied" in messages[0][1]
+
+    @pytest.mark.parametrize(
+        ("restore", "level", "next_run"),
+        [
+            ("false", "warn", "copy its state, unverified, from"),
+            ("true", "info", "restore its state from the raw database instead of copying"),
+        ],
+    )
+    def test_reports_the_next_run_for_a_motherduck_raw(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated: Path, restore: str, level: str, next_run: str
+    ) -> None:
+        """#524: doctor reports what the run will do for an md: raw, without connecting."""
+        monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
+        monkeypatch.setenv("RESTORE_FROM_DESTINATION", restore)
+        a = _project(tmp_path, "project_a", monkeypatch)
+        cfg = self._with_source(a)
+        (cfg.root / "tycoon.yml").write_text((cfg.root / "tycoon.yml").read_text().replace("raw.duckdb", "md:raw"))
+        cfg = TycoonConfig(project_root=cfg.root)
+        shared = isolated / ".dlt" / "pipelines" / "github"
+        shared.mkdir(parents=True)
+        (shared / "state.json").write_text('{"_version_hash": "abc"}')
+
+        def no_check(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("plan_carry_over must not read an md: raw target")
+
+        monkeypatch.setattr(ps, "plan_carry_over", no_check)
+        monkeypatch.setattr(duckdb, "connect", lambda *_a, **_k: pytest.fail("doctor must not connect"))
+
+        messages = self._messages(monkeypatch, cfg)
+
+        assert len(messages) == 1
+        assert messages[0][0] == level
+        assert f"dlt state for 'github': the next run will {next_run}" in messages[0][1]
+        assert "MotherDuck" in messages[0][1]
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
