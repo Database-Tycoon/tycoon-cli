@@ -1,7 +1,8 @@
 """What counts as a MotherDuck target, how to print one safely, and whether a token is available.
 
-This module imports only the standard library, so any caller can use it
-without loading typer, rich, pydantic or the ``tycoon.config`` singleton.
+This module imports only the standard library and ``tycoon.core.errors``, so
+any caller can use it without loading typer, rich, pydantic or the
+``tycoon.config`` singleton.
 
 A token counts as available when any of these holds:
 
@@ -24,6 +25,8 @@ from __future__ import annotations
 
 import os
 import re
+
+from tycoon.core.errors import DestinationUnavailable
 
 # DuckDB and dbt-duckdb treat both schemes as the same MotherDuck connection.
 MOTHERDUCK_PREFIX = "md:"
@@ -81,15 +84,15 @@ def missing_token_message(target: str) -> str:
     return f"No MotherDuck token for {_without_query(target)}: {MISSING_TOKEN_FIX}."
 
 
-class MotherDuckTokenMissing(RuntimeError):
+class MotherDuckTokenMissing(DestinationUnavailable):
     """A MotherDuck target was about to be opened with no token available.
 
     Opening it anyway would start DuckDB's browser sign-in and block, so callers
     raise this instead. ``message`` is safe to print; ``fix`` is the action to take.
     """
 
+    code = "motherduck_token_missing"
+
     def __init__(self, target: str) -> None:
+        super().__init__(missing_token_message(target), fix=MISSING_TOKEN_FIX)
         self.target = _without_query(target)
-        self.message = missing_token_message(target)
-        self.fix = MISSING_TOKEN_FIX
-        super().__init__(self.message)
