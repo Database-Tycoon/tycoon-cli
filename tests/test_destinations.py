@@ -419,7 +419,7 @@ class TestMotherDuckIntrospection:
             read(MotherDuckDestination("md:analytics?attach_mode=single"))
 
         assert isinstance(raised.value, DestinationUnavailable)
-        assert raised.value.code == "motherduck_token_missing"
+        assert raised.value.code == "motherduck.token_missing"
         assert str(raised.value) == "No MotherDuck token for md:analytics: export MOTHERDUCK_TOKEN and run again."
 
     def test_a_failed_read_is_a_destination_error_with_the_token_hidden(self, no_token, monkeypatch):
@@ -537,7 +537,7 @@ def test_motherduck_token_missing_is_a_destination_unavailable():
 
     assert isinstance(exc, DestinationUnavailable)
     assert isinstance(exc, RuntimeError)
-    assert exc.code == "motherduck_token_missing"
+    assert exc.code == "motherduck.token_missing"
 
 
 def test_only_the_adapter_builds_dlts_motherduck_destination():
