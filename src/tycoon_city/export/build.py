@@ -30,22 +30,22 @@ from ..sim.tiles import ZoneStyle
 _MD_PREFIXES = ("md:", "motherduck:")
 _TOKEN_ENV_NAMES = ("MOTHERDUCK_TOKEN", "motherduck_token")
 _QUERY_TOKEN_RE = re.compile(r"[?&]motherduck_token=([^&\s]*)", re.IGNORECASE)
-# A `${VAR}` nothing expanded (`tycoon_project._interpolate` keeps an unset one,
-# and a single-quoted shell argument is never expanded) would reach DuckDB as the
-# literal token and start the sign-in (#554), so it does not count.
-_ENV_REFERENCE_RE = re.compile(r"\$\{([^}:]+)(?::-[^}]*)?\}")
+# The source reaches this check as given on the command line or in the environment,
+# never interpolated, so a `${...}` in the token would go to DuckDB as literal text
+# and start the sign-in (#554). It does not count.
+_ENV_REFERENCE_RE = re.compile(r"\$\{[^}]*\}")
 
 
 def _query_token_values(source: str) -> list[str]:
     return [match.group(1) for match in _QUERY_TOKEN_RE.finditer(source)]
 
 
-def _unset_token_variable(source: str) -> str | None:
-    """The unset variable a `motherduck_token=${VAR}` value refers to, or None."""
+def _unexpanded_token_reference(source: str) -> str | None:
+    """The `${...}` text a `motherduck_token=` value still holds, or None."""
     for value in _query_token_values(source):
-        for reference in _ENV_REFERENCE_RE.finditer(value):
-            if not os.environ.get(reference.group(1), "").strip():
-                return reference.group(1)
+        reference = _ENV_REFERENCE_RE.search(value)
+        if reference:
+            return reference.group(0)
     return None
 
 
@@ -66,13 +66,9 @@ def require_motherduck_token(db_path: str | Path) -> None:
     if not source.lower().startswith(_MD_PREFIXES) or _has_motherduck_token(source):
         return
     name = source.split("?", 1)[0]
-    variable = _unset_token_variable(source)
-    if variable is None:
-        raise CatalogError(f"No MotherDuck token for {name}: export MOTHERDUCK_TOKEN and run again.")
-    raise CatalogError(
-        f"No MotherDuck token for {name}: motherduck_token refers to ${{{variable}}}, which is not set; "
-        f"export {variable} and run again."
-    )
+    reference = _unexpanded_token_reference(source)
+    reason = "" if reference is None else f"motherduck_token holds {reference}, which was not expanded; "
+    raise CatalogError(f"No MotherDuck token for {name}: {reason}export MOTHERDUCK_TOKEN and run again.")
 
 
 def build_city(

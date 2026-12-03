@@ -91,41 +91,42 @@ class TestRequireMotherDuckToken:
 
 
 class TestUnexpandedTokenReference:
-    """#554: a `${VAR}` nothing expanded is not a token, and the error names the unset variable."""
+    """#554: a `${...}` the city never expands is not a token, and the error names it."""
 
     @pytest.fixture(autouse=True)
     def _no_prod_token(self, monkeypatch):
         monkeypatch.delenv("MD_PROD_TOKEN", raising=False)
 
     @pytest.mark.parametrize(
-        ("source", "variable"),
+        ("source", "reference"),
         [
-            ("md:my_db?motherduck_token=${MOTHERDUCK_TOKEN}", "MOTHERDUCK_TOKEN"),
-            ("md:my_db?attach_mode=single&motherduck_token=${MD_PROD_TOKEN}", "MD_PROD_TOKEN"),
+            ("md:my_db?motherduck_token=${MOTHERDUCK_TOKEN}", "${MOTHERDUCK_TOKEN}"),
+            ("md:my_db?attach_mode=single&motherduck_token=${MD_PROD_TOKEN}", "${MD_PROD_TOKEN}"),
+            ("md:my_db?motherduck_token=${MD:x}", "${MD:x}"),
         ],
     )
-    def test_unset_variable_is_named(self, home, source, variable):
+    def test_unset_variable_is_refused_naming_the_reference(self, home, source, reference):
         with pytest.raises(CatalogError) as exc:
             require_motherduck_token(source)
         assert str(exc.value) == (
-            f"No MotherDuck token for md:my_db: motherduck_token refers to ${{{variable}}}, which is not set; "
-            f"export {variable} and run again."
+            f"No MotherDuck token for md:my_db: motherduck_token holds {reference}, which was not expanded; "
+            "export MOTHERDUCK_TOKEN and run again."
         )
 
-    def test_set_variable_left_unexpanded_is_still_refused(self, home, monkeypatch):
+    def test_set_variable_is_still_refused(self, home, monkeypatch):
         # The city does not expand a source given on the command line, so DuckDB would get the literal text.
         monkeypatch.setenv("MD_PROD_TOKEN", "prod-token")
-        with pytest.raises(CatalogError, match="export MOTHERDUCK_TOKEN and run again"):
+        with pytest.raises(CatalogError, match="which was not expanded; export MOTHERDUCK_TOKEN and run again"):
             require_motherduck_token("md:my_db?motherduck_token=${MD_PROD_TOKEN}")
 
     def test_set_environment_token_passes(self, home, monkeypatch):
         monkeypatch.setenv("MOTHERDUCK_TOKEN", "env-token")
         require_motherduck_token("md:my_db?motherduck_token=${MOTHERDUCK_TOKEN}")
 
-    def test_export_exits_1_naming_the_variable_before_connecting(self, home, no_connect, tmp_path, capsys):
+    def test_export_exits_1_naming_the_reference_before_connecting(self, home, no_connect, tmp_path, capsys):
         source = "md:my_db?motherduck_token=${MD_PROD_TOKEN}"
         assert export_main([source, str(tmp_path / "out")]) == 1
-        assert "export MD_PROD_TOKEN" in capsys.readouterr().err
+        assert "${MD_PROD_TOKEN}, which was not expanded" in capsys.readouterr().err
         assert no_connect == []
 
 

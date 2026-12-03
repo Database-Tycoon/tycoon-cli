@@ -34,6 +34,7 @@ def home(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
     monkeypatch.delenv("motherduck_token", raising=False)
+    monkeypatch.delenv("MD_PROD_TOKEN", raising=False)
     return home
 
 
@@ -88,6 +89,7 @@ class TestHasMotherDuckToken:
             "md:x?motherduck_token=${MOTHERDUCK_TOKEN}",
             "md:x?attach_mode=single&motherduck_token=${MD_PROD_TOKEN}",
             "md:x?motherduck_token=${MD_PROD_TOKEN:-}",
+            "md:x?motherduck_token=${MD:x}",
         ],
     )
     def test_unexpanded_variable_reference_is_not_a_token(self, home, target):
@@ -103,23 +105,41 @@ class TestHasMotherDuckToken:
         assert has_motherduck_token("md:x?motherduck_token=${MOTHERDUCK_TOKEN}")
 
 
-class TestUnsetVariableMessage:
-    def test_message_names_the_unset_variable(self, home):
+class TestUnexpandedReferenceMessage:
+    # The reference is named as not expanded, never as the variable to export: on paths that
+    # do not interpolate, exporting it changes nothing, while MOTHERDUCK_TOKEN always works.
+    @pytest.mark.parametrize("set_variable", [False, True])
+    def test_message_names_the_reference_and_offers_motherduck_token(self, home, monkeypatch, set_variable):
+        if set_variable:
+            monkeypatch.setenv("MD_PROD_TOKEN", "prod-token")
         message = missing_token_message("md:x?attach_mode=single&motherduck_token=${MD_PROD_TOKEN}")
         assert message == (
-            "No MotherDuck token for md:x: motherduck_token refers to ${MD_PROD_TOKEN}, which is not set; "
-            "export MD_PROD_TOKEN and run again."
+            "No MotherDuck token for md:x: motherduck_token holds ${MD_PROD_TOKEN}, which was not expanded; "
+            "export MOTHERDUCK_TOKEN and run again."
         )
 
-    def test_error_fix_names_the_unset_variable(self, home):
+    def test_error_fix_is_motherduck_token(self, home):
         exc = MotherDuckTokenMissing("md:x?motherduck_token=${MD_PROD_TOKEN}")
-        assert exc.fix == "export MD_PROD_TOKEN and run again"
-        assert "${MD_PROD_TOKEN}" in exc.message
+        assert exc.fix == "export MOTHERDUCK_TOKEN and run again"
+        assert "${MD_PROD_TOKEN}, which was not expanded" in exc.message
 
-    def test_set_variable_is_not_named(self, home, monkeypatch):
-        # Exporting a variable that is already set would not help, so the usual fix is shown.
-        monkeypatch.setenv("MD_PROD_TOKEN", "prod-token")
-        assert missing_token_message("md:x?motherduck_token=${MD_PROD_TOKEN}") == missing_token_message("md:x")
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "md:x",
+            "md:x?motherduck_token=",
+            "md:x?motherduck_token=${MOTHERDUCK_TOKEN}",
+            "md:x?attach_mode=single&motherduck_token=${MD:x}",
+        ],
+    )
+    def test_city_copy_gives_the_same_message(self, home, source):
+        # tycoon_city keeps its own copy of the check; this catches the two drifting apart.
+        from tycoon_city.catalog.errors import CatalogError
+        from tycoon_city.export.build import require_motherduck_token as require_in_city
+
+        with pytest.raises(CatalogError) as exc:
+            require_in_city(source)
+        assert str(exc.value) == missing_token_message(source)
 
 
 class TestRequireMotherDuckToken:
@@ -389,15 +409,28 @@ class TestUpgradedProjectWithATokenReference:
         root.mkdir()
         (root / "tycoon.yml").write_text(_OLD_SHAPE_WITH_TOKEN_REFERENCE)
         monkeypatch.chdir(root)
-        monkeypatch.delenv("MD_PROD_TOKEN", raising=False)
         return root
 
     def test_unset_variable_exits_1_naming_it_without_connecting(self, home, legacy_root, connects, cli_runner):
         result = cli_runner.invoke(app, ["data", "sync"])
         assert result.exit_code == 1
         output = _flat(result.output)
-        assert "${MD_PROD_TOKEN}, which is not set" in output
-        assert "export MD_PROD_TOKEN" in output
+        assert "${MD_PROD_TOKEN}, which was not expanded" in output
+        assert "export MOTHERDUCK_TOKEN" in output
+        assert connects == []
+
+    def test_reference_on_the_command_line_is_refused_even_when_set(
+        self, home, legacy_root, monkeypatch, connects, cli_runner
+    ):
+        # --from is never interpolated, so exporting the variable does not make it a token.
+        monkeypatch.setenv("MD_PROD_TOKEN", "prod-token")
+        result = cli_runner.invoke(
+            app, ["data", "sync", "--from", "md:prod?motherduck_token=${MD_PROD_TOKEN}", "--to", "s.duckdb"]
+        )
+        assert result.exit_code == 1
+        output = _flat(result.output)
+        assert "${MD_PROD_TOKEN}, which was not expanded" in output
+        assert "export MOTHERDUCK_TOKEN" in output
         assert connects == []
 
     def test_set_variable_is_expanded_into_a_token(self, home, legacy_root, monkeypatch):
