@@ -57,7 +57,11 @@ def project(tmp_path: Path, monkeypatch) -> Path:
 
 
 def _point_config_at(monkeypatch, root: Path) -> None:
-    """transform still reads the cwd-bound config singleton, built when tycoon was first imported."""
+    """transform still reads the cwd-bound config singleton, built when tycoon was first imported.
+
+    Same as ``_rebind_config`` in test_run_all.py and test_templates_e2e.py; all
+    three go once transform takes its config explicitly (#175).
+    """
     import tycoon.config as cfg_mod
     from tycoon.commands import transform as transform_mod
     from tycoon.config import TycoonConfig
@@ -121,6 +125,26 @@ def test_transform_runs_with_token_in_profile_settings(cli_runner, project):
     assert [call.split()[0] for call in _dbt_calls(project)] == ["run"]
 
 
+def test_transform_runs_with_token_in_motherduck_plugin_config(cli_runner, project):
+    _write_profile(project, {**MD_PATH, "plugins": [{"module": "motherduck", "config": {"token": "plugin-token"}}]})
+
+    result = cli_runner.invoke(app, ["data", "transform", "build"])
+
+    assert result.exit_code == 0, result.output
+    assert [call.split()[0] for call in _dbt_calls(project)] == ["build"]
+
+
+def test_transform_refuses_md_path_with_token_only_in_settings(cli_runner, project):
+    # dbt-duckdb applies settings after it has connected to the md: path.
+    _write_profile(project, {**MD_PATH, "settings": {"motherduck_token": "profile-token"}})
+
+    result = cli_runner.invoke(app, ["data", "transform", "build"])
+
+    assert result.exit_code == 1, result.output
+    assert "No MotherDuck token for md:analytics:" in _flat(result.output)
+    assert _dbt_calls(project) == []
+
+
 def test_transform_runs_with_token_in_environment(cli_runner, project, monkeypatch):
     monkeypatch.setenv("MOTHERDUCK_TOKEN", "env-token")
     _write_profile(project, MD_PATH)
@@ -160,4 +184,16 @@ def test_run_all_builds_with_token_in_environment(cli_runner, project, monkeypat
     result = cli_runner.invoke(app, ["data", "run-all", "--skip-ingest"])
 
     assert result.exit_code == 0, result.output
+    assert [call.split()[0] for call in _dbt_calls(project)] == ["build"]
+
+
+def test_run_all_ignores_a_profile_dbt_would_not_read(cli_runner, project):
+    # run-all passes --profiles-dir <dbt project>; a ~/.dbt profile is never read.
+    home_dbt = Path.home() / ".dbt"
+    home_dbt.mkdir()
+    (home_dbt / "profiles.yml").write_text(yaml.dump({"p": {"target": "dev", "outputs": {"dev": MD_PATH}}}))
+
+    result = cli_runner.invoke(app, ["data", "run-all", "--skip-ingest"])
+
+    assert "MotherDuck" not in result.output
     assert [call.split()[0] for call in _dbt_calls(project)] == ["build"]

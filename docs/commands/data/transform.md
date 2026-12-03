@@ -91,13 +91,18 @@ When the resolved dbt target opens MotherDuck, through its `path` or any `attach
 ERROR No MotherDuck token for md:analytics: export MOTHERDUCK_TOKEN and run again.
 ```
 
-Without the check, dbt-duckdb would open a browser sign-in and wait for it. A token counts when any of these holds:
+Without the check, dbt-duckdb would open a browser sign-in and wait for it. The check looks where dbt-duckdb looks, and when.
+
+If the target's `path` is MotherDuck, dbt-duckdb opens it before it applies `settings` or the attach options, so the token has to be available at that point:
 
 - `MOTHERDUCK_TOKEN` or `motherduck_token` is set in the environment.
-- The target sets `motherduck_token` under `settings` or `config_options`.
-- One of the target's `md:` paths carries `?motherduck_token=<value>`.
+- The path carries `?motherduck_token=<value>`.
+- `config_options` sets `motherduck_token`.
+- The `motherduck` plugin's `config` sets the token, and no `attach:` entry is MotherDuck. With a MotherDuck attachment, dbt-duckdb applies the plugin config only after connecting.
 
-A token saved at `~/.duckdb/motherduck_token` does not count, as for `tycoon data query`. `tycoon data run-all` runs the same check before its dbt step.
+If the `path` is a local file and only `attach:` entries are MotherDuck, any of the above counts, and so does a token in `settings`, in the plugin `config`, or in the query of any MotherDuck attachment. In `settings`, the plugin config and attach queries, dbt-duckdb reads `motherduck_token`, `token`, `MOTHERDUCK_TOKEN` and `TOKEN`.
+
+A token saved at `~/.duckdb/motherduck_token` does not count, as for `tycoon data query`. `tycoon data run-all` runs the same check before its dbt step, and so does `tycoon data analyze --build`.
 
 ## Observability captured per run
 

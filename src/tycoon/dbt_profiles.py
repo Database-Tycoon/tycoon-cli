@@ -29,6 +29,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import yaml
 
@@ -384,43 +385,82 @@ def extract_dbt_warehouse_target(
     return resolved.warehouse
 
 
-_PROFILE_TOKEN_KEY = "motherduck_token"
+# The keys dbt-duckdb's motherduck plugin reads a token from, in a plugin
+# config, in ``settings`` and in an attach path's query (``get_md_config_settings``).
+_DBT_DUCKDB_TOKEN_KEYS = ("motherduck_token", "token", "MOTHERDUCK_TOKEN", "TOKEN")
 
 
-def _profile_sets_token(options: Any) -> bool:
-    """True when a ``settings`` or ``config_options`` mapping carries a non-empty ``motherduck_token``."""
+def _sets_token(options: Any, keys: tuple[str, ...] = _DBT_DUCKDB_TOKEN_KEYS) -> bool:
     if not isinstance(options, dict):
         return False
-    return any(
-        str(key).lower() == _PROFILE_TOKEN_KEY and isinstance(value, str) and value.strip()
-        for key, value in options.items()
-    )
+    return any(isinstance(options.get(key), str) and options[key].strip() for key in keys)
+
+
+def _config_options_set_token(target: dict[str, Any]) -> bool:
+    """``config_options`` goes to ``duckdb.connect`` unchanged, where option names are case-insensitive."""
+    options = target.get("config_options")
+    if not isinstance(options, dict):
+        return False
+    return _sets_token({str(key).lower(): value for key, value in options.items()}, ("motherduck_token",))
+
+
+def _motherduck_plugin_config(target: dict[str, Any]) -> dict[str, Any]:
+    plugins = target.get("plugins")
+    merged: dict[str, Any] = {}
+    for plugin in plugins if isinstance(plugins, list) else []:
+        if isinstance(plugin, dict) and plugin.get("module") == "motherduck" and isinstance(plugin.get("config"), dict):
+            merged.update(plugin["config"])
+    return merged
+
+
+def _query_options(location: str) -> dict[str, str]:
+    return {key: values[0] for key, values in parse_qs(urlparse(location).query).items()}
 
 
 def motherduck_locations_without_token(target: dict[str, Any]) -> list[str]:
-    """The ``md:`` or ``motherduck:`` databases a dbt-duckdb target opens with no token available.
+    """The ``md:`` or ``motherduck:`` databases a dbt-duckdb target would open with no token.
 
     A target reaches MotherDuck through its ``path`` and through every ``attach:``
     entry whose ``path`` is MotherDuck. With no token, dbt-duckdb opens a browser
-    sign-in for the first of them and waits (#492).
+    sign-in and waits (#492). Returns an empty list when the target opens no
+    MotherDuck database or has a token where dbt-duckdb 1.10 looks for one.
 
-    A token counts when it is in the environment, in ``settings`` or
-    ``config_options`` as ``motherduck_token``, or in the query part of any of
-    the target's MotherDuck locations. One token covers the whole target, so a
-    profile that works today is never refused. Returns an empty list when the
-    target opens no MotherDuck database or has a token.
+    A MotherDuck ``path`` is opened by ``duckdb.connect`` before ``settings`` and
+    attach options are applied, so it needs a token at connect time: in the
+    environment, in the path's own query, in ``config_options``, or in the
+    motherduck plugin's ``config`` when no attach entry is MotherDuck. Once that
+    connection is signed in, the attachments use the same session.
+
+    With a local ``path``, dbt-duckdb sets a token before the MotherDuck
+    attachments from any attach query, the plugin config or ``settings``, so any
+    of those counts, as do the environment and ``config_options``.
     """
+    path = target.get("path")
     attach = target.get("attach")
     entries = attach if isinstance(attach, list) else []
-    paths = [target.get("path"), *(e.get("path") if isinstance(e, dict) else e for e in entries)]
-    locations = [p for p in paths if isinstance(p, str) and is_motherduck(p)]
+    attach_paths = [e.get("path") if isinstance(e, dict) else e for e in entries]
+    md_attach = [p for p in attach_paths if isinstance(p, str) and is_motherduck(p)]
+    md_path = path if isinstance(path, str) and is_motherduck(path) else None
+    locations = ([md_path] if md_path else []) + md_attach
     if not locations:
         return []
-    if _profile_sets_token(target.get("settings")) or _profile_sets_token(target.get("config_options")):
-        return []
-    if any(has_motherduck_token(location) for location in locations):
-        return []
-    return locations
+
+    plugin_config = _motherduck_plugin_config(target)
+    if md_path is not None:
+        covered = (
+            has_motherduck_token(md_path)
+            or _config_options_set_token(target)
+            or (not md_attach and _sets_token(plugin_config))
+        )
+    else:
+        covered = (
+            any(has_motherduck_token(location) for location in md_attach)
+            or _config_options_set_token(target)
+            or _sets_token(plugin_config)
+            or _sets_token(target.get("settings"))
+            or any(_sets_token(_query_options(location)) for location in md_attach)
+        )
+    return [] if covered else locations
 
 
 _SECRET_KEYS = {

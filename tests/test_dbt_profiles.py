@@ -285,6 +285,10 @@ class TestRedactSecrets:
 
 
 class TestMotherDuckLocationsWithoutToken:
+    """Token sources follow dbt-duckdb 1.10: what reaches ``duckdb.connect``, and what is set before an attach."""
+
+    MD_ATTACH = [{"path": "md:raw", "alias": "raw"}]
+
     @pytest.fixture(autouse=True)
     def _no_token_in_environment(self, monkeypatch):
         monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
@@ -311,23 +315,77 @@ class TestMotherDuckLocationsWithoutToken:
         assert motherduck_locations_without_token(target) == ["md:marketing_dlt_prod", "md:_share/raw_estuary/abc"]
 
     @pytest.mark.parametrize("name", ["MOTHERDUCK_TOKEN", "motherduck_token"])
-    def test_token_in_the_environment(self, monkeypatch, name):
+    @pytest.mark.parametrize("path", ["md:warehouse", "local.duckdb"])
+    def test_token_in_the_environment(self, monkeypatch, name, path):
         monkeypatch.setenv(name, "env-token")
-        assert motherduck_locations_without_token({"path": "md:warehouse"}) == []
+        assert motherduck_locations_without_token({"path": path, "attach": self.MD_ATTACH}) == []
 
-    @pytest.mark.parametrize("key", ["settings", "config_options"])
-    def test_token_in_the_profile(self, key):
-        target = {"path": "local.duckdb", "attach": [{"path": "md:raw"}], key: {"motherduck_token": "profile-token"}}
+    # A MotherDuck path: only a token present when duckdb.connect runs counts.
+
+    @pytest.mark.parametrize("key", ["motherduck_token", "token", "MOTHERDUCK_TOKEN", "TOKEN"])
+    def test_md_path_with_token_in_plugin_config(self, key):
+        target = {"path": "md:warehouse", "plugins": [{"module": "motherduck", "config": {key: "abc"}}]}
         assert motherduck_locations_without_token(target) == []
 
-    def test_token_in_a_location_query_string(self):
-        target = {"path": "md:warehouse?motherduck_token=abc", "attach": [{"path": "md:raw"}]}
+    @pytest.mark.parametrize("key", ["motherduck_token", "MOTHERDUCK_TOKEN"])
+    def test_md_path_with_token_in_config_options(self, key):
+        assert motherduck_locations_without_token({"path": "md:warehouse", "config_options": {key: "abc"}}) == []
+
+    def test_md_path_with_token_in_its_query(self):
+        target = {"path": "md:warehouse?motherduck_token=abc", "attach": self.MD_ATTACH}
+        assert motherduck_locations_without_token(target) == []
+
+    def test_md_path_with_token_only_in_settings_is_refused(self):
+        # settings are applied with SET after the connection to the md: path is open.
+        target = {"path": "md:warehouse", "settings": {"motherduck_token": "abc"}}
+        assert motherduck_locations_without_token(target) == ["md:warehouse"]
+
+    def test_md_path_with_token_only_in_an_attach_query_is_refused(self):
+        target = {"path": "md:warehouse", "attach": [{"path": "md:raw?motherduck_token=abc"}]}
+        assert motherduck_locations_without_token(target) == ["md:warehouse", "md:raw?motherduck_token=abc"]
+
+    def test_md_path_with_plugin_token_and_an_md_attach_is_refused(self):
+        # With a MotherDuck attach, dbt-duckdb applies the plugin config after connecting.
+        target = {
+            "path": "md:warehouse",
+            "attach": self.MD_ATTACH,
+            "plugins": [{"module": "motherduck", "config": {"token": "abc"}}],
+        }
+        assert motherduck_locations_without_token(target) == ["md:warehouse", "md:raw"]
+
+    def test_plugin_config_of_another_module_is_not_a_token(self):
+        target = {"path": "md:warehouse", "plugins": [{"module": "gsheet", "config": {"token": "abc"}}]}
+        assert motherduck_locations_without_token(target) == ["md:warehouse"]
+
+    # A local path: dbt-duckdb sets a token before attaching from several places.
+
+    @pytest.mark.parametrize("key", ["motherduck_token", "token", "MOTHERDUCK_TOKEN", "TOKEN"])
+    def test_md_attach_with_token_in_settings(self, key):
+        target = {"path": "local.duckdb", "attach": self.MD_ATTACH, "settings": {key: "abc"}}
+        assert motherduck_locations_without_token(target) == []
+
+    @pytest.mark.parametrize("key", ["motherduck_token", "token", "MOTHERDUCK_TOKEN", "TOKEN"])
+    def test_md_attach_with_token_in_plugin_config(self, key):
+        target = {
+            "path": "local.duckdb",
+            "attach": self.MD_ATTACH,
+            "plugins": [{"module": "motherduck", "config": {key: "abc"}}],
+        }
+        assert motherduck_locations_without_token(target) == []
+
+    @pytest.mark.parametrize("query", ["motherduck_token=abc", "token=abc", "TOKEN=abc"])
+    def test_md_attach_with_token_in_any_attach_query(self, query):
+        target = {"path": "local.duckdb", "attach": [{"path": "md:raw"}, {"path": f"md:other?{query}"}]}
+        assert motherduck_locations_without_token(target) == []
+
+    def test_md_attach_with_token_in_config_options(self):
+        target = {"path": "local.duckdb", "attach": self.MD_ATTACH, "config_options": {"motherduck_token": "abc"}}
         assert motherduck_locations_without_token(target) == []
 
     @pytest.mark.parametrize("value", ["", "   ", None])
     def test_empty_profile_token_is_not_a_token(self, value):
-        target = {"path": "md:warehouse", "settings": {"motherduck_token": value}}
-        assert motherduck_locations_without_token(target) == ["md:warehouse"]
+        target = {"path": "local.duckdb", "attach": self.MD_ATTACH, "settings": {"token": value}}
+        assert motherduck_locations_without_token(target) == ["md:raw"]
 
     def test_malformed_attach_is_ignored(self):
         assert motherduck_locations_without_token({"path": "local.duckdb", "attach": "md:raw"}) == []

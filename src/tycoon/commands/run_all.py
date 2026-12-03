@@ -143,7 +143,12 @@ def run_all_cmd(
                 dbt_project_dir=project_dir,
                 overrides=ProfileOverrides(profiles_dir=project_dir, target=target),
             )
-            missing = motherduck_locations_without_token(resolved.raw_target) if resolved else []
+            # dbt runs with --profiles-dir <dbt project>, so a profile found anywhere else is not the one it reads.
+            missing = (
+                motherduck_locations_without_token(resolved.raw_target)
+                if resolved is not None and resolved.profiles_yml.parent == project_dir.resolve()
+                else []
+            )
             if missing:
                 error(missing_token_message(missing[0]))
                 _emit("error", "run-all failed: no MotherDuck token for dbt", stage="transform")
