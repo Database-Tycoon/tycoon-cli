@@ -440,6 +440,41 @@ class TestMotherDuckIntrospection:
         assert destination.list_columns("raw_slack", "messages") == [ColumnRef(name="text", data_type="VARCHAR")]
         assert len(opened) == 2
 
+    def test_a_read_that_fails_on_an_open_connection_closes_it(self, token, monkeypatch):
+        class FailingConnection:
+            closed = False
+
+            def execute(self, *args, **kwargs):
+                raise duckdb.IOException("Connection reset by peer")
+
+            def close(self):
+                self.closed = True
+
+        opened: list[FailingConnection] = []
+
+        def connect(database=":memory:", *args, **kwargs):
+            opened.append(FailingConnection())
+            return opened[-1]
+
+        monkeypatch.setattr(duckdb, "connect", connect)
+        destination = MotherDuckDestination("md:analytics")
+
+        with pytest.raises(DestinationError):
+            destination.list_tables()
+        with pytest.raises(DestinationError):
+            destination.list_tables()
+
+        assert [con.closed for con in opened] == [True, True]
+
+    def test_close_closes_the_shared_connection_and_the_next_read_reopens(self, token, md_on_local_file):
+        destination = MotherDuckDestination("md:analytics")
+        destination.list_tables()
+        destination.close()
+        destination.close()  # closing twice is harmless
+
+        assert destination.list_columns("raw_slack", "messages") == [ColumnRef(name="text", data_type="VARCHAR")]
+        assert md_on_local_file == [("md:analytics", {}), ("md:analytics", {})]
+
     @pytest.mark.parametrize(
         "read", [lambda d: d.list_tables(), lambda d: d.list_columns("raw_github", "issues")], ids=["tables", "columns"]
     )
