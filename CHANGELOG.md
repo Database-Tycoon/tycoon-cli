@@ -2,6 +2,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Added
+
+- **A CI check reports when a pull request adds to a pattern the codebase is reducing** ([#586][]). The PR Compliance workflow now counts five patterns on a PR's merge base and on its head: imports of the `tycoon.config` singleton, `duckdb.connect` calls in `src/tycoon/commands`, bare `except Exception:` blocks, `typer.Exit` and `sys.exit` in `src/tycoon`, and tests that patch tycoon's own modules. A count that rises is listed with the files where it went up, and a count that falls is reported as progress, in a PR comment and the job summary. The check is in `warn` mode, so it never blocks a merge. The patterns and the mode live in `.github/ratchets.yml`. For contributors; installing tycoon from PyPI is unaffected.
+
 ### Fixed
 
 - **`tycoon doctor` warns when a project's dlt state can't be kept per project** ([#524][]). In a project whose `.tycoon/dlt` can't be written, such as a read-only checkout, runs fall back to dlt's shared `~/.dlt/pipelines`, but doctor still printed `OK dlt state: kept per project`. Doctor now runs the same write check as a run and prints a WARN naming the directory, the reason, and the shared directory the runs use, for a local raw database and for a MotherDuck one. To make that check, doctor creates an empty `.tycoon/dlt/pipelines` when it is missing, as the next run would.
@@ -17,6 +21,7 @@ All notable changes to this project will be documented in this file. The format 
 [#494]: https://github.com/Database-Tycoon/tycoon-cli/issues/494
 [#523]: https://github.com/Database-Tycoon/tycoon-cli/issues/523
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
+[#586]: https://github.com/Database-Tycoon/tycoon-cli/issues/586
 
 ## [0.2.5] - 2026-11-20
 

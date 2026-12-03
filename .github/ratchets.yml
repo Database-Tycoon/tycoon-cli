@@ -1,0 +1,42 @@
+# Configuration for the ratchet check (see .github/workflows/pr-compliance.yml
+# and scripts/check_ratchets.py).
+#
+# Each ratchet counts the lines matching `pattern` (POSIX extended regex, as
+# `git grep -E` reads it) under `paths`, on the PR's merge base and on its
+# head. A count that goes up is reported with the files where it rose; a count
+# that goes down is reported as progress.
+#
+# Write patterns in single quotes: backslashes stay literal, and a single
+# quote inside is written twice ('').
+
+# Enforcement mode:
+#   warn  - report rises (job summary + PR comment + annotations) but never
+#           block the merge. The check stays green.
+#   fail  - a rise fails the check and blocks the merge.
+mode: warn
+
+ratchets:
+  - name: config_singleton_imports
+    pattern: 'from tycoon\.config import ([^#]*, *)?config( |,|$)'
+    paths: [src/tycoon]
+    why: The singleton is built from the working directory at import time; pass config explicitly instead (#175).
+
+  - name: duckdb_connect_in_commands
+    pattern: 'duckdb\.connect\('
+    paths: [src/tycoon/commands]
+    why: Commands should call a service or adapter that owns the connection, not open DuckDB themselves.
+
+  - name: bare_except_exception
+    pattern: 'except Exception\s*:'
+    paths: [src]
+    why: A blanket except hides the cause; catch the specific error, or record the cause at the CLI edge.
+
+  - name: exits_in_src
+    pattern: 'typer\.Exit|sys\.exit\(|raise SystemExit'
+    paths: [src/tycoon]
+    why: Exiting deep in logic makes it unusable as a library; raise a typed error and let the CLI pick the exit code.
+
+  - name: patches_of_tycoon_internals
+    pattern: 'patch\(\s*["'']tycoon\.|setattr\(\s*["'']tycoon\.'
+    paths: [tests]
+    why: Patching tycoon's own modules ties tests to implementation details; test behaviour and patch only external boundaries.

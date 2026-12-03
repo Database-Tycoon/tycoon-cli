@@ -58,6 +58,24 @@ pinned in `[dependency-groups] dev`, which is what CI runs; `uvx ruff` resolves
 to the latest release instead and will report failures against rules this
 codebase has never been linted for (see #201).
 
+Every pull request also runs the PR Compliance workflow
+(`.github/workflows/pr-compliance.yml`). Besides the size and title checks
+described under *Pull request guidelines*, it runs a **ratchet check**
+(`scripts/check_ratchets.py`, configured in `.github/ratchets.yml`). Each
+ratchet is a pattern the codebase is working to reduce: imports of the
+`tycoon.config` singleton, `duckdb.connect` calls in `src/tycoon/commands`,
+bare `except Exception:` blocks, `typer.Exit` and `sys.exit` deep in
+`src/tycoon`, and tests that patch tycoon's own modules. The check counts the
+matching lines on the PR's merge base and on its head, and posts the result as
+a PR comment and job summary. A count that goes up is listed with the files
+where it rose, and one that goes down is reported as progress. The check is in
+`warn` mode, so a rise never blocks a merge. If a rise is deliberate, say why
+in the PR description. To see the report before pushing:
+
+```bash
+BASE_SHA=$(git merge-base origin/<release-branch> HEAD) uv run python scripts/check_ratchets.py
+```
+
 ## Test markers
 
 Three tiers, defined in `pyproject.toml` under `[tool.pytest.ini_options]`:
@@ -256,7 +274,7 @@ The parent issue remains the record of the overall goal, while each sub-issue pr
 
 ### Enforcement status
 
-The size and title checks currently appear as **visible, non-blocking CI warnings**. They will become required checks after contributors have had time to adopt the conventions and the rules have been validated in practice.
+The size, title and ratchet checks currently appear as **visible, non-blocking CI warnings**. They will become required checks after contributors have had time to adopt the conventions and the rules have been validated in practice. Each check's `mode:` in its config file (`.github/pr-size.yml`, `.github/pr-title.yml`, `.github/ratchets.yml`) switches it between `warn` and `fail`.
 
 ## Code conventions
 
