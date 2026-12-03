@@ -1042,3 +1042,49 @@ class TestGoogleSheetsShim:
             max_records=50,
         )
         assert source.limit == 50
+
+
+class _RecordedPipeline:
+    """Stands in for dlt's pipeline at the dlt boundary: records the arguments
+    ``dlt.pipeline`` was called with and loads nothing, so no network is hit."""
+
+    calls: list[dict] = []
+
+    def __init__(self, **kwargs):
+        type(self).calls.append(kwargs)
+
+    def run(self, *args, **kwargs):
+        return None
+
+
+@pytest.mark.parametrize(
+    ("module", "pipeline_name", "dataset_name"),
+    [
+        ("mta_pipeline", "mta_gtfs", "raw_mta"),
+        ("mta_bus_speeds_pipeline", "mta_bus_speeds", "raw_mta_bus_speeds"),
+        ("nyc_dot_pipeline", "nyc_dot", "raw_nyc_dot"),
+    ],
+)
+def test_legacy_nyc_pipeline_destination_comes_from_raw_destination(
+    tmp_path, monkeypatch, module, pipeline_name, dataset_name
+):
+    """The destination equals what ``raw_destination`` builds for the same
+    path: the project's raw DuckDB file, under the dataset name used before."""
+    from tycoon.ingestion.destination import raw_destination
+
+    _RecordedPipeline.calls = []
+    monkeypatch.setattr("dlt.pipeline", _RecordedPipeline)
+    raw_db_path = tmp_path / "data" / "raw.duckdb"
+
+    mod = importlib.import_module(f"tycoon.ingestion.{module}")
+    mod.run_pipeline(raw_db_path, max_records=1)
+
+    (call,) = _RecordedPipeline.calls
+    destination = call["destination"]
+    expected = raw_destination(raw_db_path)
+    assert type(destination) is type(expected)
+    assert destination.destination_name == "duckdb"
+    assert destination.config_params == expected.config_params == {"credentials": str(raw_db_path)}
+    assert call["pipeline_name"] == pipeline_name
+    assert call["dataset_name"] == dataset_name
+    assert raw_db_path.parent.is_dir()
