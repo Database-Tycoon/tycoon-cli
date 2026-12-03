@@ -8,6 +8,7 @@ from pathlib import Path
 import dlt
 from dlt.common.destination import Destination
 
+from tycoon.core.errors import IngestionError
 from tycoon.motherduck import has_motherduck_token
 from tycoon.project import MOTHERDUCK_PREFIX, is_motherduck
 
@@ -28,16 +29,12 @@ def raw_destination(target: str | Path) -> Destination:
     if not is_motherduck(text):
         return dlt.destinations.duckdb(text)
     if not has_motherduck_token(text):
-        from tycoon.ingestion.runner import IngestionError
-
         raise IngestionError(
             "database.raw is MotherDuck, but MOTHERDUCK_TOKEN is not set in the environment. Export it in the "
             "shell that runs tycoon, then run again: tycoon does not read .env files, and a token that is only "
             "in .dlt/secrets.toml is not used. Create a token at app.motherduck.com."
         )
     if not _has_pyarrow():
-        from tycoon.ingestion.runner import IngestionError
-
         raise IngestionError(
             "Loading into MotherDuck needs pyarrow, which tycoon does not install by default. "
             "Install the motherduck extra into the environment tycoon runs in "

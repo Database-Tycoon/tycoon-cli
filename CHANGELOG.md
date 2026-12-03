@@ -2,6 +2,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Changed
+
+- **tycoon errors now share a base class** ([#564][], part of [#110][]). `TycoonError` in `tycoon.core.errors` carries a stable `code` and an optional `fix`, and `IngestionError` is built on it. `tycoon.ingestion.runner.IngestionError` still imports and is the same class, it is still a `RuntimeError` that takes the same arguments, and its message text is unchanged. Importing `tycoon.ingestion.destination` no longer imports the runner. No change to any command's output.
+
 ### Fixed
 
 - **`tycoon doctor` warns when a project's dlt state can't be kept per project** ([#524][]). In a project whose `.tycoon/dlt` can't be written, such as a read-only checkout, runs fall back to dlt's shared `~/.dlt/pipelines`, but doctor still printed `OK dlt state: kept per project`. Doctor now runs the same write check as a run and prints a WARN naming the directory, the reason, and the shared directory the runs use, for a local raw database and for a MotherDuck one. To make that check, doctor creates an empty `.tycoon/dlt/pipelines` when it is missing, as the next run would.
@@ -14,9 +18,11 @@ All notable changes to this project will be documented in this file. The format 
 - **The CI risk check fails when the base branch has no `check_ci_risks.py`** ([#523][]). The check runs the script from the PR's base commit so a PR cannot edit the rules that judge it, but when the base had no copy it ran the PR's own, which a PR could replace with an empty checker. The step now fails with an error asking for a rebase onto a branch that has the script. For contributors; installing tycoon from PyPI is unaffected.
 - **`tycoon init` in an existing repository now ignores secret files** ([#494][]). When the project already had a `.gitignore`, `init` skipped it, so `.env`, `.dlt/secrets.toml` and `profiles.yml` files stayed trackable and a later `git add .` could commit credentials. `init` now appends whichever of those rules are missing, under an `# Added by tycoon` comment, and leaves the existing lines alone. Running it again adds nothing. `tycoon init --upgrade` adds the missing rules to an existing project the same way. A `profiles.yml` rule you wrote yourself is never undercut: tycoon adds its `!dbt_project/profiles.yml` exception only when it adds the blanket rule in the same edit.
 
+[#110]: https://github.com/Database-Tycoon/tycoon-cli/issues/110
 [#494]: https://github.com/Database-Tycoon/tycoon-cli/issues/494
 [#523]: https://github.com/Database-Tycoon/tycoon-cli/issues/523
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
+[#564]: https://github.com/Database-Tycoon/tycoon-cli/issues/564
 
 ## [0.2.5] - 2026-11-20
 
