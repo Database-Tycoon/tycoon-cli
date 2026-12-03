@@ -228,6 +228,18 @@ Options:
   --port INTEGER           Port for dbt docs serve (default: 8081)
 ```
 
+### [`tycoon data transform freshness`](../commands/data/transform.md#freshness-check-how-recently-sources-were-loaded)
+
+```
+tycoon data transform freshness [OPTIONS]
+
+Options:
+  -t, --target TEXT
+  --profile TEXT
+  --profiles-dir PATH
+  -s, --select TEXT        dbt source selection (e.g. 'source:raw')
+```
+
 ### [`tycoon data sync`](../commands/data/sync.md)
 
 ```

@@ -7,18 +7,23 @@ import shutil
 import subprocess
 import sys
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import typer
+from rich.markup import escape
 
 from tycoon.config import config
+from tycoon.core.events import SourceFreshnessChecked
 from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_token, resolve_profile
+from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 from tycoon.motherduck import has_motherduck_token, missing_token_message
-from tycoon.utils.console import console, error, header, info, next_steps, success
+from tycoon.observability import FRESHNESS_LOG_DIR, freshness_event, metadata_db_path, read_freshness_artifacts
+from tycoon.utils.console import console, err_console, error, header, info, next_steps, success, warn
 
 app = typer.Typer(
     help="Run dbt transformations against the local DuckDB warehouse.",
@@ -42,6 +47,9 @@ _PROFILES_DIR_OPTION = typer.Option(
     help="Directory containing profiles.yml. Default: tycoon.yml's `dbt_profiles_dir`, then <dbt_project_dir>, then $DBT_PROFILES_DIR, then ~/.dbt.",
 )
 _SELECT_OPTION = typer.Option(None, "--select", "-s", help="dbt model selection syntax (e.g. 'staging+').")
+_SOURCE_SELECT_OPTION = typer.Option(
+    None, "--select", "-s", help="dbt source selection syntax (e.g. 'source:raw' or 'source:raw.orders')."
+)
 _FULL_REFRESH_FLAG = typer.Option(False, "--full-refresh", help="Drop and recreate incremental models.")
 
 
@@ -463,6 +471,86 @@ def build(
     else:
         error(f"dbt build exited with code {rc}.")
         raise typer.Exit(rc)
+
+
+_FRESHNESS_STATUS_ORDER = ("pass", "warn", "error", "runtime error")
+
+
+def _freshness_tally(event: SourceFreshnessChecked) -> str:
+    """``3 sources checked: 1 pass, 1 warn, 1 runtime error``, mildest status first."""
+    counts = Counter(source.status.lower() for source in event.sources)
+    ordered = [s for s in _FRESHNESS_STATUS_ORDER if s in counts] + [
+        s for s in counts if s not in _FRESHNESS_STATUS_ORDER
+    ]
+    noun = "source" if len(event.sources) == 1 else "sources"
+    breakdown = ", ".join(f"{counts[status]} {status}" for status in ordered)
+    return f"{len(event.sources)} {noun} checked: {breakdown}"
+
+
+def _record_freshness(event: SourceFreshnessChecked, metadata_path: Path) -> bool:
+    """Append the event to run history. A failed write warns and leaves dbt's exit code alone."""
+    try:
+        with DuckDBFileBackend(metadata_path) as backend:
+            backend.append_event(event)
+    except (duckdb.Error, OSError) as exc:
+        err_console.print(
+            f"[dim]Warning: this run was not recorded in {escape(str(metadata_path))}: {escape(str(exc))}[/dim]"
+        )
+        return False
+    return True
+
+
+@app.command()
+def freshness(
+    target: str | None = _TARGET_OPTION,
+    profile: str | None = _PROFILE_OPTION,
+    profiles_dir: Path | None = _PROFILES_DIR_OPTION,
+    select: str | None = _SOURCE_SELECT_OPTION,
+) -> None:
+    """Execute dbt source freshness: check how recently each source was loaded."""
+    header("dbt source freshness")
+
+    project_dir = _require_dbt_project()
+    root = config.root
+    log_dir = root / FRESHNESS_LOG_DIR
+
+    invocation = _invoke_dbt(
+        ["source", "freshness"],
+        profile=profile,
+        profiles_dir=profiles_dir,
+        target=target,
+        select=select,
+        full_refresh=False,
+        extra=["--log-format-file", "json", "--log-path", str(log_dir)],
+    )
+    artifacts = read_freshness_artifacts(
+        project_dir / "target" / "sources.json", log_dir, started_at=invocation.started_at
+    )
+    event = freshness_event(
+        artifacts,
+        target=invocation.target,
+        select=select,
+        exit_code=invocation.exit_code,
+        started_at=invocation.started_at,
+        finished_at=invocation.finished_at,
+        output_error=_dbt_error_summary([], invocation.output_tail),
+    )
+    recorded = _record_freshness(event, metadata_db_path(root))
+
+    if invocation.exit_code != 0:
+        if event.sources:
+            error(f"{_freshness_tally(event)}.")
+        error(f"dbt source freshness exited with code {invocation.exit_code}.")
+    elif not event.sources:
+        warn("No sources checked. Give a source a `loaded_at_field` and a `freshness` block, or widen --select.")
+    elif event.warned:
+        warn(f"{_freshness_tally(event)}.")
+    else:
+        success(f"{_freshness_tally(event)}.")
+    if recorded:
+        info(f"Details: [bold]tycoon data history show {event.event_id[:8]}[/bold]")
+    if invocation.exit_code != 0:
+        raise typer.Exit(invocation.exit_code)
 
 
 @app.command()
