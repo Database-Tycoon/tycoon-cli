@@ -275,7 +275,9 @@ class TestRunnerLedger:
 
 
 @pytest.fixture
-def status_project(tmp_path: Path, monkeypatch) -> Path:
+def status_project(tmp_path: Path, monkeypatch) -> Iterator[Path]:
+    import time
+
     from tycoon.commands import history as history_mod
     from tycoon.commands import status as status_mod
     from tycoon.config import TycoonConfig
@@ -286,7 +288,12 @@ def status_project(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr(status_mod, "config", cfg)
     monkeypatch.setattr(console, "width", 200)
     monkeypatch.chdir(tmp_path)
-    return tmp_path
+    # Last Sync prints local time; pin it so the clock times asserted below hold on any machine.
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield tmp_path
+    monkeypatch.undo()
+    time.tzset()
 
 
 def _healthy_then_empty() -> list[RunCompleted]:
