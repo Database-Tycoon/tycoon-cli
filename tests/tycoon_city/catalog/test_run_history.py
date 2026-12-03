@@ -1,9 +1,15 @@
 """Reading .tycoon/metadata.duckdb, pinned against the real database's shape:
 `success` NULL everywhere, `rows_affected` NULL everywhere."""
 
-from datetime import datetime, timedelta
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import duckdb
+import pytest
 
 from tests.fixtures.tycoon_factory import RunSpec, make_tycoon_project
 from tycoon_city.catalog.run_history import read_run_history
@@ -174,8 +180,10 @@ def test_a_missing_table_costs_its_signals_only(tmp_path):
             models_error integer, tests_passed integer, tests_failed integer,
             dbt_version varchar, target_name varchar, captured_at timestamp)"""
     )
+    at = datetime(2026, 8, 1, tzinfo=UTC)
     con.execute(
-        "insert into dbt_runs values ('r1', 'run', '2026-08-01', 1.0, NULL, 1, 0, 0, 0, '1.11.0', 'dev', '2026-08-01')"
+        "insert into dbt_runs values ('r1', 'run', ?, 1.0, NULL, 1, 0, 0, 0, '1.11.0', 'dev', ?)",
+        [at, at],
     )
     con.close()
 
@@ -189,8 +197,9 @@ def test_a_missing_table_costs_its_signals_only(tmp_path):
 def test_dlt_tables_are_read_when_present(tmp_path):
     path = _metadata(tmp_path)
     con = duckdb.connect(str(path))
-    con.execute("insert into dlt_runs values ('toggl', 'load-1', 0, '2026-08-01', 'h', '2026-08-01')")
-    con.execute("insert into dlt_rows_by_table values ('toggl', 'time_entries', 'load-1', 123, '2026-08-01')")
+    at = datetime(2026, 8, 1, tzinfo=UTC)
+    con.execute("insert into dlt_runs values ('toggl', 'load-1', 0, ?, 'h', ?)", [at, at])
+    con.execute("insert into dlt_rows_by_table values ('toggl', 'time_entries', 'load-1', 123, ?)", [at])
     con.close()
 
     history = read_run_history(path)
@@ -283,3 +292,65 @@ def test_run_nodes_are_capped_to_the_newest_invocations(tmp_path):
 
     assert len(history.runs) == total, "every RUN is still listed"
     assert set(history.run_nodes) == {f"run-{i:03d}" for i in range(total - MAX_REPLAY_RUNS, total)}
+
+
+# Writes metadata the way every released CLI does (dbt_capture, dlt_capture):
+# UTC-aware datetimes bound into the naive TIMESTAMP columns, so the file holds
+# this process's local wall clock. The factory only creates the empty tables;
+# every row is bound here directly, so the file is the one an existing project
+# already has on disk.
+_RELEASED_CLI_WRITE = """
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import duckdb
+
+from tests.fixtures.tycoon_factory import make_tycoon_project
+
+root = make_tycoon_project(Path(sys.argv[1]), runs=())
+now = datetime.now(UTC)
+con = duckdb.connect(str(root / ".tycoon" / "metadata.duckdb"))
+con.execute(
+    "insert into dbt_runs values ('fresh', 'build', ?, 9.0, NULL, 1, 0, 0, 0, '1.11.0', 'dev', ?)",
+    [now - timedelta(minutes=5), now],
+)
+con.execute("insert into dbt_nodes values ('fresh', 'model.fx_dbt.stg_orders', 'model', 'success', 1.0, NULL, 0.1, NULL)")
+con.execute("insert into dlt_runs values ('raw', 'load-1', 0, ?, 'h', ?)", [now - timedelta(minutes=10), now])
+con.execute(
+    "insert into dbt_schema_changes values ('fresh', NULL, 'column_added', 'model.fx_dbt.stg_orders', 'c', NULL, 'VARCHAR', ?)",
+    [now - timedelta(minutes=15)],
+)
+con.close()
+"""
+
+
+@pytest.mark.parametrize("tz", ["America/New_York", "Asia/Tokyo"])
+def test_ages_from_an_existing_metadata_file_do_not_depend_on_the_local_time_zone(tmp_path, tz):
+    """gh-327: a build captured five minutes ago must read as five minutes
+    old, west of UTC (where the raw value reads hours old) and east of it
+    (where it reads as the future and clamps to zero). The file is written by
+    one process and exported by another, as an upgrade finds it: no
+    migration runs in between."""
+    # DuckDB fixes its session time zone when the process starts, so a
+    # non-UTC zone can only be exercised from a fresh interpreter.
+    env = {**os.environ, "TZ": tz}
+    root, out = tmp_path / "fx", tmp_path / "site"
+    repo = str(Path(__file__).resolve().parents[3])
+    subprocess.run([sys.executable, "-c", _RELEASED_CLI_WRITE, str(root)], env=env, cwd=repo, check=True)
+    subprocess.run(
+        [sys.executable, "-m", "tycoon_city.export.cli", str(root), str(out)],
+        env=env,
+        capture_output=True,
+        check=True,
+    )
+
+    lots = {lot["object_key"]: lot for lot in json.loads((out / "city.json").read_text(encoding="utf-8"))["lots"]}
+    runs = json.loads((out / "runs.json").read_text(encoding="utf-8"))["runs"]
+
+    assert lots["staging.stg_orders"]["last_build_age_s"] == pytest.approx(5 * 60, abs=60)
+    assert lots["staging.stg_orders"]["schema_drift_age_s"] == pytest.approx(15 * 60, abs=60)
+    assert lots["raw.orders"]["last_build_age_s"] == pytest.approx(10 * 60, abs=60)
+    started = datetime.fromisoformat(runs[0]["started_at"])
+    run_age_s = (datetime.now(UTC).replace(tzinfo=None) - started).total_seconds()
+    assert run_age_s == pytest.approx(5 * 60, abs=60)
