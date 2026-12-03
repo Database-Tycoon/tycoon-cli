@@ -25,7 +25,7 @@ __all__ = ["is_motherduck", "load_catalog", "load_context"]
 # A MotherDuck catalog, e.g. "md:my_db" or a share URL "md:_share/name/uuid".
 # DuckDB reads "motherduck:" as the same scheme and matches both case-insensitively.
 # This package does not import `tycoon`, so the rule is restated here rather than
-# shared with `tycoon.project.is_motherduck`.
+# shared with `tycoon.core.motherduck.is_motherduck`.
 _MD_PREFIXES = ("md:", "motherduck:")
 
 
@@ -34,7 +34,7 @@ def is_motherduck(source: str) -> bool:
 
 
 # The query part of an md:/motherduck: string can carry motherduck_token=<secret>.
-# tycoon_city doesn't import tycoon, so these mirror tycoon.config.redact_secrets.
+# tycoon_city doesn't import tycoon, so these mirror tycoon.core.motherduck.redact_secrets.
 _MD_QUERY_RE = re.compile(r"((?:md|motherduck):[^\s'\"?]*)\?[^\s'\"]*", re.IGNORECASE)
 _MD_TOKEN_RE = re.compile(r"(motherduck_token\s*=\s*['\"]?)[^\s&'\"]+", re.IGNORECASE)
 

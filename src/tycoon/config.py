@@ -6,19 +6,26 @@ for backwards compatibility.
 
 from __future__ import annotations
 
-import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from typing import Any, cast
 
 from pydantic import ValidationError
 from rich.markup import escape
 from yaml import YAMLError
 
-from tycoon.project import (
+from tycoon.core.motherduck import (
     MOTHERDUCK_PREFIX as MOTHERDUCK_PREFIX,
+    display_target as display_target,
+    is_motherduck as is_motherduck,
+    redact_secrets as redact_secrets,
+)
+from tycoon.project import (
     PROJECT_FILENAME,
     SCHEMA_VERSION,
     TycoonProject,
-    is_motherduck,
     load_project,
 )
 from tycoon.utils.console import error as _error_console, warn as _warn_console
@@ -28,28 +35,6 @@ _DEFAULT_RAW_DB = "data/raw.duckdb"
 _DEFAULT_LOCAL_DB = "data/warehouse.duckdb"
 _DEFAULT_DBT_DIR = "dbt_project"
 _DEFAULT_RILL_DIR = "rill"
-
-# The query part of an md:/motherduck: string can carry motherduck_token=<secret>.
-_MD_QUERY_RE = re.compile(r"((?:md|motherduck):[^\s'\"?]*)\?[^\s'\"]*", re.IGNORECASE)
-# The key, any spaces around "=", and an opening quote stay; the value is masked
-# and stops at a quote, so a closing quote survives too (SET motherduck_token = '...').
-_MD_TOKEN_RE = re.compile(r"(motherduck_token\s*=\s*['\"]?)[^\s&'\"]+", re.IGNORECASE)
-
-
-def display_target(target: str) -> str:
-    """A connection target that is safe to print.
-
-    An ``md:`` or ``motherduck:`` string loses everything from ``?`` onwards, where a
-    ``motherduck_token`` can sit; a local path is returned unchanged.
-    """
-    if is_motherduck(target):
-        return target.split("?", 1)[0]
-    return target
-
-
-def redact_secrets(text: str) -> str:
-    """Strip md: query strings and motherduck_token values from free text, such as a DuckDB error."""
-    return _MD_TOKEN_RE.sub(r"\1***", _MD_QUERY_RE.sub(r"\1", text))
 
 
 def containment_boundary(root: Path) -> Path:
@@ -316,5 +301,41 @@ def load_config() -> TycoonConfig:
     return cfg
 
 
-# Singleton (used by modules not yet migrated to load_config)
-config = TycoonConfig()
+_ACTIVE: ContextVar[TycoonConfig | None] = ContextVar("tycoon_active_config", default=None)
+_fallback: TycoonConfig | None = None
+
+
+@contextmanager
+def activated(cfg: TycoonConfig) -> Iterator[TycoonConfig]:
+    """Make cfg the config that modules still reading `config` see for the duration of the block."""
+    token = _ACTIVE.set(cfg)
+    try:
+        yield cfg
+    finally:
+        _ACTIVE.reset(token)
+
+
+def current_config() -> TycoonConfig:
+    """The activated config, else one built from the working directory on first use and kept."""
+    active = _ACTIVE.get()
+    if active is not None:
+        return active
+    global _fallback
+    if _fallback is None:
+        _fallback = TycoonConfig()
+    return _fallback
+
+
+class _LegacyConfig:
+    """Stand-in for the old import-time singleton, resolving every attribute through current_config().
+
+    Inside a CLI invocation that is the TycoonConfig the root callback built, so modules not yet
+    passed a config explicitly agree with the ones that are. Removed once no module imports
+    `config` (#578).
+    """
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(current_config(), name)
+
+
+config: TycoonConfig = cast(TycoonConfig, _LegacyConfig())

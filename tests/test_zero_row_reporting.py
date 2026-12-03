@@ -276,14 +276,7 @@ class TestRunnerLedger:
 
 @pytest.fixture
 def status_project(tmp_path: Path, monkeypatch) -> Path:
-    from tycoon.commands import history as history_mod
-    from tycoon.commands import status as status_mod
-    from tycoon.config import TycoonConfig
-
     _write_tycoon_yml(tmp_path, with_sources=True)
-    cfg = TycoonConfig(project_root=tmp_path)
-    monkeypatch.setattr(history_mod, "config", cfg)
-    monkeypatch.setattr(status_mod, "config", cfg)
     monkeypatch.setattr(console, "width", 200)
     monkeypatch.chdir(tmp_path)
     return tmp_path
@@ -443,13 +436,6 @@ def test_emptied_input_shows_as_zero_rows_in_status_and_history(cli_runner, tmp_
     input_dir = project / "data" / "input"
     _seed_widgets_csv(input_dir, count=5)
     _rebind_config(monkeypatch, project)
-    from tycoon.commands import history as history_mod
-    from tycoon.commands import status as status_mod
-    from tycoon.config import TycoonConfig
-
-    cfg = TycoonConfig(project_root=project)
-    monkeypatch.setattr(history_mod, "config", cfg)
-    monkeypatch.setattr(status_mod, "config", cfg)
     monkeypatch.setattr(console, "width", 200)
     try:
         assert cli_runner.invoke(app, ["data", "sources", "run", "files"]).exit_code == 0
