@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 
 class IngestionTool(str, Enum):
@@ -43,7 +43,19 @@ class TransformationTool(str, Enum):
     none = "none"
 
 
-class FivetranIngestionMetadata(BaseModel):
+class YmlModel(BaseModel):
+    """Base for tycoon.yml models.
+
+    Keys a model does not declare are kept in ``model_extra`` instead of being
+    dropped, so ``save_project`` writes them back unchanged (gh-563). Projects
+    from older tycoons carry keys that were later retired, templates and users
+    add their own, and a rewrite must not delete any of them.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+
+class FivetranIngestionMetadata(YmlModel):
     """Credentials + group_id for the Fivetran Metadata API.
 
     Fivetran auth is HTTP Basic with ``api_key:api_secret``. The
@@ -72,7 +84,7 @@ class FivetranIngestionMetadata(BaseModel):
     group_id: str = Field(description="Fivetran group identifier.")
 
 
-class StackConfig(BaseModel):
+class StackConfig(YmlModel):
     ingestion: IngestionTool = IngestionTool.dlt
     ingestion_managed: bool = True
     ingestion_metadata: FivetranIngestionMetadata | None = Field(
@@ -186,7 +198,7 @@ def _validate_identifier(kind: str, value: str) -> str:
     return value
 
 
-class ResourceConfig(BaseModel):
+class ResourceConfig(YmlModel):
     """One named resource within a multi-resource filesystem source.
 
     Each resource is self-contained: its own table name, its own location,
@@ -207,7 +219,7 @@ class ResourceConfig(BaseModel):
         return _validate_identifier("table_name", v)
 
 
-class SourceConfig(BaseModel):
+class SourceConfig(YmlModel):
     """Configuration for a registered data source."""
 
     type: str = Field(description="dlt source type (e.g. rest_api, sql_database, filesystem)")
@@ -283,14 +295,14 @@ class SourceConfig(BaseModel):
         return self
 
 
-class DatabaseConfig(BaseModel):
+class DatabaseConfig(YmlModel):
     """Database file paths (relative to project root)."""
 
     raw: str = Field(default="data/raw.duckdb", description="Raw ingestion database")
     warehouse: str = Field(default="data/warehouse.duckdb", description="Transformed warehouse database")
 
 
-class SyncSourceSpec(BaseModel):
+class SyncSourceSpec(YmlModel):
     """One source-of-data for `tycoon data sync`.
 
     The ``from`` field accepts any DuckDB-attachable URL: ``md:<catalog>`` for
@@ -314,7 +326,7 @@ class SyncSourceSpec(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-class SyncConfig(BaseModel):
+class SyncConfig(YmlModel):
     """Top-level ``sync:`` block — defaults for ``tycoon data sync``."""
 
     to: str = Field(
@@ -328,7 +340,7 @@ class SyncConfig(BaseModel):
     )
 
 
-class TransformConfig(BaseModel):
+class TransformConfig(YmlModel):
     """Top-level ``transform:`` block — defaults for transform-side commands."""
 
     auto_scaffold: bool = Field(
@@ -353,7 +365,7 @@ class TransformConfig(BaseModel):
     )
 
 
-class RuntimeEntry(BaseModel):
+class RuntimeEntry(YmlModel):
     """One named ingestion runtime declared under ``runtimes:``."""
 
     type: Literal["dlt-managed", "dlt-project", "fivetran", "airbyte", "estuary"]
@@ -361,7 +373,7 @@ class RuntimeEntry(BaseModel):
     path: str | None = None
 
 
-class MetadataConfig(BaseModel):
+class MetadataConfig(YmlModel):
     """Where tycoon stores its internal state (run history, source records).
 
     ``backend: duckdb_file`` is the only supported backend in v0.1.x.
@@ -372,7 +384,7 @@ class MetadataConfig(BaseModel):
     path: str = ".tycoon/metadata.duckdb"
 
 
-class NotifyConfig(BaseModel):
+class NotifyConfig(YmlModel):
     """Optional ``notify:`` block — non-secret notification prefs (#46).
 
     The webhook URL itself comes from ``$TYCOON_NOTIFY_WEBHOOK_URL`` and never
@@ -392,11 +404,15 @@ class NotifyConfig(BaseModel):
     )
 
 
-class TycoonProject(BaseModel):
+class TycoonProject(YmlModel):
     """Top-level tycoon.yml schema."""
 
     name: str = Field(default="my-project", description="Project name")
     version: str = Field(default="0.1.0", description="Project version")
+    description: str | None = Field(
+        default=None,
+        description="Free-form project description. Written by bundled templates; tycoon does not act on it.",
+    )
     schema_version: int | None = Field(default=None, description="Tycoon schema version (managed by tycoon)")
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     sources: dict[str, SourceConfig] = Field(default_factory=dict, description="Registered data sources")
@@ -426,6 +442,13 @@ class TycoonProject(BaseModel):
         description="Defaults for transform-side commands (`data analyze`, `data sources run`).",
     )
     stack: StackConfig = Field(default_factory=StackConfig)
+    warehouse_connection: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Optional record of the warehouse account, read by `tycoon register warehouse` "
+            "to flag a mismatch with the dbt profile."
+        ),
+    )
     runtimes: dict[str, RuntimeEntry] = Field(
         default_factory=dict,
         description=(
@@ -521,6 +544,7 @@ def save_project(project: TycoonProject, project_root: Path) -> None:
 
     path = project_root / PROJECT_FILENAME
     data = project.model_dump(by_alias=True, exclude_none=True, mode="json")
+    _restore_null_extras(project, data)
     text = path.read_text() if path.exists() else ""
     ryaml = roundtrip_yaml(text)
     existing = ryaml.load(text) if text else None
@@ -536,6 +560,27 @@ def save_project(project: TycoonProject, project_root: Path) -> None:
     if changed:
         with path.open("w") as f:
             ryaml.dump(existing, f)
+
+
+def _restore_null_extras(value: Any, data: Any) -> None:
+    """Put the unknown keys with a null value back into ``data``, the dump of ``value``.
+
+    The dump drops null values so unset optional fields stay out of the file.
+    That also drops an unknown key written with no value (``key:``), and the
+    merge would then delete it from the file.
+    """
+    if isinstance(value, BaseModel) and isinstance(data, dict):
+        for key, extra in (value.model_extra or {}).items():
+            if extra is None:
+                data[key] = None
+        for name, field in type(value).model_fields.items():
+            _restore_null_extras(getattr(value, name), data.get(field.alias or name))
+    elif isinstance(value, dict) and isinstance(data, dict):
+        for key, item in value.items():
+            _restore_null_extras(item, data.get(key))
+    elif isinstance(value, list) and isinstance(data, list):
+        for item, item_data in zip(value, data):
+            _restore_null_extras(item, item_data)
 
 
 def _same_scalar(old: Any, new: Any) -> bool:
