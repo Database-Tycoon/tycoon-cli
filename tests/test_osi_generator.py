@@ -13,6 +13,7 @@ import yaml
 from tycoon.scaffolding.osi_generator import (
     GENERATED_DESCRIPTION,
     OSI_VERSION,
+    SENTINEL_LINE,
     SENTINEL_PREFIX,
     osi_schema_path,
     scaffold_osi,
@@ -151,6 +152,26 @@ class TestSentinelGuard:
         assert result.skipped_due_to_sentinel is True
         # Hand-edited content survives.
         assert SENTINEL_PREFIX not in out.read_text()
+
+    def test_re_run_rewrites_a_sentineled_v011_file_in_the_new_format(self, warehouse, tmp_path):
+        out = tmp_path / "osi.yaml"
+        legacy = {
+            "version": "0.1.1",
+            "semantic_model": [
+                {"name": "demo", "datasets": [{"name": "mart_orders", "source": "wh.main.mart_orders"}]}
+            ],
+        }
+        out.write_text(SENTINEL_LINE + "\n" + yaml.dump(legacy, sort_keys=False))
+        assert validate_osi_yaml(out) != []
+
+        result = scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
+
+        assert result.skipped_due_to_sentinel is False
+        assert out.read_text().startswith(SENTINEL_LINE + "\n")
+        body = yaml.safe_load(out.read_text())
+        assert "semantic_model" not in body
+        assert body["version"] == OSI_VERSION
+        assert validate_osi_yaml(out) == []
 
     def test_force_overwrites_unsentineled(self, warehouse, tmp_path):
         out = tmp_path / "osi.yaml"
