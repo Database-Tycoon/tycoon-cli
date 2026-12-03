@@ -27,13 +27,15 @@ Some warnings add the release that deprecated the feature, or a sentence on how 
 
 ## Where warnings appear
 
-tycoon prints its warnings on stderr, each one once per command, however many times the command hits it. Command output stays on stdout, so a redirect or a pipe carries only the output:
+Deprecation and `tycoon.yml` warnings (the classes in the next section) print on stderr, each one once per command, however many times the command hits it. Command output stays on stdout, so a redirect or a pipe carries only the output:
 
 ```bash
 tycoon data query "select count(*) from raw.orders" --format csv > counts.csv
 ```
 
-Any warning still shows in the terminal, and `counts.csv` holds only the CSV.
+Any such warning still shows in the terminal, and `counts.csv` holds only the CSV.
+
+Other `WARN` lines a command prints about its own work, such as `tycoon data clean` reporting a database that was not there to remove, are not part of this channel. They still print with the command's output on stdout, and the filters below don't affect them.
 
 ## Warning classes
 
@@ -49,7 +51,7 @@ Deprecations are a `FutureWarning`, not a `DeprecationWarning`, because Python h
 
 ## Hiding or escalating warnings
 
-Fixing what a warning points at is the lasting answer: a hidden deprecation still breaks when the removal ships. These settings are for when you need quiet output for a while, or want a deprecation to fail a build.
+Fixing what a warning points at is the lasting answer: a hidden deprecation still breaks when the removal ships. These settings apply to the classes above. They are for when you need quiet output for a while, or want a deprecation to fail a build.
 
 ### On the command line
 
@@ -61,7 +63,7 @@ Hide deprecation warnings:
 PYTHONWARNINGS="ignore::FutureWarning" tycoon data status
 ```
 
-Hide every tycoon warning, deprecations included:
+Hide deprecation and `tycoon.yml` warnings:
 
 ```bash
 PYTHONWARNINGS="ignore::UserWarning" tycoon data status
@@ -75,7 +77,7 @@ Fail on any deprecation, for example in CI before an upgrade:
 PYTHONWARNINGS="error::FutureWarning" tycoon data run-all
 ```
 
-The command stops at the first deprecated use with a traceback and exits with status 1. A `FutureWarning` from another library fails it the same way.
+The escalated warning becomes an error at the first deprecated use. What you see then depends on the command, until commands stop catching broad errors around their steps: most stop with a traceback and exit with status 1, a command that reports step failures itself (such as `tycoon data run-all`) prints it as that step's `ERROR` line, and a command that tolerates a failing step can carry on and exit 0. Check the output, not only the exit status. A `FutureWarning` from another library is escalated the same way.
 
 ### From Python
 

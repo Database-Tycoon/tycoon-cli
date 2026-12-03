@@ -247,6 +247,7 @@ _STANDALONE_CLI = textwrap.dedent(
     [
         (None, True),
         ("ignore::FutureWarning", False),
+        ("ignore::UserWarning", False),
         ("ignore:`--legacy-flag` is deprecated", False),
     ],
 )
@@ -263,6 +264,17 @@ def test_pythonwarnings_filters_cli_warnings(pythonwarnings: str | None, expect_
     assert ("WARN `--legacy-flag` is deprecated" in result.stderr) is expect_warning
 
 
+def test_pythonwarnings_error_fails_the_cli_at_the_deprecated_use():
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
+    env["PYTHONWARNINGS"] = "error::FutureWarning"
+
+    result = subprocess.run([sys.executable, "-c", _STANDALONE_CLI], capture_output=True, text=True, env=env)
+
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "TycoonDeprecationWarning: `--legacy-flag` is deprecated" in result.stderr
+
+
 # -- Deprecations cannot outlive their removal version -------------------------
 
 
@@ -273,15 +285,41 @@ def _version_tuple(version: str) -> tuple[int, ...]:
 
 
 def _deprecated_calls(source: str) -> list[tuple[int, ast.expr | None]]:
+    """Calls to `tycoon.deprecation.deprecated`, with their `removed_in` argument.
+
+    Resolves the names a module binds by importing it: `from tycoon.deprecation
+    import deprecated [as x]`, `import tycoon.deprecation [as m]`, `from tycoon
+    import deprecation [as m]`, and the relative forms. Any other `deprecated`,
+    such as Python's own `warnings.deprecated` decorator, is not tycoon's helper.
+    """
+    tree = ast.parse(source)
+    helper_names: set[str] = set()
+    module_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                if module in {"tycoon.deprecation", "deprecation"} and alias.name == "deprecated":
+                    helper_names.add(bound)
+                elif (module == "tycoon" or (node.level and not module)) and alias.name == "deprecation":
+                    module_names.add(bound)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "tycoon.deprecation":
+                    module_names.add(alias.asname or alias.name)
+
     calls = []
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
-        if name != "deprecated":
-            continue
-        removed_in = next((kw.value for kw in node.keywords if kw.arg == "removed_in"), None)
-        calls.append((node.lineno, removed_in))
+        func = node.func
+        is_helper = (isinstance(func, ast.Name) and func.id in helper_names) or (
+            isinstance(func, ast.Attribute) and func.attr == "deprecated" and ast.unparse(func.value) in module_names
+        )
+        if is_helper:
+            removed_in = next((kw.value for kw in node.keywords if kw.arg == "removed_in"), None)
+            calls.append((node.lineno, removed_in))
     return calls
 
 
@@ -298,15 +336,26 @@ def _overdue_deprecations(files: dict[str, str], current: str) -> list[str]:
 
 def test_overdue_check_flags_a_due_removal_and_a_non_literal_version():
     files = {
-        "due.py": "deprecated('`--a`', removed_in='0.2.6')\n",
-        "later.py": "deprecation.deprecated('`--b`', removed_in='0.3.0')\n",
-        "computed.py": "deprecated('`--c`', removed_in=NEXT)\n",
+        "due.py": "from tycoon.deprecation import deprecated\ndeprecated('`--a`', removed_in='0.2.6')\n",
+        "later.py": "from tycoon import deprecation\ndeprecation.deprecated('`--b`', removed_in='0.3.0')\n",
+        "computed.py": "from ..deprecation import deprecated as dep\ndep('`--c`', removed_in=NEXT)\n",
+        "module.py": "import tycoon.deprecation\ntycoon.deprecation.deprecated('`--d`', removed_in='0.1.0')\n",
     }
 
     assert _overdue_deprecations(files, current="0.2.6") == [
-        "due.py:1: removal was due in 0.2.6",
-        "computed.py:1: removed_in must be a string literal",
+        "due.py:2: removal was due in 0.2.6",
+        "computed.py:2: removed_in must be a string literal",
+        "module.py:2: removal was due in 0.1.0",
     ]
+
+
+def test_overdue_check_ignores_other_functions_named_deprecated():
+    files = {
+        "pep702.py": "import warnings\n@warnings.deprecated('use new_api()')\ndef old_api(): ...\n",
+        "typing_ext.py": "from typing_extensions import deprecated\n@deprecated('use new_api()')\ndef old_api(): ...\n",
+    }
+
+    assert _overdue_deprecations(files, current="0.2.6") == []
 
 
 def test_no_deprecation_in_src_is_past_its_removal_version():
