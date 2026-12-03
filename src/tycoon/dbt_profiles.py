@@ -17,6 +17,8 @@ Public API:
   ``profiles.yml`` (used by ``tycoon profiles list``).
 * :func:`extract_dbt_warehouse_target` — typed view of the active
   output target (adapter, identifier, display, details).
+* :func:`motherduck_locations_without_token`: the MotherDuck databases a
+  target would open with no token, so callers can refuse before dbt starts.
 * :class:`DbtWarehouseTarget`, :class:`ProfileOverrides`,
   :class:`ResolvedProfile` — data containers.
 """
@@ -30,6 +32,7 @@ from typing import Any
 
 import yaml
 
+from tycoon.motherduck import has_motherduck_token
 from tycoon.project import is_motherduck
 
 # --------------------------------------------------------------------------
@@ -379,6 +382,45 @@ def extract_dbt_warehouse_target(
     if resolved is None:
         return None
     return resolved.warehouse
+
+
+_PROFILE_TOKEN_KEY = "motherduck_token"
+
+
+def _profile_sets_token(options: Any) -> bool:
+    """True when a ``settings`` or ``config_options`` mapping carries a non-empty ``motherduck_token``."""
+    if not isinstance(options, dict):
+        return False
+    return any(
+        str(key).lower() == _PROFILE_TOKEN_KEY and isinstance(value, str) and value.strip()
+        for key, value in options.items()
+    )
+
+
+def motherduck_locations_without_token(target: dict[str, Any]) -> list[str]:
+    """The ``md:`` or ``motherduck:`` databases a dbt-duckdb target opens with no token available.
+
+    A target reaches MotherDuck through its ``path`` and through every ``attach:``
+    entry whose ``path`` is MotherDuck. With no token, dbt-duckdb opens a browser
+    sign-in for the first of them and waits (#492).
+
+    A token counts when it is in the environment, in ``settings`` or
+    ``config_options`` as ``motherduck_token``, or in the query part of any of
+    the target's MotherDuck locations. One token covers the whole target, so a
+    profile that works today is never refused. Returns an empty list when the
+    target opens no MotherDuck database or has a token.
+    """
+    attach = target.get("attach")
+    entries = attach if isinstance(attach, list) else []
+    paths = [target.get("path"), *(e.get("path") if isinstance(e, dict) else e for e in entries)]
+    locations = [p for p in paths if isinstance(p, str) and is_motherduck(p)]
+    if not locations:
+        return []
+    if _profile_sets_token(target.get("settings")) or _profile_sets_token(target.get("config_options")):
+        return []
+    if any(has_motherduck_token(location) for location in locations):
+        return []
+    return locations
 
 
 _SECRET_KEYS = {

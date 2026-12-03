@@ -83,6 +83,22 @@ For each invocation, tycoon resolves the dbt CLI args in this order:
 
 `tycoon register dbt --profiles-dir / --profile / --target` writes those keys into `tycoon.yml` so you don't pass them every invocation.
 
+## MotherDuck targets need a token
+
+When the resolved dbt target opens MotherDuck, through its `path` or any `attach:` entry starting with `md:` or `motherduck:`, every subcommand checks for a token before starting dbt. With none, it exits 1 with one line:
+
+```
+ERROR No MotherDuck token for md:analytics: export MOTHERDUCK_TOKEN and run again.
+```
+
+Without the check, dbt-duckdb would open a browser sign-in and wait for it. A token counts when any of these holds:
+
+- `MOTHERDUCK_TOKEN` or `motherduck_token` is set in the environment.
+- The target sets `motherduck_token` under `settings` or `config_options`.
+- One of the target's `md:` paths carries `?motherduck_token=<value>`.
+
+A token saved at `~/.duckdb/motherduck_token` does not count, as for `tycoon data query`. `tycoon data run-all` runs the same check before its dbt step.
+
 ## Observability captured per run
 
 `.tycoon/metadata.duckdb` accumulates one row per invocation in `dbt_runs` (target, version, duration, success counts) and one row per model/test in `dbt_nodes` (status, exec time, rows_affected). v0.1.3+ also captures the manifest fingerprint into `dbt_manifest_snapshots` and a "what changed" diff into `dbt_schema_changes`.
