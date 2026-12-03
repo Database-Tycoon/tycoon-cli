@@ -107,7 +107,6 @@ class TestRequireMotherDuckToken:
 
 
 def _project(tmp_path: Path, monkeypatch, warehouse: str = "data/warehouse.duckdb", raw: str = "data/raw.duckdb"):
-    from tycoon.config import TycoonConfig
 
     root = tmp_path / "project"
     root.mkdir()
@@ -115,7 +114,7 @@ def _project(tmp_path: Path, monkeypatch, warehouse: str = "data/warehouse.duckd
     (root / "tycoon.yml").write_text(
         f"name: test\nsources: {{}}\ndatabase:\n  warehouse: '{warehouse}'\n  raw: '{raw}'\n"
     )
-    monkeypatch.setattr("tycoon.commands.db.config", TycoonConfig(project_root=root))
+    monkeypatch.chdir(root)
     return root
 
 
