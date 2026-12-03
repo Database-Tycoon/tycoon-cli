@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import os
 import secrets
 import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -17,6 +20,16 @@ from tycoon.ingestion.destination import raw_destination
 from tycoon.ingestion.runner import IngestionError, run_source
 from tycoon.ingestion.source_manager import _SHIMS
 from tycoon.project import SourceConfig
+
+
+def _pyarrow(monkeypatch, *, installed: bool) -> None:
+    """Make pyarrow look installed or missing to ``importlib.util.find_spec``, without installing it."""
+    if not installed:
+        monkeypatch.setitem(sys.modules, "pyarrow", None)
+    elif importlib.util.find_spec("pyarrow") is None:
+        stub = types.ModuleType("pyarrow")
+        stub.__spec__ = importlib.machinery.ModuleSpec("pyarrow", None)
+        monkeypatch.setitem(sys.modules, "pyarrow", stub)
 
 
 @pytest.fixture(autouse=True)
@@ -35,7 +48,7 @@ def _never_reach_motherduck(request, monkeypatch):
 
 @pytest.fixture
 def md_token(monkeypatch):
-    monkeypatch.setattr("tycoon.ingestion.destination._has_pyarrow", lambda: True)
+    _pyarrow(monkeypatch, installed=True)
     monkeypatch.setenv("MOTHERDUCK_TOKEN", "not-a-real-token")
     monkeypatch.delenv("motherduck_token", raising=False)
 
@@ -65,19 +78,19 @@ class TestRawDestination:
             raw_destination("md:x")
 
     def test_missing_pyarrow_says_what_to_install(self, md_token, monkeypatch):
-        monkeypatch.setattr("tycoon.ingestion.destination._has_pyarrow", lambda: False)
+        _pyarrow(monkeypatch, installed=False)
         with pytest.raises(IngestionError, match=r"database-tycoon\[motherduck\]"):
             raw_destination("md:x")
 
     def test_token_in_the_query_string_is_enough(self, no_md_token, monkeypatch):
-        monkeypatch.setattr("tycoon.ingestion.destination._has_pyarrow", lambda: True)
+        _pyarrow(monkeypatch, installed=True)
         assert raw_destination("md:x?motherduck_token=abc").destination_name == "motherduck"
 
     @pytest.mark.parametrize(
         "target", ["md:x?MOTHERDUCK_TOKEN=abc", "motherduck:x?attach_mode=single&Motherduck_Token=abc"]
     )
     def test_token_key_in_any_case_is_enough(self, target, no_md_token, monkeypatch):
-        monkeypatch.setattr("tycoon.ingestion.destination._has_pyarrow", lambda: True)
+        _pyarrow(monkeypatch, installed=True)
         assert raw_destination(target).destination_name == "motherduck"
 
     def test_token_file_in_home_does_not_count(self, no_md_token, monkeypatch, tmp_path):
@@ -158,7 +171,7 @@ class TestRenderedErrors:
             "name: t\ndatabase:\n  raw: 'md:t_raw'\n  warehouse: 'md:t'\nsources:\n  s:\n    type: rest_api\n    schema: raw_s\n"
         )
         monkeypatch.chdir(tmp_path)
-        monkeypatch.setattr("tycoon.ingestion.destination._has_pyarrow", lambda: False)
+        _pyarrow(monkeypatch, installed=False)
         monkeypatch.setattr(runner, "_emit_event_safe", lambda *a, **k: None)
 
         result = cli_runner.invoke(app, args)

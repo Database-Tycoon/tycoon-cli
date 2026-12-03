@@ -1,10 +1,18 @@
 from __future__ import annotations
 
-from datetime import UTC
+from datetime import UTC, datetime
+from typing import Literal
 
 import pytest
 
-from tycoon.core.events import DbtRunCompleted, RunCompleted, RunStarted
+from tycoon.core.events import (
+    BaseEvent,
+    DbtRunCompleted,
+    RunCompleted,
+    RunStarted,
+    SourceFreshnessChecked,
+    SourceFreshnessResult,
+)
 from tycoon.core.metadata import EventFilter
 
 
@@ -110,3 +118,42 @@ def test_since_filter_naive_datetime_coerced_to_utc(backend):
     results = backend.query_events(EventFilter(since=naive_cutoff))
     assert len(results) == 1
     assert results[0].source_id == "late"
+
+
+def test_append_and_query_source_freshness_checked(backend):
+    event = SourceFreshnessChecked(
+        source_id="dbt",
+        runtime_id="dbt",
+        target="dev",
+        exit_code=1,
+        sources=[SourceFreshnessResult(unique_id="source.p.raw.orders", status="runtime error", error="boom")],
+    )
+    backend.append_event(event)
+    results = backend.query_events(EventFilter(event_type="source_freshness_checked"))
+    assert results == [event]
+
+
+class _EventFromANewerTycoon(BaseEvent):
+    event_type: Literal["event_from_a_newer_tycoon"] = "event_from_a_newer_tycoon"
+
+
+def test_unknown_event_type_is_skipped_while_the_rest_return(backend):
+    """A file written by a newer tycoon still reads in an older one.
+
+    An older tycoon opening a metadata file that holds an event type it
+    doesn't know must return every other event, which is what makes adding
+    an event type (such as source_freshness_checked) safe to downgrade from.
+    """
+
+    def at(minute: int) -> datetime:
+        return datetime(2026, 12, 3, 9, minute, tzinfo=UTC)
+
+    before = RunStarted(source_id="chess", runtime_id="dlt-managed", timestamp=at(0))
+    after = DbtRunCompleted(source_id="dbt", runtime_id="dbt", command="build", target="dev", timestamp=at(2))
+    backend.append_event(before)
+    backend.append_event(_EventFromANewerTycoon(source_id="dbt", runtime_id="dbt", timestamp=at(1)))
+    backend.append_event(after)
+
+    results = backend.query_events()
+
+    assert [e.event_id for e in results] == [before.event_id, after.event_id]

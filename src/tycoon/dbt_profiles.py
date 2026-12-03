@@ -17,6 +17,8 @@ Public API:
   ``profiles.yml`` (used by ``tycoon profiles list``).
 * :func:`extract_dbt_warehouse_target` — typed view of the active
   output target (adapter, identifier, display, details).
+* :func:`motherduck_locations_without_token`: the MotherDuck databases a
+  target would open with no token, so callers can refuse before dbt starts.
 * :class:`DbtWarehouseTarget`, :class:`ProfileOverrides`,
   :class:`ResolvedProfile` — data containers.
 """
@@ -27,9 +29,11 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import yaml
 
+from tycoon.motherduck import has_motherduck_token
 from tycoon.project import is_motherduck
 
 # --------------------------------------------------------------------------
@@ -379,6 +383,138 @@ def extract_dbt_warehouse_target(
     if resolved is None:
         return None
     return resolved.warehouse
+
+
+# The spellings dbt-duckdb's motherduck plugin reads a token from, in the order
+# ``get_md_config_settings`` checks them: the last one present wins.
+_DBT_DUCKDB_TOKEN_KEYS = ("motherduck_token", "token", "MOTHERDUCK_TOKEN", "TOKEN")
+_MOTHERDUCK_PLUGIN_MODULES = {"motherduck", "dbt.adapters.duckdb.plugins.motherduck"}
+
+
+def _picked_token(config: dict[str, Any]) -> Any:
+    """The token ``get_md_config_settings`` picks from ``config``, or ``None`` when no spelling is present."""
+    token = None
+    for key in _DBT_DUCKDB_TOKEN_KEYS:
+        if key in config:
+            token = config[key]
+    return token
+
+
+def _is_token(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _config_options_token(target: dict[str, Any]) -> Any:
+    """``config_options`` goes to ``duckdb.connect`` unchanged, where option names are case-insensitive."""
+    options = target.get("config_options")
+    if not isinstance(options, dict):
+        return None
+    return {str(key).lower(): value for key, value in options.items()}.get("motherduck_token")
+
+
+def _motherduck_plugin_configs(target: dict[str, Any]) -> list[dict[str, Any]]:
+    """The config of each motherduck plugin dbt-duckdb builds for ``target``, in the order it calls them.
+
+    Mirrors dbt-duckdb 1.10: ``DuckDBCredentials.__post_init__`` appends a bare
+    motherduck plugin when no entry's module is ``motherduck``;
+    ``initialize_plugins`` gives each entry ``settings`` overlaid with its own
+    ``config`` and keys it by ``alias`` or the module's last dotted name, so a
+    later entry with the same key replaces an earlier one.
+    """
+    settings = target.get("settings")
+    base = dict(settings) if isinstance(settings, dict) else {}
+    raw = target.get("plugins")
+    entries = (
+        [p for p in raw if isinstance(p, dict) and isinstance(p.get("module"), str)] if isinstance(raw, list) else []
+    )
+    if "motherduck" not in [entry["module"] for entry in entries]:
+        entries.append({"module": "motherduck"})
+
+    built: dict[str, dict[str, Any] | None] = {}
+    for entry in entries:
+        module = entry["module"]
+        key = entry.get("alias") or module.split(".")[-1]
+        own = entry.get("config")
+        config = {**base, **own} if isinstance(own, dict) else dict(base)
+        built[key] = config if module in _MOTHERDUCK_PLUGIN_MODULES else None
+    return [config for config in built.values() if config is not None]
+
+
+def _query_options(location: str) -> dict[str, str]:
+    """dbt-duckdb's ``get_config_from_path``."""
+    return {key: values[0] for key, values in parse_qs(urlparse(location).query).items()}
+
+
+def _token_at_connect(target: dict[str, Any], plugins: list[dict[str, Any]], md_attach: list[str]) -> Any:
+    """The token in the config dbt-duckdb hands ``duckdb.connect``.
+
+    It starts from ``config_options``; with no MotherDuck attachment, each
+    motherduck plugin's ``update_connection_config`` then writes the token it picks.
+    """
+    token = _config_options_token(target)
+    if not md_attach:
+        for config in plugins:
+            picked = _picked_token(config)
+            if picked is not None:
+                token = picked
+    return token
+
+
+def _token_before_attach(target: dict[str, Any], plugins: list[dict[str, Any]], md_attach: list[str]) -> Any:
+    """The last token the motherduck plugins SET in ``configure_connection`` before the ATTACHes.
+
+    Each plugin merges the attach queries, its own config and the current
+    ``settings``, sets what ``get_md_config_settings`` picks, and pops
+    ``motherduck_token`` from ``settings`` once it has set it.
+    """
+    settings = target.get("settings")
+    current_settings = dict(settings) if isinstance(settings, dict) else {}
+    queries: dict[str, str] = {}
+    for location in md_attach:
+        queries.update(_query_options(location))
+    token = None
+    for config in plugins:
+        picked = _picked_token({**queries, **config, **current_settings})
+        if picked is not None:
+            token = picked
+            current_settings.pop("motherduck_token", None)
+    return token
+
+
+def motherduck_locations_without_token(target: dict[str, Any]) -> list[str]:
+    """The ``md:`` or ``motherduck:`` databases a dbt-duckdb target would open with no token.
+
+    A target reaches MotherDuck through its ``path`` and through every ``attach:``
+    entry whose ``path`` is MotherDuck. With no token, dbt-duckdb opens a browser
+    sign-in and waits (#492). Returns an empty list when the target opens no
+    MotherDuck database or has a token where dbt-duckdb 1.10 would use one.
+
+    A token in the environment always counts. A MotherDuck ``path`` otherwise
+    needs one in its own query or in the config dbt-duckdb passes to
+    ``duckdb.connect``. The attachments are not checked once the path has a
+    token, because the MotherDuck extension reuses the signed-in session for
+    them; that is the extension's behaviour, not something dbt-duckdb does.
+    With a local ``path``, the token dbt-duckdb sets before attaching counts,
+    as does one in ``config_options``.
+    """
+    path = target.get("path")
+    attach = target.get("attach")
+    entries = attach if isinstance(attach, list) else []
+    attach_paths = [e.get("path") if isinstance(e, dict) else e for e in entries]
+    md_attach = [p for p in attach_paths if isinstance(p, str) and is_motherduck(p)]
+    md_path = path if isinstance(path, str) and is_motherduck(path) else None
+    locations = ([md_path] if md_path else []) + md_attach
+    # An empty target has no query, so this asks about the environment alone.
+    if not locations or has_motherduck_token(""):
+        return []
+
+    plugins = _motherduck_plugin_configs(target)
+    at_connect = _token_at_connect(target, plugins, md_attach)
+    if md_path is not None:
+        covered = has_motherduck_token(md_path) or _is_token(at_connect)
+    else:
+        covered = _is_token(at_connect) or _is_token(_token_before_attach(target, plugins, md_attach))
+    return [] if covered else locations
 
 
 _SECRET_KEYS = {
