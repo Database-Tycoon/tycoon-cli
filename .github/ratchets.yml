@@ -1,0 +1,51 @@
+# Configuration for the ratchet check (see .github/workflows/pr-compliance.yml
+# and scripts/check_ratchets.py).
+#
+# Each ratchet counts the lines matching `pattern` (POSIX extended regex, as
+# `git grep -E` reads it) under `paths`, on the PR's merge base and on its
+# head. A count that goes up is reported with the files where it rose; a count
+# that goes down is reported as progress. `paths` are git pathspecs, so
+# ':(exclude)<path>' leaves a path out. Counting is line by line, so a match
+# that spans lines (a wrapped import, say) isn't seen.
+#
+# Write patterns and pathspecs with magic in single quotes: backslashes stay
+# literal, and a single quote inside is written twice ('').
+
+# Enforcement mode:
+#   warn  - report rises (job summary + PR comment + annotations) but never
+#           block the merge. The check stays green.
+#   fail  - a rise fails the check and blocks the merge.
+mode: warn
+
+ratchets:
+  # Single-line imports only: `from tycoon.config import (\n    config,\n)`
+  # is not counted.
+  - name: config_singleton_imports
+    pattern: 'from tycoon\.config import ([^#]*, *)?config( |,|\)|$)'
+    paths: [src/tycoon]
+    why: The singleton is built from the working directory at import time; pass config explicitly instead (#175).
+
+  - name: duckdb_connect_in_commands
+    pattern: 'duckdb\.connect\('
+    paths: [src/tycoon/commands]
+    why: Commands should call a service or adapter that owns the connection, not open DuckDB themselves.
+
+  - name: bare_except_exception
+    pattern: 'except Exception[[:space:]]*:'
+    paths: [src]
+    why: A blanket except hides the cause; catch the specific error, or record the cause at the CLI edge.
+
+  - name: exits_in_src
+    pattern: 'typer\.Exit|sys\.exit\(|raise SystemExit'
+    paths: [src/tycoon, ':(exclude)src/tycoon/commands', ':(exclude)src/tycoon/cli.py']
+    why: Exits belong at the CLI edge only; below it, raise a typed error and let the CLI pick the exit code.
+
+  - name: patches_of_tycoon_internals
+    pattern: 'patch\([[:space:]]*["'']tycoon\.|setattr\([[:space:]]*["'']tycoon\.'
+    paths: [tests]
+    why: Patches written as a "tycoon.<module>" string path tie tests to implementation details; test behaviour and patch only external boundaries.
+
+  - name: config_singleton_patches
+    pattern: 'setattr\([[:alnum:]_.]+,[[:space:]]*["'']config["'']'
+    paths: [tests]
+    why: Tests that swap the config singleton instead of using a real project hide how config actually loads (#175).
