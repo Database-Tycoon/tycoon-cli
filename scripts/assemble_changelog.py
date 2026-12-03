@@ -15,8 +15,11 @@ the block that ends `[Unreleased]`, and deletes the fragments it used.
   python scripts/assemble_changelog.py            # assemble
   python scripts/assemble_changelog.py --check    # validate only, change nothing
 
-Exit code: 0 on success, 1 when a fragment is invalid or CHANGELOG.md has no
-`## [Unreleased]` heading to add entries under.
+When CHANGELOG.md has no `## [Unreleased]` heading, as after a release was
+dated, the script adds one above the first released section.
+
+Exit code: 0 on success, 1 when a fragment is invalid or its link reference
+contradicts one already in CHANGELOG.md or another fragment.
 
 The script is deliberately dependency-free, like scripts/pr_size_check.py.
 """
@@ -38,6 +41,7 @@ FRAGMENT_NAME = re.compile(r"^(?P<issue>\d+)\.(?P<section>[a-z]+)(?:\.(?P<n>\d+)
 LINK_REFERENCE = re.compile(r"^\[(?P<label>[^\]]+)\]:\s+\S")
 RELEASE_HEADING = re.compile(r"^## \[")
 SECTION_HEADING = re.compile(r"^### (?P<title>.+?)\s*$")
+MARKDOWN_HEADING = re.compile(r"^#{1,6}\s")
 UNRELEASED_HEADING = "## [Unreleased]"
 
 
@@ -79,6 +83,11 @@ def read_fragment(path: Path) -> Fragment:
         line = line.rstrip()
         (references if LINK_REFERENCE.match(line) else entry).append(line)
     entry = _strip_blank_edges(entry)
+    if any(MARKDOWN_HEADING.match(line) for line in entry):
+        raise FragmentError(
+            f"{path.name}: has a heading line; the file name sets the section, so write only the entry"
+            " (see changelog.d/README.md)"
+        )
     if not entry:
         raise FragmentError(f"{path.name}: has no entry text")
     if not entry[0].startswith(("- ", "* ")):
@@ -111,10 +120,10 @@ def _reference_sort_key(line: str) -> tuple[int, int, str]:
 
 def assemble(changelog: str, fragments: list[Fragment]) -> str:
     lines = changelog.splitlines()
-    try:
-        start = lines.index(UNRELEASED_HEADING)
-    except ValueError:
-        raise FragmentError(f"CHANGELOG.md has no {UNRELEASED_HEADING!r} heading") from None
+    if UNRELEASED_HEADING not in lines:
+        first_release = next((i for i, line in enumerate(lines) if RELEASE_HEADING.match(line)), len(lines))
+        lines[first_release:first_release] = [UNRELEASED_HEADING, ""]
+    start = lines.index(UNRELEASED_HEADING)
     end = next((i for i in range(start + 1, len(lines)) if RELEASE_HEADING.match(lines[i])), len(lines))
 
     preamble: list[str] = []
@@ -138,7 +147,13 @@ def assemble(changelog: str, fragments: list[Fragment]) -> str:
             sections.insert(_new_section_index(sections, fragment.section), (title, body))
         body[:] = _strip_blank_edges(body) + fragment.entry
         for line in fragment.references:
-            references.setdefault(LINK_REFERENCE.match(line)["label"], line)
+            label = LINK_REFERENCE.match(line)["label"]
+            existing = references.setdefault(label, line)
+            if existing.split(maxsplit=1)[1] != line.split(maxsplit=1)[1]:
+                raise FragmentError(
+                    f"{fragment.path.name}: link reference [{label}] has a different URL from"
+                    f" the existing one ({existing}); make them agree"
+                )
 
     block = [UNRELEASED_HEADING, ""]
     if _strip_blank_edges(preamble):

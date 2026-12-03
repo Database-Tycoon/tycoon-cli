@@ -6,7 +6,8 @@ Add your PR's changelog entry here as its own file instead of editing
 - Name it `<issue>.<section>.md`, for example `571.fixed.md`. The section is one
   of `added`, `changed`, `deprecated`, `removed`, `fixed` or `security`.
 - One file holds one entry. A second entry for the same issue in the same section
-  goes in `571.fixed.2.md`.
+  goes in `571.fixed.2.md`. Each fragment counts toward the PR's 8-file limit.
+- Write only the entry: no `###` heading, since the file name sets the section.
 - Write the entry as it would appear under `[Unreleased]`, with its link
   references below it:
 

@@ -1,5 +1,6 @@
 """`scripts/assemble_changelog.py`, which moves changelog.d/ fragments into CHANGELOG.md (#620)."""
 
+import difflib
 import subprocess
 import sys
 from pathlib import Path
@@ -163,17 +164,46 @@ def test_unreleased_without_sections_or_references_gets_both(tmp_path: Path) -> 
     )
 
 
-def test_changelog_without_unreleased_heading_fails_and_keeps_fragments(tmp_path: Path) -> None:
+def test_changelog_without_unreleased_heading_gets_one_above_the_last_release(tmp_path: Path) -> None:
     (tmp_path / "changelog.d").mkdir()
     (tmp_path / "CHANGELOG.md").write_text(HEADER + RELEASED)
-    fragment = _fragment(tmp_path, "7.added.md", "- Added.\n")
+    fragment = _fragment(tmp_path, "7.added.md", f"- Added ([#7][]).\n\n[#7]: {_url(7)}\n")
 
     result = _run(tmp_path)
 
+    assert result.returncode == 0, result.stderr
+    assert not fragment.exists()
+    assert (tmp_path / "CHANGELOG.md").read_text() == (
+        HEADER + "## [Unreleased]\n\n### Added\n\n- Added ([#7][]).\n\n" + f"[#7]: {_url(7)}\n\n" + RELEASED
+    )
+
+
+def test_link_reference_with_a_different_url_fails_and_changes_nothing(project: Path) -> None:
+    before = (project / "CHANGELOG.md").read_text()
+    fragment = _fragment(project, "600.fixed.md", "- Fix ([#500][]).\n\n[#500]: https://example.com/elsewhere\n")
+
+    result = _run(project)
+
     assert result.returncode == 1
-    assert "[Unreleased]" in result.stderr
+    assert "600.fixed.md: link reference [#500] has a different URL" in result.stderr
     assert fragment.exists()
-    assert (tmp_path / "CHANGELOG.md").read_text() == HEADER + RELEASED
+    assert (project / "CHANGELOG.md").read_text() == before
+
+
+def test_one_fragment_leaves_the_rest_of_the_repository_changelog_untouched(tmp_path: Path) -> None:
+    real = (REPO / "CHANGELOG.md").read_text()
+    (tmp_path / "changelog.d").mkdir()
+    (tmp_path / "CHANGELOG.md").write_text(real)
+    bullet = "- Round-trip entry ([#999999][])."
+    link = f"[#999999]: {_url(999999)}"
+    _fragment(tmp_path, "999999.security.md", f"{bullet}\n\n{link}\n")
+
+    assert _run(tmp_path).returncode == 0
+
+    diff = list(difflib.ndiff(real.splitlines(), (tmp_path / "CHANGELOG.md").read_text().splitlines()))
+    assert not [line for line in diff if line.startswith("- ")]
+    added = {line[2:] for line in diff if line.startswith("+ ")}
+    assert {bullet, link} <= added <= {bullet, link, "", "## [Unreleased]", "### Security"}
 
 
 @pytest.mark.parametrize(
@@ -199,6 +229,16 @@ def test_check_fails_on_a_bad_fragment(project: Path, name: str, message: str) -
 
     assert (project / "CHANGELOG.md").read_text() == before
     assert (project / "changelog.d" / "600.added.md").exists()
+
+
+def test_check_fails_on_a_fragment_with_a_heading(project: Path) -> None:
+    _fragment(project, "571.fixed.md", "### Fixed\n\n- Entry.\n")
+
+    for args in (["--check"], []):
+        result = _run(project, *args)
+        assert result.returncode == 1
+        assert "571.fixed.md: has a heading line" in result.stderr
+    assert (project / "changelog.d" / "571.fixed.md").exists()
 
 
 def test_check_fails_on_an_empty_fragment(project: Path) -> None:
