@@ -198,7 +198,7 @@ tycoon register warehouse --type motherduck --catalog new_catalog --force --no-p
 
 ### MotherDuck auth
 
-When you set warehouse to `md:<catalog>`, `register warehouse` warns if no MotherDuck token is available. It accepts `MOTHERDUCK_TOKEN` or `motherduck_token` in the environment, and ignores a blank value. The warning doesn't stop the registration, but commands that open the warehouse, such as `tycoon data query`, stop with a one-line message until a token is set. Get one at <https://app.motherduck.com/token> and export it from your shell profile.
+When you set warehouse to `md:<catalog>`, `register warehouse` warns if no MotherDuck token is available. It accepts `MOTHERDUCK_TOKEN` or `motherduck_token` in the environment, and ignores a blank value. The warning doesn't stop the registration, but `tycoon data query`, `data schema` and `data sync` exit with a one-line message until a token is set. Get one at <https://app.motherduck.com/token> and export it from your shell profile.
 
 ---
 

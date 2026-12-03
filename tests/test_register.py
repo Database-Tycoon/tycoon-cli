@@ -980,7 +980,7 @@ class TestRegisterWarehouseTokenCheck:
         result = _register_motherduck_warehouse(project, tmp_path / "home", {name: "tok"})
 
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "is not set" not in result.stdout
+        assert "No MotherDuck token found" not in result.stdout
         assert yaml.safe_load(yml.read_text())["database"]["warehouse"] == "md:my_demo"
 
     @pytest.mark.parametrize("token_env", [{}, {"MOTHERDUCK_TOKEN": "   "}, {"motherduck_token": ""}])
@@ -991,7 +991,7 @@ class TestRegisterWarehouseTokenCheck:
         result = _register_motherduck_warehouse(project, tmp_path / "home", token_env)
 
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "MOTHERDUCK_TOKEN is not set" in result.stdout
+        assert "No MotherDuck token found" in result.stdout
         assert yaml.safe_load(yml.read_text())["database"]["warehouse"] == "md:my_demo"
 
 

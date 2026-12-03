@@ -562,7 +562,7 @@ def register_warehouse(
 
         if not has_motherduck_token(warehouse_value):
             console.print()
-            warn("MOTHERDUCK_TOKEN is not set in your environment.")
+            warn("No MotherDuck token found: MOTHERDUCK_TOKEN and motherduck_token are unset or blank.")
             info("Get a token at https://app.motherduck.com/token")
             info("Then add to your shell profile: export MOTHERDUCK_TOKEN=<your_token>")
             info("`tycoon doctor` will flag this until you set it.")
