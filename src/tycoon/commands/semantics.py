@@ -2,10 +2,10 @@
 
 Two subcommands:
 
-* ``scaffold`` — read marts from the warehouse, write
+* ``scaffold``: read marts from the warehouse, write
   ``dbt_project/semantic/osi.yaml``. Conservative dial: scaffold
   datasets + dimensional fields only, no metrics.
-* ``doctor`` — validate the generated YAML against the vendored Apache
+* ``doctor``: validate the generated YAML against the vendored Apache
   Ossie JSON Schema. Hard exit code (CI-friendly).
 
 dbt MetricFlow remains the source of truth; OSI is a portable
