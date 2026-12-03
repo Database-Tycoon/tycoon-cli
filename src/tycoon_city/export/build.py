@@ -22,8 +22,8 @@ from ..sim.generator import generate_city
 from ..sim.tiles import ZoneStyle
 
 
-# A copy of `tycoon.motherduck`'s token check: the renderer does not import
-# `tycoon`. The prefixes mirror `tycoon.project.is_motherduck`: `md:` and
+# A copy of the token check in `tycoon.core.motherduck`: the renderer does not
+# import `tycoon`. The prefixes mirror its `is_motherduck`: `md:` and
 # `motherduck:`, matched case-insensitively as DuckDB does. Keep the two in step.
 # `~/.duckdb/motherduck_token` is deliberately not a token source: on DuckDB 1.5.4
 # a valid token in that file, with both variables unset, still started the sign-in.
