@@ -45,6 +45,7 @@ class MotherDuckDestination:
 
     @property
     def target(self) -> str:
+        """The target as passed. It may hold a ``?motherduck_token=`` query, so print it through ``display_target``."""
         return self._target
 
     def ping(self) -> bool:
