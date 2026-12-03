@@ -541,6 +541,10 @@ def freshness(
         if event.sources:
             error(f"{_freshness_tally(event)}.")
         error(f"dbt source freshness exited with code {invocation.exit_code}.")
+    elif event.error:
+        # dbt checked the sources, but its results could not be read, so a
+        # missing count here says nothing about the project's freshness blocks.
+        warn(f"dbt exited 0, but tycoon could not read all of its results: {escape(event.error)}")
     elif not event.sources:
         warn("No sources checked. Give a source a `loaded_at_field` and a `freshness` block, or widen --select.")
     elif event.warned:

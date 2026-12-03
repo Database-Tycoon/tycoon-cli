@@ -82,13 +82,13 @@ The schema-changes table comes from v0.1.3's observability v2b. It's only popula
 [`tycoon data transform freshness`](transform.md#freshness-check-how-recently-sources-were-loaded) adds one row per run, under the `dbt` tool:
 
 ```
-│ 2026-12-03 14:22 │ dbt  │ source freshness (f3f89dd1) │   ✗    │ 108ms · 3 sources                │
-│ 2026-12-03 14:30 │ dbt  │ source freshness (5c1e02aa) │   !    │ 95ms · 2 sources · with warnings │
+│ 2026-12-03 14:22 │ dbt  │ source freshness (f3f89dd1) │   ✗    │ 108ms · 3 sources · 1 warn · 1 error │
+│ 2026-12-03 14:30 │ dbt  │ source freshness (5c1e02aa) │   !    │ 95ms · 2 sources · 1 warn            │
 ```
 
-The status column is a red cross when dbt exited non-zero or any source is in error, a yellow `!` when a source warned or no source was checked, and a green tick otherwise. `--tool dbt` and `--layer` include these rows, and `--source` hides them, as it hides every dbt row.
+The status column is a red cross when dbt exited non-zero or any source is in error, a yellow `!` when a source warned or no source was checked, and a green tick otherwise. Details give the number of sources checked, then how many warned and how many were in error, or `no sources recorded` when dbt checked nothing or tycoon could not read its results. `--tool dbt` and `--layer` include these rows, and `--source` hides them, as it hides every dbt row.
 
-`show <id>` prints the status (`failed`, `success, with N warnings`, or `success, but no sources checked`), then one row per source:
+`show <id>` prints the status (`failed`, `success, with N warnings`, `success, but no sources checked`, or `success, but its results could not be read` with the reason on the Error line), then one row per source:
 
 ```
   Error: dbt exited with code 1: 1 source in error

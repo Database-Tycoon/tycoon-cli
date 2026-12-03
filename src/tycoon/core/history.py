@@ -26,6 +26,9 @@ class RunSummary:
     command: str | None = None
     zero_rows: bool = False
     warned: bool = False
+    # Freshness runs only: how many sources warned and how many were in error.
+    sources_warned: int = 0
+    sources_errored: int = 0
 
 
 @dataclass(frozen=True)
@@ -86,6 +89,8 @@ def _summarize_freshness(e: SourceFreshnessChecked) -> RunSummary:
         command="source freshness",
         zero_rows=not e.failed and not e.sources,
         warned=e.warned,
+        sources_warned=sum(1 for s in e.sources if s.warned),
+        sources_errored=sum(1 for s in e.sources if s.errored),
     )
 
 

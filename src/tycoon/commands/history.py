@@ -75,6 +75,9 @@ def _short(id_value: str, n: int = 8) -> str:
 def _fmt_age(seconds: float | None) -> str:
     if seconds is None:
         return "—"
+    if seconds < 0:
+        # A naive loaded_at_field in local time east of UTC reads as a load in the future.
+        return "in the future"
     if seconds < 3600:
         return _fmt_duration(seconds)
     hours = int(seconds) // 3600
@@ -121,10 +124,12 @@ def _render_history_table(runs: list[RunSummary]) -> Table:
             is_freshness = cmd == _FRESHNESS_COMMAND
             if s.rows_total:
                 detail += f" · {s.rows_total} {'sources' if is_freshness else 'models'}"
-            if s.warned:
-                detail += " · [yellow]with warnings[/yellow]"
-            elif s.zero_rows:
-                detail += f" · [yellow]{'nothing checked' if is_freshness else 'nothing ran'}[/yellow]"
+            if s.sources_warned:
+                detail += f" · [yellow]{s.sources_warned} warn[/yellow]"
+            if s.sources_errored:
+                detail += f" · [red]{s.sources_errored} error[/red]"
+            if s.zero_rows:
+                detail += f" · [yellow]{'no sources recorded' if is_freshness else 'nothing ran'}[/yellow]"
         else:
             ref = f"{s.source_id}/{_short(s.run_id)}"
             if not s.zero_rows:
@@ -270,10 +275,12 @@ def _show_run(id_prefix: str) -> None:
 
     if s.status != "success":
         status_str = "[red]failed[/red]"
+    elif is_freshness and s.zero_rows and detail.error:
+        status_str = "[yellow]success, but its results could not be read[/yellow]"
     elif is_freshness and s.zero_rows:
         status_str = "[yellow]success, but no sources checked[/yellow]"
     elif is_freshness and s.warned:
-        warned = sum(1 for r in detail.freshness if r.warned)
+        warned = s.sources_warned
         status_str = f"[yellow]success, with {warned} warning{'' if warned == 1 else 's'}[/yellow]"
     elif s.zero_rows and is_dbt:
         status_str = "[yellow]success, but nothing ran[/yellow]"

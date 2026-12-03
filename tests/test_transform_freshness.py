@@ -156,8 +156,9 @@ def test_runtime_error_fails_and_history_shows_its_cause(project: Project) -> No
     history = project.tycoon("data", "history")
     _ok("data history", history)
     run_id = _run_id(result)
-    assert "✗" in _history_row(history.stdout, f"source freshness ({run_id})")
-    assert "3 sources" in _history_row(history.stdout, f"source freshness ({run_id})")
+    row = _history_row(history.stdout, f"source freshness ({run_id})")
+    assert "✗" in row
+    assert "3 sources · 1 warn · 1 error" in row
     assert "run (" in history.stdout, "the earlier `transform run` must still be listed"
 
     show = project.tycoon("data", "history", "show", run_id)
@@ -185,7 +186,8 @@ def test_warning_exits_zero_and_is_marked(project: Project) -> None:
     history = project.tycoon("data", "history", "--tool", "dbt")
     row = _history_row(history.stdout, f"source freshness ({run_id})")
     assert "!" in row
-    assert "with warnings" in row
+    assert "2 sources · 1 warn" in row
+    assert "error" not in row
 
     show = project.tycoon("data", "history", "show", run_id)
     assert "Status: success, with 1 warning" in _output(show)
@@ -205,9 +207,30 @@ def test_selector_matching_nothing_records_an_empty_check(project: Project) -> N
     assert event.exit_code == 0
 
     history = project.tycoon("data", "history")
-    assert "nothing checked" in _history_row(history.stdout, f"source freshness ({_run_id(result)})")
+    assert "no sources recorded" in _history_row(history.stdout, f"source freshness ({_run_id(result)})")
     show = project.tycoon("data", "history", "show", _run_id(result))
     assert "Status: success, but no sources checked" in _output(show)
+
+
+def test_unreadable_results_are_reported_not_blamed_on_the_project(project: Project) -> None:
+    project.write_freshness_sources(PASSING)
+    # dbt honours DBT_TARGET_PATH, so sources.json lands outside dbt_project/target/.
+    project.env["DBT_TARGET_PATH"] = str(project.root / "elsewhere")
+
+    result = project.tycoon("data", "transform", "freshness")
+
+    assert result.returncode == 0, _output(result)
+    assert (project.root / "elsewhere" / "sources.json").exists()
+    assert "dbt exited 0, but tycoon could not read all of its results:" in _output(result)
+    assert "was not written by this dbt run" in _output(result)
+    assert "No sources checked" not in _output(result)
+    [event] = project.events()
+    assert event.sources == []
+    assert event.error is not None
+
+    show = project.tycoon("data", "history", "show", _run_id(result))
+    assert "Status: success, but its results could not be read" in _output(show)
+    assert "was not written by this dbt run" in _output(show)
 
 
 def test_dbt_usage_error_is_recorded_with_dbt_exit_code(project: Project) -> None:
@@ -317,7 +340,7 @@ def test_upgraded_project_keeps_its_history_and_its_dbt_log(project: Project) ->
     assert all(isinstance(json.loads(line), dict) for line in log_lines)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root can write a read-only file")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can write a read-only file")
 def test_unwritable_metadata_warns_and_keeps_dbt_exit_code(project: Project) -> None:
     project.write_freshness_sources(PASSING)
     meta = project.root / ".tycoon" / "metadata.duckdb"
