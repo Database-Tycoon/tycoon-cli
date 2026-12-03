@@ -257,6 +257,37 @@ def test_unreadable_sources_json_is_reported_not_raised(project: Path, content: 
     assert str(path) in artifacts.problem
 
 
+def test_one_malformed_row_is_skipped_and_the_rest_are_kept(project: Path) -> None:
+    started_at = time.time() - 5
+    bad = _sources_row("odd_tbl", "pass", 1.0) | {"max_loaded_at": "not a timestamp"}
+    _write_sources_json(project, _sources_json([_sources_row("ok_tbl", "pass", 5.0), bad, {"status": "pass"}]))
+
+    artifacts = _read(project, started_at)
+
+    assert [r.unique_id for r in artifacts.results] == ["source.fresh.raw.ok_tbl"]
+    assert artifacts.invocation_id == INVOCATION
+    assert artifacts.problem is not None
+    assert "skipped 2 unreadable row(s)" in artifacts.problem
+    assert "source.fresh.raw.odd_tbl" in artifacts.problem
+    assert "row 2" in artifacts.problem
+
+
+def test_a_log_rollover_mid_run_keeps_the_runtime_error(project: Path) -> None:
+    started_at = time.time() - 5
+    _write_sources_json(project, _sources_json([_sources_row("ok_tbl", "pass", 5.0)]))
+    now = datetime.now(tz=UTC)
+    run = _invocation_log(INVOCATION, now, {"bad_tbl": "runtime error", "ok_tbl": "pass"}, {"bad_tbl": CAST_ERROR})
+    log_dir = project / FRESHNESS_LOG_DIR
+    (log_dir / "dbt.log.1").write_text("\n".join(run[:-1]) + "\n")
+    (log_dir / "dbt.log").write_text(run[-1] + "\n")
+
+    artifacts = _read(project, started_at)
+
+    [bad] = [r for r in artifacts.results if r.unique_id == "source.fresh.raw.bad_tbl"]
+    assert bad.error == CAST_ERROR
+    assert artifacts.problem is None
+
+
 def test_undecodable_log_lines_are_skipped(project: Path) -> None:
     started_at = _cast_failure_run(project)
     log = project / FRESHNESS_LOG_DIR / "dbt.log"
@@ -530,12 +561,17 @@ def test_real_dbt_runtime_error_is_recovered_from_the_log(tmp_path_factory: pyte
     finally:
         con.close()
 
+    # A developer's DBT_* settings could move target/ or switch the file log
+    # off, which would fail this test for reasons unrelated to the reader.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DBT_")}
+    env["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
     log_dir = tmp_path / FRESHNESS_LOG_DIR
     started_at = time.time()
     completed = subprocess.run(
         [dbt, "source", "freshness", "--profiles-dir", str(tmp_path)]
         + ["--log-format-file", "json", "--log-path", str(log_dir)],
         cwd=tmp_path,
+        env=env,
         capture_output=True,
         text=True,
         timeout=180,

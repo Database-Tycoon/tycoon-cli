@@ -7,6 +7,10 @@ still names the source and carries the error text, so the two are merged.
 Rows from ``sources.json`` win; the log only adds runtime errors the
 artifact is missing. When a later dbt writes those rows again, the merge
 adds nothing.
+
+dbt rotates its file log (10 MB by default), so the newest backup,
+``dbt.log.1``, is read too: a rollover in the middle of a run would
+otherwise split a source's status line from its error text.
 """
 
 from __future__ import annotations
@@ -15,6 +19,8 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -49,7 +55,9 @@ class _ArtifactMetadata(BaseModel):
 class _SourcesArtifact(BaseModel):
     metadata: _ArtifactMetadata = Field(default_factory=_ArtifactMetadata)
     elapsed_time: float | None = None
-    results: list[_ArtifactRow] = Field(default_factory=list)
+    # Rows are validated one at a time, so a row a later dbt writes in a
+    # shape this reader doesn't know costs that row, not the whole file.
+    results: list[Any] = Field(default_factory=list)
 
 
 def _result_from_row(row: _ArtifactRow) -> SourceFreshnessResult:
@@ -74,8 +82,28 @@ def _read_sources_json(path: Path, started_at: float) -> tuple[_SourcesArtifact 
         return None, f"could not read {path}: {exc}"
 
 
+def _valid_rows(artifact: _SourcesArtifact, path: Path) -> tuple[list[SourceFreshnessResult], str | None]:
+    results: list[SourceFreshnessResult] = []
+    skipped: list[str] = []
+    for index, raw in enumerate(artifact.results):
+        try:
+            results.append(_result_from_row(_ArtifactRow.model_validate(raw)))
+        except ValidationError as exc:
+            unique_id = raw.get("unique_id") if isinstance(raw, dict) else None
+            label = unique_id if isinstance(unique_id, str) else f"row {index}"
+            skipped.append(f"{label}: {exc.errors()[0]['msg']}")
+    if not skipped:
+        return results, None
+    return results, f"skipped {len(skipped)} unreadable row(s) in {path}: " + "; ".join(skipped)
+
+
 def _read_log_lines(log_dir: Path) -> tuple[list[dict], str | None]:
-    path = log_dir / "dbt.log"
+    rotated, rotated_problem = _read_log_file(log_dir / "dbt.log.1")
+    current, current_problem = _read_log_file(log_dir / "dbt.log")
+    return rotated + current, current_problem or rotated_problem
+
+
+def _read_log_file(path: Path) -> tuple[list[dict], str | None]:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
@@ -155,7 +183,9 @@ def read_freshness_artifacts(sources_json: Path, log_dir: Path, *, started_at: f
     artifact, problem = _read_sources_json(sources_json, started_at)
     lines, log_problem = _read_log_lines(log_dir)
 
-    results = [_result_from_row(row) for row in artifact.results] if artifact else []
+    results: list[SourceFreshnessResult] = []
+    if artifact is not None:
+        results, problem = _valid_rows(artifact, sources_json)
     invocation_id = artifact.metadata.invocation_id if artifact else None
     if invocation_id is None:
         invocation_id = _invocation_started_since(lines, started_at)
