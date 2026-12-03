@@ -44,7 +44,7 @@ class DestinationUnavailable(DestinationError):
     code = "destination.unavailable"
 
 
-class MissingExtra(DestinationUnavailable):
+class MissingExtra(DestinationError):
     """A destination needs an optional dependency that is not installed.
 
     ``extra`` names the package extra that provides it, and ``fix`` is the

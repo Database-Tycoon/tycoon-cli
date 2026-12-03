@@ -381,7 +381,7 @@ class TestMissingExtra:
     )
 
     def test_destination_raises_it_with_the_extra_and_the_install_command(self, md_token, monkeypatch):
-        from tycoon.core.errors import DestinationUnavailable, MissingExtra
+        from tycoon.core.errors import DestinationError, DestinationUnavailable, MissingExtra
         from tycoon.destinations import build_destination
 
         _pyarrow(monkeypatch, installed=False)
@@ -389,12 +389,15 @@ class TestMissingExtra:
         with pytest.raises(MissingExtra) as caught:
             build_destination("md:x").dlt_destination()
 
-        assert isinstance(caught.value, DestinationUnavailable)
+        assert isinstance(caught.value, DestinationError)
+        assert not isinstance(caught.value, DestinationUnavailable)
         assert caught.value.code == "environment.missing_extra"
         assert caught.value.extra == "motherduck"
         assert caught.value.fix == "pip install 'database-tycoon[motherduck]'"
 
     def test_raw_destination_keeps_the_0_2_5_ingestion_error(self, md_token, monkeypatch):
+        from tycoon.core.errors import MissingExtra
+
         _pyarrow(monkeypatch, installed=False)
 
         with pytest.raises(IngestionError) as caught:
@@ -403,3 +406,4 @@ class TestMissingExtra:
         assert str(caught.value) == self.MESSAGE
         assert caught.value.fix == "pip install 'database-tycoon[motherduck]'"
         assert caught.value.code == "ingestion.failed"
+        assert isinstance(caught.value.__cause__, MissingExtra)
