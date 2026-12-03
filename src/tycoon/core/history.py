@@ -3,7 +3,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from tycoon.core.events import BaseEvent, DbtRunCompleted, RunCompleted, RunFailed
+from tycoon.core.events import (
+    BaseEvent,
+    DbtRunCompleted,
+    RunCompleted,
+    RunFailed,
+    SourceFreshnessChecked,
+    SourceFreshnessResult,
+)
 from tycoon.core.metadata import MetadataBackend
 
 
@@ -18,6 +25,7 @@ class RunSummary:
     rows_total: int
     command: str | None = None
     zero_rows: bool = False
+    warned: bool = False
 
 
 @dataclass(frozen=True)
@@ -27,6 +35,7 @@ class RunDetail:
     tables_created: list[str]
     error: str | None
     warnings: list[str] = field(default_factory=list)
+    freshness: tuple[SourceFreshnessResult, ...] = ()
 
 
 def _summarize_completed(e: RunCompleted) -> RunSummary:
@@ -65,6 +74,32 @@ def _dbt_error(e: DbtRunCompleted) -> str | None:
     return f"{exited}: {e.error}" if e.error else exited
 
 
+def _summarize_freshness(e: SourceFreshnessChecked) -> RunSummary:
+    return RunSummary(
+        run_id=e.event_id,
+        source_id=e.source_id,
+        runtime_id=e.runtime_id,
+        status="failed" if e.failed else "success",
+        started_at=e.timestamp,
+        duration_seconds=e.duration_seconds,
+        rows_total=len(e.sources),
+        command="source freshness",
+        zero_rows=not e.failed and not e.sources,
+        warned=e.warned,
+    )
+
+
+def _freshness_error(e: SourceFreshnessChecked) -> str | None:
+    if e.error or e.exit_code == 0:
+        return e.error
+    exited = f"dbt exited with code {e.exit_code}"
+    errored = sum(1 for s in e.sources if s.errored)
+    if not errored:
+        return exited
+    noun = "source" if errored == 1 else "sources"
+    return f"{exited}: {errored} {noun} in error"
+
+
 def _summarize_failed(e: RunFailed) -> RunSummary:
     return RunSummary(
         run_id=e.event_id,
@@ -84,6 +119,8 @@ def _summarize(e: BaseEvent) -> RunSummary | None:
         return _summarize_failed(e)
     if isinstance(e, DbtRunCompleted):
         return _summarize_dbt(e)
+    if isinstance(e, SourceFreshnessChecked):
+        return _summarize_freshness(e)
     return None
 
 
@@ -100,6 +137,14 @@ def _detail(summary: RunSummary, e: BaseEvent) -> RunDetail | None:
         return RunDetail(summary=summary, rows_by_table={}, tables_created=[], error=e.error)
     if isinstance(e, DbtRunCompleted):
         return RunDetail(summary=summary, rows_by_table={}, tables_created=[], error=_dbt_error(e))
+    if isinstance(e, SourceFreshnessChecked):
+        return RunDetail(
+            summary=summary,
+            rows_by_table={},
+            tables_created=[],
+            error=_freshness_error(e),
+            freshness=tuple(e.sources),
+        )
     return None
 
 
