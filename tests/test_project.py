@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
-import yaml
+from pathlib import Path
+from typing import Any
 
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+import tycoon
+from tycoon.cli import app
 from tycoon.project import (
     DatabaseConfig,
     ResourceConfig,
@@ -14,6 +21,9 @@ from tycoon.project import (
     migrate_project,
     save_project,
 )
+
+_TEMPLATES_DIR = Path(tycoon.__file__).parent / "templates"
+_TEMPLATES_WITH_DESCRIPTION = ("csv-import", "github-analytics", "weather-station")
 
 
 class TestTycoonProject:
@@ -458,6 +468,216 @@ class TestSavePreservesFormatting:
         assert "fake-tok" not in on_disk
         assert "fake.invalid" not in on_disk
         assert "extra" not in on_disk
+
+
+# Shaped like a project `tycoon init` 0.1.x wrote (no schema_version,
+# stack.orchestrator, an ask: block), then edited by hand: a template-style
+# description, warehouse_connection.account, and custom keys at each level,
+# including values that YAML 1.1 and 1.2 read differently.
+_OLD_PROJECT_YML = """\
+name: legacy
+version: 0.1.0
+description: Hourly weather readings
+x-owner: data-platform
+x-notes:
+x-created: 2024-01-01
+x-reviewed: yes
+x-archived: no
+x-window: 12:30:00
+x-mode: 0o17
+warehouse_connection:
+  account: acme-eu1
+database:
+  raw: data/raw.duckdb
+  warehouse: data/warehouse.duckdb
+sources:
+  api:
+    type: rest_api
+    schema: raw_api
+    owner: alice
+    config:
+      base_url: https://example.com
+  files:
+    type: filesystem
+    schema: raw_files
+    resources:
+    - table_name: orders
+      path: data/orders
+      file_glob: "*.csv"
+      x-cadence: hourly
+      x-landing: ${LANDING_ROOT}/orders
+  stale:
+    type: rest_api
+    schema: raw_stale
+dbt_project_dir: dbt_project
+rill_dir: rill
+sync:
+  sources:
+  - from: md:analytics
+    x-reason: nightly copy
+stack:
+  ingestion: dlt
+  ingestion_managed: true
+  warehouse: duckdb
+  transformation: dbt
+  transformation_managed: true
+  orchestrator: dagster
+  orchestrator_managed: true
+  bi: rill
+  bi_managed: true
+ask:
+  port: 5005
+  include_schemas: []
+  exclude_schemas: []
+"""
+
+# Every unknown key in _OLD_PROJECT_YML, as a path into the parsed file.
+_UNKNOWN_KEY_PATHS: tuple[tuple[str | int, ...], ...] = (
+    ("x-owner",),
+    ("x-notes",),
+    ("x-created",),
+    ("x-reviewed",),
+    ("x-archived",),
+    ("x-window",),
+    ("x-mode",),
+    ("sources", "files", "resources", 0, "x-landing"),
+    ("sources", "api", "owner"),
+    ("sources", "files", "resources", 0, "x-cadence"),
+    ("sync", "sources", 0, "x-reason"),
+    ("stack", "orchestrator"),
+    ("stack", "orchestrator_managed"),
+    ("ask",),
+)
+
+
+def _pop_path(data: Any, path: tuple[str | int, ...]) -> Any:
+    for segment in path[:-1]:
+        data = data[segment]
+    return data.pop(path[-1])
+
+
+def _remove_source_with_cli(project_dir: Path, source: str, monkeypatch) -> str:
+    monkeypatch.chdir(project_dir)
+    result = CliRunner().invoke(app, ["data", "sources", "remove", source], input="y\n")
+    assert result.exit_code == 0, result.output
+    return (project_dir / "tycoon.yml").read_text()
+
+
+class TestSaveKeepsUnknownKeys:
+    """gh-563: a rewrite of tycoon.yml keeps every key the models do not declare."""
+
+    def test_sources_remove_keeps_unknown_keys_of_an_old_project(self, tmp_path, monkeypatch):
+        (tmp_path / "tycoon.yml").write_text(_OLD_PROJECT_YML)
+
+        saved = yaml.safe_load(_remove_source_with_cli(tmp_path, "stale", monkeypatch))
+
+        assert "stale" not in saved["sources"]
+        assert saved["description"] == "Hourly weather readings"
+        assert saved["warehouse_connection"] == {"account": "acme-eu1"}
+        assert saved["x-owner"] == "data-platform"
+        assert "x-notes" in saved and saved["x-notes"] is None
+        assert saved["sources"]["api"]["owner"] == "alice"
+        assert saved["sources"]["files"]["resources"][0]["x-cadence"] == "hourly"
+        assert saved["sync"]["sources"][0]["x-reason"] == "nightly copy"
+        assert saved["stack"]["orchestrator"] == "dagster"
+        assert saved["stack"]["orchestrator_managed"] is True
+        assert saved["ask"] == {"port": 5005, "include_schemas": [], "exclude_schemas": []}
+
+    def test_known_keys_are_written_as_without_unknown_keys(self, tmp_path, monkeypatch):
+        with_unknown = tmp_path / "with_unknown"
+        without_unknown = tmp_path / "without_unknown"
+        with_unknown.mkdir()
+        without_unknown.mkdir()
+        (with_unknown / "tycoon.yml").write_text(_OLD_PROJECT_YML)
+        stripped = yaml.safe_load(_OLD_PROJECT_YML)
+        for path in _UNKNOWN_KEY_PATHS:
+            _pop_path(stripped, path)
+        (without_unknown / "tycoon.yml").write_text(yaml.safe_dump(stripped, sort_keys=False))
+
+        saved = yaml.safe_load(_remove_source_with_cli(with_unknown, "stale", monkeypatch))
+        expected = yaml.safe_load(_remove_source_with_cli(without_unknown, "stale", monkeypatch))
+
+        for path in _UNKNOWN_KEY_PATHS:
+            _pop_path(saved, path)
+        assert saved == expected
+
+    @pytest.mark.parametrize("template", _TEMPLATES_WITH_DESCRIPTION)
+    def test_sources_remove_keeps_a_bundled_template_description(self, template, tmp_path, monkeypatch):
+        template_yml = _TEMPLATES_DIR / template / "tycoon.yml"
+        original = yaml.safe_load(template_yml.read_text())
+        (tmp_path / "tycoon.yml").write_text(template_yml.read_text())
+        source = next(iter(original["sources"]))
+
+        saved = yaml.safe_load(_remove_source_with_cli(tmp_path, source, monkeypatch))
+
+        assert source not in saved["sources"]
+        assert saved["description"] == original["description"]
+
+    def test_description_and_warehouse_connection_are_fields(self, tmp_path):
+        (tmp_path / "tycoon.yml").write_text(_OLD_PROJECT_YML)
+
+        project = load_project(tmp_path)
+
+        assert project is not None
+        assert project.description == "Hourly weather readings"
+        assert project.warehouse_connection == {"account": "acme-eu1"}
+        assert "description" not in (project.model_extra or {})
+        assert "warehouse_connection" not in (project.model_extra or {})
+
+    def test_save_keeps_every_line_of_the_original_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("LANDING_ROOT", "/srv/landing")
+        yml = tmp_path / "tycoon.yml"
+        yml.write_text(_OLD_PROJECT_YML)
+        project = load_project(tmp_path)
+        assert project is not None
+
+        save_project(project, tmp_path)
+
+        # The save adds the declared keys this old file lacks; every line the
+        # user wrote must still be there, unchanged and in order.
+        saved_lines = iter(yml.read_text().splitlines())
+        missing = [line for line in _OLD_PROJECT_YML.splitlines() if line not in saved_lines]
+        assert missing == []
+
+    def test_sources_add_keeps_unknown_keys(self, tmp_path, monkeypatch):
+        (tmp_path / "tycoon.yml").write_text(_OLD_PROJECT_YML)
+        monkeypatch.chdir(tmp_path)
+        prompts = ["arcade", "raw_arcade", "games", "data/games", "*.csv", "n"]
+
+        result = CliRunner().invoke(app, ["data", "sources", "add", "filesystem"], input="\n".join(prompts) + "\n")
+
+        assert result.exit_code == 0, result.output
+        on_disk = (tmp_path / "tycoon.yml").read_text()
+        saved = yaml.safe_load(on_disk)
+        assert saved["sources"]["arcade"]["resources"][0]["table_name"] == "games"
+        for line in (
+            "description: Hourly weather readings",
+            "  account: acme-eu1",
+            "x-reviewed: yes",
+            "    owner: alice",
+        ):
+            assert line in on_disk.splitlines()
+
+    @pytest.mark.parametrize(
+        ("yml_value", "expected"),
+        [
+            ("description: 2024", 2024),
+            ("description:\n- line one\n- line two", ["line one", "line two"]),
+            ("description:", None),
+            ("warehouse_connection: acme-eu1", "acme-eu1"),
+            ("warehouse_connection:\n- acme-eu1", ["acme-eu1"]),
+        ],
+    )
+    def test_free_form_fields_load_any_value(self, tmp_path, yml_value, expected):
+        (tmp_path / "tycoon.yml").write_text(f"name: legacy\n{yml_value}\n")
+
+        project = load_project(tmp_path)
+
+        assert project is not None
+        key = yml_value.split(":", 1)[0]
+        assert getattr(project, key) == expected
+        save_project(project, tmp_path)
+        assert (tmp_path / "tycoon.yml").read_text().startswith(f"name: legacy\n{yml_value}\n")
 
 
 class TestMigrateProject:
