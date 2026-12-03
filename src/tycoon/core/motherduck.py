@@ -13,6 +13,11 @@ The file ``~/.duckdb/motherduck_token`` is deliberately not a token source. On
 DuckDB 1.5.4 with both variables unset, a valid token written to that file
 still started the browser sign-in (#460), so a check that accepted the file
 would let through exactly the case it exists to stop.
+
+The city renderer keeps its own copies of these rules in
+``tycoon_city.export.build`` (the token check) and ``tycoon_city.catalog.loader``
+(the prefixes and redaction). Keep them in step until #491 decides whether the
+city imports this module instead.
 """
 
 from __future__ import annotations
@@ -35,6 +40,10 @@ _MD_QUERY_RE = re.compile(r"((?:md|motherduck):[^\s'\"?]*)\?[^\s'\"]*", re.IGNOR
 _MD_TOKEN_RE = re.compile(r"(motherduck_token\s*=\s*['\"]?)[^\s&'\"]+", re.IGNORECASE)
 
 
+def _without_query(target: str) -> str:
+    return target.split("?", 1)[0]
+
+
 def is_motherduck(target: str) -> bool:
     """True when ``target`` is a MotherDuck connection string (``md:`` or ``motherduck:``).
 
@@ -51,7 +60,7 @@ def display_target(target: str) -> str:
     ``motherduck_token`` can sit; a local path is returned unchanged.
     """
     if is_motherduck(target):
-        return target.split("?", 1)[0]
+        return _without_query(target)
     return target
 
 
@@ -69,8 +78,7 @@ def has_motherduck_token(target: str) -> bool:
 
 def missing_token_message(target: str) -> str:
     """The one line shown when ``target`` has no token. The query part is dropped, as ``display_target`` does."""
-    name = target.split("?", 1)[0]
-    return f"No MotherDuck token for {name}: {MISSING_TOKEN_FIX}."
+    return f"No MotherDuck token for {_without_query(target)}: {MISSING_TOKEN_FIX}."
 
 
 class MotherDuckTokenMissing(RuntimeError):
@@ -81,7 +89,7 @@ class MotherDuckTokenMissing(RuntimeError):
     """
 
     def __init__(self, target: str) -> None:
-        self.target = target.split("?", 1)[0]
+        self.target = _without_query(target)
         self.message = missing_token_message(target)
         self.fix = MISSING_TOKEN_FIX
         super().__init__(self.message)
