@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 BARE_EXCEPT = """\
   - name: bare_except_exception
-    pattern: 'except Exception\\s*:'
+    pattern: 'except Exception[[:space:]]*:'
     paths: [src]
     why: Catch the specific error.
 """
@@ -90,7 +90,7 @@ def test_a_rise_is_reported_with_the_files_where_it_went_up(ratchets, repo, tmp_
         repo,
         "pr",
         {
-            "src/a.py": "try:\n    x()\nexcept Exception:\n    log()\n",
+            "src/a.py": "try:\n    x()\nexcept Exception :\n    log()\n",
             "src/b.py": "try:\n    y()\nexcept Exception:\n    pass\n",
         },
     )

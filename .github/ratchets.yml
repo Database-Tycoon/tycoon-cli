@@ -27,7 +27,7 @@ ratchets:
     why: Commands should call a service or adapter that owns the connection, not open DuckDB themselves.
 
   - name: bare_except_exception
-    pattern: 'except Exception\s*:'
+    pattern: 'except Exception[[:space:]]*:'
     paths: [src]
     why: A blanket except hides the cause; catch the specific error, or record the cause at the CLI edge.
 
@@ -37,6 +37,6 @@ ratchets:
     why: Exiting deep in logic makes it unusable as a library; raise a typed error and let the CLI pick the exit code.
 
   - name: patches_of_tycoon_internals
-    pattern: 'patch\(\s*["'']tycoon\.|setattr\(\s*["'']tycoon\.'
+    pattern: 'patch\([[:space:]]*["'']tycoon\.|setattr\([[:space:]]*["'']tycoon\.'
     paths: [tests]
     why: Patching tycoon's own modules ties tests to implementation details; test behaviour and patch only external boundaries.
