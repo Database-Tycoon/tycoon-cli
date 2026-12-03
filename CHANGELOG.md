@@ -2,6 +2,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Added
+
+- **A `Destination` protocol for the raw and warehouse databases, with a local DuckDB implementation** ([#110][]). `tycoon.core.destination.Destination` describes a database tycoon can check (`ping`), list (`list_tables`, `list_columns`) and hand to dlt for loading (`dlt_destination`). `tycoon.destinations.build_destination(target)` returns a `DuckDBDestination` for a local file path; a MotherDuck target raises `DestinationError` until its adapter lands with [#118][]. Loading into a local raw file and the table lists in `tycoon data schema` and `tycoon data analyze` now go through it, with the same results as before: dlt receives the same path string, and a missing or unreadable file still lists no tables. Source shims already written to disk keep working without being regenerated. `DestinationError` and `DestinationUnavailable` join `tycoon.core.errors`. No change to any command's output.
+
 ### Changed
 
 - **tycoon errors now share a base class** ([#564][], part of [#110][]). `TycoonError` in `tycoon.core.errors` carries a stable `code` and an optional `fix`, and `IngestionError` is built on it. `tycoon.ingestion.runner.IngestionError` still imports and is the same class, it is still a `RuntimeError` that takes the same arguments, and its message text is unchanged. Importing `tycoon.ingestion.destination` no longer imports the runner. No change to any command's output.
@@ -19,6 +23,7 @@ All notable changes to this project will be documented in this file. The format 
 - **`tycoon init` in an existing repository now ignores secret files** ([#494][]). When the project already had a `.gitignore`, `init` skipped it, so `.env`, `.dlt/secrets.toml` and `profiles.yml` files stayed trackable and a later `git add .` could commit credentials. `init` now appends whichever of those rules are missing, under an `# Added by tycoon` comment, and leaves the existing lines alone. Running it again adds nothing. `tycoon init --upgrade` adds the missing rules to an existing project the same way. A `profiles.yml` rule you wrote yourself is never undercut: tycoon adds its `!dbt_project/profiles.yml` exception only when it adds the blanket rule in the same edit.
 
 [#110]: https://github.com/Database-Tycoon/tycoon-cli/issues/110
+[#118]: https://github.com/Database-Tycoon/tycoon-cli/issues/118
 [#494]: https://github.com/Database-Tycoon/tycoon-cli/issues/494
 [#523]: https://github.com/Database-Tycoon/tycoon-cli/issues/523
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524

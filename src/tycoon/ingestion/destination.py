@@ -9,6 +9,7 @@ import dlt
 from dlt.common.destination import Destination
 
 from tycoon.core.errors import IngestionError
+from tycoon.destinations import build_destination
 from tycoon.motherduck import has_motherduck_token
 from tycoon.project import MOTHERDUCK_PREFIX, is_motherduck
 
@@ -27,7 +28,7 @@ def raw_destination(target: str | Path) -> Destination:
     """
     text = str(target)
     if not is_motherduck(text):
-        return dlt.destinations.duckdb(text)
+        return build_destination(text).dlt_destination()
     if not has_motherduck_token(text):
         raise IngestionError(
             "database.raw is MotherDuck, but MOTHERDUCK_TOKEN is not set in the environment. Export it in the "
