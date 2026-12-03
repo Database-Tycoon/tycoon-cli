@@ -160,6 +160,25 @@ def restores_from_destination(pipeline_name: str) -> bool:
     return bool(resolved.restore_from_destination)
 
 
+def _settled_plan(pipeline_name: str, shared: Path, project: Path) -> StatePlan | None:
+    """The plan when there is nothing to carry over, shared by both planners."""
+    if project.exists():
+        reason = "the project already has its own dlt state"
+    elif not (shared / "state.json").is_file():
+        reason = "there is no shared dlt state to carry over"
+    else:
+        return None
+    return StatePlan(pipeline_name, CarryOver.NOT_NEEDED, reason, shared, project)
+
+
+def _restores_or_off(pipeline_name: str) -> bool:
+    """``restores_from_destination``, read as off when dlt's config can't be resolved."""
+    try:
+        return restores_from_destination(pipeline_name)
+    except Exception:
+        return False
+
+
 def plan_carry_over(
     pipeline_name: str,
     dataset_name: str,
@@ -179,10 +198,9 @@ def plan_carry_over(
     def plan(action: CarryOver, reason: str) -> StatePlan:
         return StatePlan(pipeline_name, action, reason, shared, project)
 
-    if project.exists():
-        return plan(CarryOver.NOT_NEEDED, "the project already has its own dlt state")
-    if not (shared / "state.json").is_file():
-        return plan(CarryOver.NOT_NEEDED, "there is no shared dlt state to carry over")
+    settled = _settled_plan(pipeline_name, shared, project)
+    if settled is not None:
+        return settled
 
     try:
         destination = _destination_state(raw_db_path, dataset_name, pipeline_name)
@@ -206,11 +224,7 @@ def plan_carry_over(
         )
     if destination.version_hash == _shared_version_hash(shared):
         return plan(CarryOver.COPY, "the shared state matches what this project last loaded")
-    try:
-        restores = restores_from_destination(pipeline_name)
-    except Exception:
-        restores = False
-    if restores:
+    if _restores_or_off(pipeline_name):
         return plan(
             CarryOver.RESTORE_FROM_DESTINATION,
             "the shared state doesn't match what this project last loaded, so dlt restores "
@@ -238,15 +252,10 @@ def plan_motherduck_carry_over(pipeline_name: str, project_pipelines: Path, shar
     def plan(action: CarryOver, reason: str) -> StatePlan:
         return StatePlan(pipeline_name, action, reason, shared, project)
 
-    if project.exists():
-        return plan(CarryOver.NOT_NEEDED, "the project already has its own dlt state")
-    if not (shared / "state.json").is_file():
-        return plan(CarryOver.NOT_NEEDED, "there is no shared dlt state to carry over")
-    try:
-        restores = restores_from_destination(pipeline_name)
-    except Exception:
-        restores = False
-    if restores:
+    settled = _settled_plan(pipeline_name, shared, project)
+    if settled is not None:
+        return settled
+    if _restores_or_off(pipeline_name):
         return plan(
             CarryOver.RESTORE_FROM_DESTINATION,
             "the raw database is on MotherDuck, so dlt restores this project's own state from it instead",
