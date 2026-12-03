@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 
-- **tycoon errors now share a base class** ([#564][], part of [#110][]). `TycoonError` in `tycoon.core.errors` carries a stable `code` and an optional `fix`, and `IngestionError` is built on it. `tycoon.ingestion.runner.IngestionError` still imports and is the same class, it is still a `RuntimeError`, and its message text is unchanged. Importing `tycoon.ingestion.destination` no longer imports the runner. No change to any command's output.
+- **tycoon errors now share a base class** ([#564][], part of [#110][]). `TycoonError` in `tycoon.core.errors` carries a stable `code` and an optional `fix`, and `IngestionError` is built on it. `tycoon.ingestion.runner.IngestionError` still imports and is the same class, it is still a `RuntimeError` that takes the same arguments, and its message text is unchanged. Importing `tycoon.ingestion.destination` no longer imports the runner. No change to any command's output.
 
 ### Fixed
 

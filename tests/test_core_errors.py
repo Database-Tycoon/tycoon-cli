@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
@@ -29,9 +30,29 @@ def test_fix_is_optional():
     assert errors.TycoonError("boom").code == "tycoon_error"
 
 
-def test_destination_imports_without_the_runner():
-    probe = "import sys\nimport tycoon.ingestion.destination\nassert 'tycoon.ingestion.runner' not in sys.modules\n"
+def test_constructor_accepts_whatever_runtime_error_accepted():
+    assert str(errors.IngestionError()) == ""
+    two = errors.IngestionError("a", "b")
+    assert two.args == ("a", "b")
+    assert str(two) == str(RuntimeError("a", "b"))
+    assert two.fix is None
 
-    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+
+def test_raising_a_destination_error_does_not_import_the_runner():
+    probe = (
+        "import sys\n"
+        "from tycoon.core.errors import IngestionError\n"
+        "from tycoon.ingestion.destination import raw_destination\n"
+        "try:\n"
+        "    raw_destination('md:x')\n"
+        "except RuntimeError as exc:\n"
+        "    assert isinstance(exc, IngestionError), type(exc)\n"
+        "else:\n"
+        "    raise SystemExit('expected IngestionError')\n"
+        "assert 'tycoon.ingestion.runner' not in sys.modules\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k.lower() != "motherduck_token"}
+
+    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env)
 
     assert result.returncode == 0, result.stderr

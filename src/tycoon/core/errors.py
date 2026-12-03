@@ -12,13 +12,17 @@ from typing import ClassVar
 
 
 class TycoonError(RuntimeError):
-    """Base for tycoon's own errors. ``str(exc)`` is the message alone."""
+    """Base for tycoon's own errors.
+
+    Takes the same positional arguments as ``RuntimeError``, so ``str(exc)`` is
+    unchanged; ``fix`` is keyword-only.
+    """
 
     code: ClassVar[str] = "tycoon_error"
 
-    def __init__(self, message: str, *, fix: str | None = None) -> None:
-        super().__init__(message)
-        self.message = message
+    def __init__(self, *args: object, fix: str | None = None) -> None:
+        super().__init__(*args)
+        self.message = str(self)
         self.fix = fix
 
 
