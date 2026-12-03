@@ -61,6 +61,8 @@ Drill in with tycoon data history for per-run detail.
 
 **Sources** — dlt sources from `tycoon.yml` and Fivetran connectors from the metadata API, unified into one table. The `Vendor` column distinguishes them. Per-source freshness (Last Sync, Freshness, Runs, Tables, Rows) is populated for dlt sources from `data/raw.duckdb` + `.tycoon/metadata.duckdb`; Fivetran rows surface via a follow-up service / sync-state detail table when `stack.ingestion = fivetran`.
 
+Last Sync is in your local time zone and ends with its UTC offset, for example `2026-12-03 14:05 -0500`. `tycoon data history` prints a run's time the same way, and `tycoon data layers` shows the same local clock time, so one run reads the same in all three.
+
 **Staging / Intermediate / Marts** — dbt models classified via the manifest (see [`docs/recipes/layered-architecture.md`](../../recipes/layered-architecture.md) for the classification rules). Each panel lists the models in that layer and reports the last-build timestamp computed by joining `dbt_runs` against `dbt_nodes` in the metadata DB.
 
 ## Runs that loaded nothing
