@@ -8,7 +8,8 @@ import subprocess
 import sys
 import time
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -279,25 +280,38 @@ def _refuse_motherduck_without_token(raw_target: dict[str, Any]) -> None:
         raise typer.Exit(1)
 
 
-def _run_dbt(
-    dbt_cmd: str,
+@dataclass(frozen=True)
+class _DbtInvocation:
+    exit_code: int
+    output_tail: list[str]
+    target: str
+    started_at: float
+    finished_at: float
+
+
+def _invoke_dbt(
+    subcommand: Sequence[str],
+    *,
     profile: str | None,
     profiles_dir: Path | None,
     target: str | None,
     select: str | None,
     full_refresh: bool,
     extra: list[str] | None = None,
-) -> int:
-    """Invoke dbt as a subprocess from the configured dbt project directory."""
+) -> _DbtInvocation:
+    """Resolve the profile, refuse a MotherDuck target with no token, and stream dbt.
+
+    ``subcommand`` is one or more words (``["run"]``, ``["source", "freshness"]``);
+    the resolved options follow it, and ``extra`` comes last.
+    """
     dbt = _dbt_executable()
-    project_dir = config.dbt_project_dir
 
     resolved_dir, resolved_profile, resolved_target, raw_target = _resolve_for_run(
         profile=profile, profiles_dir=profiles_dir, target=target
     )
     _refuse_motherduck_without_token(raw_target)
 
-    cmd = [dbt, dbt_cmd, "--target", resolved_target]
+    cmd = [dbt, *subcommand, "--target", resolved_target]
     if resolved_dir is not None:
         cmd += ["--profiles-dir", str(resolved_dir)]
     if resolved_profile:
@@ -312,17 +326,53 @@ def _run_dbt(
     console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
 
     started_at = time.time()
-    returncode, output_tail = _stream_dbt(cmd, project_dir)
+    returncode, output_tail = _stream_dbt(cmd, config.dbt_project_dir)
+    return _DbtInvocation(
+        exit_code=returncode,
+        output_tail=output_tail,
+        target=resolved_target,
+        started_at=started_at,
+        finished_at=time.time(),
+    )
+
+
+def _run_dbt(
+    dbt_cmd: str,
+    profile: str | None,
+    profiles_dir: Path | None,
+    target: str | None,
+    select: str | None,
+    full_refresh: bool,
+    extra: list[str] | None = None,
+) -> int:
+    """Invoke dbt as a subprocess from the configured dbt project directory."""
+    invocation = _invoke_dbt(
+        [dbt_cmd],
+        profile=profile,
+        profiles_dir=profiles_dir,
+        target=target,
+        select=select,
+        full_refresh=full_refresh,
+        extra=extra,
+    )
     _capture_dbt_and_refresh_safe(
         dbt_cmd,
-        started_at=started_at,
-        exit_code=returncode,
-        target=resolved_target,
-        output_tail=output_tail,
+        started_at=invocation.started_at,
+        exit_code=invocation.exit_code,
+        target=invocation.target,
+        output_tail=invocation.output_tail,
     )
-    if returncode == 0 and dbt_cmd in {"run", "build"}:
+    if invocation.exit_code == 0 and dbt_cmd in {"run", "build"}:
         _auto_osi_scaffold_safe()
-    return returncode
+    return invocation.exit_code
+
+
+def _require_dbt_project() -> Path:
+    """Return the dbt project directory, or exit 1 when it does not exist."""
+    if not config.dbt_project_dir.exists():
+        error(f"dbt project directory not found: {config.dbt_project_dir}")
+        raise typer.Exit(1)
+    return config.dbt_project_dir
 
 
 @app.command()
@@ -336,9 +386,7 @@ def run(
     """Execute dbt run — build all models (or a selection) in the warehouse."""
     header("dbt run")
 
-    if not config.dbt_project_dir.exists():
-        error(f"dbt project directory not found: {config.dbt_project_dir}")
-        raise typer.Exit(1)
+    _require_dbt_project()
 
     rc = _run_dbt(
         "run",
@@ -370,9 +418,7 @@ def test(
     """Execute dbt test — run data quality tests against built models."""
     header("dbt test")
 
-    if not config.dbt_project_dir.exists():
-        error(f"dbt project directory not found: {config.dbt_project_dir}")
-        raise typer.Exit(1)
+    _require_dbt_project()
 
     rc = _run_dbt(
         "test",
@@ -401,9 +447,7 @@ def build(
     """Execute dbt build — run + test all models (or a selection)."""
     header("dbt build")
 
-    if not config.dbt_project_dir.exists():
-        error(f"dbt project directory not found: {config.dbt_project_dir}")
-        raise typer.Exit(1)
+    _require_dbt_project()
 
     rc = _run_dbt(
         "build",
@@ -431,9 +475,7 @@ def docs(
     """Generate and serve dbt documentation in the browser."""
     header("dbt docs")
 
-    if not config.dbt_project_dir.exists():
-        error(f"dbt project directory not found: {config.dbt_project_dir}")
-        raise typer.Exit(1)
+    _require_dbt_project()
 
     console.print("[bold]Generating dbt docs...[/bold]")
     gen_rc = _run_dbt(
