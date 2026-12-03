@@ -82,6 +82,45 @@ class TestHasMotherDuckToken:
         _store_token(home)
         assert not has_motherduck_token("md:x")
 
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "md:x?motherduck_token=${MOTHERDUCK_TOKEN}",
+            "md:x?attach_mode=single&motherduck_token=${MD_PROD_TOKEN}",
+            "md:x?motherduck_token=${MD_PROD_TOKEN:-}",
+        ],
+    )
+    def test_unexpanded_variable_reference_is_not_a_token(self, home, target):
+        # #554: an unset ${VAR} is left in place, and DuckDB would send it as the token.
+        assert not has_motherduck_token(target)
+
+    def test_reference_to_a_set_variable_left_unexpanded_is_not_a_token(self, home, monkeypatch):
+        monkeypatch.setenv("MD_PROD_TOKEN", "prod-token")
+        assert not has_motherduck_token("md:x?motherduck_token=${MD_PROD_TOKEN}")
+
+    def test_environment_token_still_counts_beside_an_unexpanded_reference(self, home, monkeypatch):
+        monkeypatch.setenv("MOTHERDUCK_TOKEN", "env-token")
+        assert has_motherduck_token("md:x?motherduck_token=${MOTHERDUCK_TOKEN}")
+
+
+class TestUnsetVariableMessage:
+    def test_message_names_the_unset_variable(self, home):
+        message = missing_token_message("md:x?attach_mode=single&motherduck_token=${MD_PROD_TOKEN}")
+        assert message == (
+            "No MotherDuck token for md:x: motherduck_token refers to ${MD_PROD_TOKEN}, which is not set; "
+            "export MD_PROD_TOKEN and run again."
+        )
+
+    def test_error_fix_names_the_unset_variable(self, home):
+        exc = MotherDuckTokenMissing("md:x?motherduck_token=${MD_PROD_TOKEN}")
+        assert exc.fix == "export MD_PROD_TOKEN and run again"
+        assert "${MD_PROD_TOKEN}" in exc.message
+
+    def test_set_variable_is_not_named(self, home, monkeypatch):
+        # Exporting a variable that is already set would not help, so the usual fix is shown.
+        monkeypatch.setenv("MD_PROD_TOKEN", "prod-token")
+        assert missing_token_message("md:x?motherduck_token=${MD_PROD_TOKEN}") == missing_token_message("md:x")
+
 
 class TestRequireMotherDuckToken:
     @pytest.mark.parametrize(
@@ -327,3 +366,43 @@ class TestDataSync:
         result = cli_runner.invoke(app, ["data", "sync", "--from", str(tmp_path / "a.duckdb"), "--to", "s.duckdb"])
         assert result.exit_code == 0, result.output
         assert synced == [[str(tmp_path / "a.duckdb")]]
+
+
+# A tycoon.yml as tycoon 0.2.x wrote it: no schema_version and no metadata block.
+_OLD_SHAPE_WITH_TOKEN_REFERENCE = """\
+name: legacy
+sources: {}
+database:
+  raw: data/raw.duckdb
+  warehouse: data/warehouse.duckdb
+sync:
+  to: data/snapshot.duckdb
+  sources:
+    - from: 'md:prod?motherduck_token=${MD_PROD_TOKEN}'
+"""
+
+
+class TestUpgradedProjectWithATokenReference:
+    @pytest.fixture
+    def legacy_root(self, tmp_path, monkeypatch) -> Path:
+        root = tmp_path / "legacy"
+        root.mkdir()
+        (root / "tycoon.yml").write_text(_OLD_SHAPE_WITH_TOKEN_REFERENCE)
+        monkeypatch.chdir(root)
+        monkeypatch.delenv("MD_PROD_TOKEN", raising=False)
+        return root
+
+    def test_unset_variable_exits_1_naming_it_without_connecting(self, home, legacy_root, connects, cli_runner):
+        result = cli_runner.invoke(app, ["data", "sync"])
+        assert result.exit_code == 1
+        output = _flat(result.output)
+        assert "${MD_PROD_TOKEN}, which is not set" in output
+        assert "export MD_PROD_TOKEN" in output
+        assert connects == []
+
+    def test_set_variable_is_expanded_into_a_token(self, home, legacy_root, monkeypatch):
+        monkeypatch.setenv("MD_PROD_TOKEN", "prod-token")
+        project = tycoon.project.load_project(legacy_root)
+        source = project.sync.sources[0].from_
+        assert source == "md:prod?motherduck_token=prod-token"
+        assert has_motherduck_token(source)

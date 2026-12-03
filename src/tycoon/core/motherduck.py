@@ -7,7 +7,10 @@ A token counts as available when any of these holds:
 
 * ``MOTHERDUCK_TOKEN`` or ``motherduck_token`` is set in the environment.
   MotherDuck documents both spellings, and #450 and #477 accept both.
-* The connection string carries ``motherduck_token=<value>`` in its query part.
+* The connection string carries ``motherduck_token=<value>`` in its query part,
+  and the value is not an unexpanded ``${VAR}`` reference. tycoon and the city
+  leave ``${VAR}`` in place when ``VAR`` is unset, and DuckDB would read the
+  literal text as the token and start the browser sign-in (#554).
 
 The file ``~/.duckdb/motherduck_token`` is deliberately not a token source. On
 DuckDB 1.5.4 with both variables unset, a valid token written to that file
@@ -33,7 +36,9 @@ TOKEN_ENV = "MOTHERDUCK_TOKEN"
 TOKEN_ENV_NAMES = (TOKEN_ENV, "motherduck_token")
 MISSING_TOKEN_FIX = f"export {TOKEN_ENV} and run again"
 
-_QUERY_TOKEN_RE = re.compile(r"[?&]motherduck_token=[^&\s]", re.IGNORECASE)
+_QUERY_TOKEN_RE = re.compile(r"[?&]motherduck_token=([^&\s]*)", re.IGNORECASE)
+# ``${VAR}`` and ``${VAR:-default}``, the two forms tycoon.yml interpolation reads.
+_ENV_REFERENCE_RE = re.compile(r"\$\{([^}:]+)(?::-[^}]*)?\}")
 _MD_QUERY_RE = re.compile(r"((?:md|motherduck):[^\s'\"?]*)\?[^\s'\"]*", re.IGNORECASE)
 # The key, any spaces around "=", and an opening quote stay; the value is masked
 # and stops at a quote, so a closing quote survives too (SET motherduck_token = '...').
@@ -69,16 +74,42 @@ def redact_secrets(text: str) -> str:
     return _MD_TOKEN_RE.sub(r"\1***", _MD_QUERY_RE.sub(r"\1", text))
 
 
+def _query_token_values(target: str) -> list[str]:
+    return [match.group(1) for match in _QUERY_TOKEN_RE.finditer(target)]
+
+
+def unset_token_variable(target: str) -> str | None:
+    """The unset variable a ``motherduck_token=${VAR}`` value in ``target`` refers to, or None.
+
+    A reference to a variable that is set but was left unexpanded is still not a
+    token, but exporting that variable again would not help, so it is not named.
+    """
+    for value in _query_token_values(target):
+        for reference in _ENV_REFERENCE_RE.finditer(value):
+            variable = reference.group(1)
+            if not os.environ.get(variable, "").strip():
+                return variable
+    return None
+
+
 def has_motherduck_token(target: str) -> bool:
     """True when a token is available from the environment or from ``target`` itself."""
     if any(os.environ.get(name, "").strip() for name in TOKEN_ENV_NAMES):
         return True
-    return bool(_QUERY_TOKEN_RE.search(target))
+    return any(value and not _ENV_REFERENCE_RE.search(value) for value in _query_token_values(target))
+
+
+def missing_token_fix(target: str) -> str:
+    """The action to take: export the variable ``target`` refers to but is unset, else ``MOTHERDUCK_TOKEN``."""
+    variable = unset_token_variable(target)
+    return MISSING_TOKEN_FIX if variable is None else f"export {variable} and run again"
 
 
 def missing_token_message(target: str) -> str:
     """The one line shown when ``target`` has no token. The query part is dropped, as ``display_target`` does."""
-    return f"No MotherDuck token for {_without_query(target)}: {MISSING_TOKEN_FIX}."
+    variable = unset_token_variable(target)
+    reason = "" if variable is None else f"motherduck_token refers to ${{{variable}}}, which is not set; "
+    return f"No MotherDuck token for {_without_query(target)}: {reason}{missing_token_fix(target)}."
 
 
 class MotherDuckTokenMissing(RuntimeError):
@@ -91,5 +122,5 @@ class MotherDuckTokenMissing(RuntimeError):
     def __init__(self, target: str) -> None:
         self.target = _without_query(target)
         self.message = missing_token_message(target)
-        self.fix = MISSING_TOKEN_FIX
+        self.fix = missing_token_fix(target)
         super().__init__(self.message)

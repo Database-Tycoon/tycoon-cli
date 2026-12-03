@@ -29,14 +29,31 @@ from ..sim.tiles import ZoneStyle
 # a valid token in that file, with both variables unset, still started the sign-in.
 _MD_PREFIXES = ("md:", "motherduck:")
 _TOKEN_ENV_NAMES = ("MOTHERDUCK_TOKEN", "motherduck_token")
-_QUERY_TOKEN_RE = re.compile(r"[?&]motherduck_token=[^&\s]", re.IGNORECASE)
+_QUERY_TOKEN_RE = re.compile(r"[?&]motherduck_token=([^&\s]*)", re.IGNORECASE)
+# A `${VAR}` nothing expanded (`tycoon_project._interpolate` keeps an unset one,
+# and a single-quoted shell argument is never expanded) would reach DuckDB as the
+# literal token and start the sign-in (#554), so it does not count.
+_ENV_REFERENCE_RE = re.compile(r"\$\{([^}:]+)(?::-[^}]*)?\}")
+
+
+def _query_token_values(source: str) -> list[str]:
+    return [match.group(1) for match in _QUERY_TOKEN_RE.finditer(source)]
+
+
+def _unset_token_variable(source: str) -> str | None:
+    """The unset variable a `motherduck_token=${VAR}` value refers to, or None."""
+    for value in _query_token_values(source):
+        for reference in _ENV_REFERENCE_RE.finditer(value):
+            if not os.environ.get(reference.group(1), "").strip():
+                return reference.group(1)
+    return None
 
 
 def _has_motherduck_token(source: str) -> bool:
-    """A token in the environment or in the `md:` string. The stored file does not count."""
+    """A token in the environment or in the `md:` string. The stored file and an unexpanded `${VAR}` do not count."""
     if any(os.environ.get(name, "").strip() for name in _TOKEN_ENV_NAMES):
         return True
-    return bool(_QUERY_TOKEN_RE.search(source))
+    return any(value and not _ENV_REFERENCE_RE.search(value) for value in _query_token_values(source))
 
 
 def require_motherduck_token(db_path: str | Path) -> None:
@@ -49,7 +66,13 @@ def require_motherduck_token(db_path: str | Path) -> None:
     if not source.lower().startswith(_MD_PREFIXES) or _has_motherduck_token(source):
         return
     name = source.split("?", 1)[0]
-    raise CatalogError(f"No MotherDuck token for {name}: export MOTHERDUCK_TOKEN and run again.")
+    variable = _unset_token_variable(source)
+    if variable is None:
+        raise CatalogError(f"No MotherDuck token for {name}: export MOTHERDUCK_TOKEN and run again.")
+    raise CatalogError(
+        f"No MotherDuck token for {name}: motherduck_token refers to ${{{variable}}}, which is not set; "
+        f"export {variable} and run again."
+    )
 
 
 def build_city(
