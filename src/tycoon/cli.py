@@ -8,6 +8,8 @@ import typer
 from typer.core import TyperCommand, TyperGroup
 
 import tycoon
+from tycoon.commands.context import CliState, project_config
+from tycoon.config import TycoonConfig, activated
 
 _COMMAND_ORDER = [
     "init",
@@ -53,9 +55,7 @@ class _ProjectContext(typer.Context):
         # Typer handles eager help before invocation. A group that delegates to
         # a subcommand must wait for that subcommand to parse its own options.
         if callback is self.command.callback and self.invoked_subcommand is None:
-            from tycoon.config import config
-
-            config.ensure_valid()
+            project_config(self).ensure_valid()
         return super().invoke(callback, *args, **kwargs)
 
 
@@ -111,6 +111,7 @@ def _version_callback(value: bool) -> None:
 
 @app.callback()
 def _root(
+    ctx: typer.Context,
     version: bool = typer.Option(
         False,
         "--version",
@@ -121,6 +122,9 @@ def _root(
     ),
 ) -> None:
     """Run Database Tycoon commands."""
+    cfg = TycoonConfig()
+    ctx.obj = CliState(config=cfg)
+    ctx.with_resource(activated(cfg))
 
 
 from tycoon.commands import data, profiles, register, semantics
