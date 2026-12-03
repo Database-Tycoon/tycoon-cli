@@ -135,7 +135,7 @@ def analyze_cmd(
         error(f"Raw database not found at {raw_location}. Run 'tycoon data sources run {source_name}' first.")
         raise typer.Exit(1) from exc
     except DestinationError as exc:
-        error(escape(exc.message))
+        _report_destination_error(exc)
         raise typer.Exit(1) from exc
     if not schema_tables:
         error(
@@ -265,7 +265,14 @@ def _analyze_all(*, cfg: TycoonConfig, raw: Destination, force: bool, no_dbt: bo
 
     sources = cfg.sources
     header(f"Analyzing all sources ({len(sources)})")
-    raw_found = raw.ping()
+    try:
+        raw.list_tables()
+        raw_found = True
+    except DestinationUnavailable:
+        raw_found = False
+    except DestinationError as exc:
+        _report_destination_error(exc)
+        raise typer.Exit(1) from exc
 
     total_generated: list[str] = []
     total_skipped: list[str] = []
@@ -316,3 +323,9 @@ def _analyze_all(*, cfg: TycoonConfig, raw: Destination, force: bool, no_dbt: bo
     # initial surface small. File a follow-up issue if needed.
     if rill or build:
         warn("--rill and --build are not yet supported with --all; skipped.")
+
+
+def _report_destination_error(exc: DestinationError) -> None:
+    error(escape(exc.message))
+    if exc.fix:
+        info(escape(exc.fix))

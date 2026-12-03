@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 from typing import TYPE_CHECKING, Literal
 
@@ -36,9 +37,9 @@ class MotherDuckDestination:
     from the token's scope, as for ``tycoon data query``.
 
     Every connection is a network round trip, so ``ping`` and the reads share
-    one, opened on first use and closed when the object is discarded. A
-    scaffold over many tables then costs one connection, not one per table.
-    A failed read drops it, and the next read opens a fresh one.
+    one, opened on first use and closed by ``close()`` or when the object is
+    discarded. A scaffold over many tables then costs one connection, not one
+    per table. A failed read closes it, and the next read opens a fresh one.
     """
 
     def __init__(self, target: str) -> None:
@@ -116,5 +117,12 @@ class MotherDuckDestination:
         try:
             return self._connection.execute(query, params).fetchall()
         except duckdb.Error:
-            self._connection = None
+            self.close()
             raise
+
+    def close(self) -> None:
+        """Close the shared connection, if one is open. The next read opens a new one."""
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            with contextlib.suppress(duckdb.Error):
+                connection.close()

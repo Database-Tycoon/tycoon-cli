@@ -248,8 +248,9 @@ class TestAnalyzeOnMotherDuck:
         assert _says("No MotherDuck token for md:t_raw: export MOTHERDUCK_TOKEN and run again.", result.output)
         assert not (md_project / "dbt_project" / "models" / "staging").exists()
 
+    @pytest.mark.parametrize("argv", [["files"], ["--all"]])
     def test_a_database_that_cannot_be_read_is_explained_with_the_token_hidden(
-        self, tmp_path, no_token, cli_runner, monkeypatch
+        self, tmp_path, no_token, cli_runner, monkeypatch, argv
     ):
         root = tmp_path / "proj"
         root.mkdir()
@@ -263,11 +264,15 @@ class TestAnalyzeOnMotherDuck:
 
         monkeypatch.setattr(duckdb, "connect", refuse)
 
-        result = cli_runner.invoke(app, ["data", "analyze", "files"])
+        result = cli_runner.invoke(app, ["data", "analyze", *argv])
 
         assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit)
         assert _says("Could not read the MotherDuck database md:t_raw", result.output)
+        assert _says("Check that the database exists on MotherDuck and that the token can read it.", result.output)
+        assert not _says("raw DB not found", result.output)
         assert "sekrit-123" not in result.output
+        assert not (root / "dbt_project" / "models" / "staging").exists()
 
 
 class TestAutoScaffoldOnMotherDuck:
@@ -353,12 +358,13 @@ class TestLocalRawFromAnOlderTycoon:
         assert result.exit_code == 1
         assert _says(f"No tables found for schema 'raw_files' in {raw}.", result.output)
 
-    def test_a_raw_file_that_cannot_be_read_names_duckdbs_reason(self, project, cli_runner):
+    @pytest.mark.parametrize("argv", [["files"], ["--all"]])
+    def test_a_raw_file_that_cannot_be_read_names_duckdbs_reason(self, project, cli_runner, argv):
         raw = project / "data" / "files_raw.duckdb"
         raw.parent.mkdir()
         raw.write_text("not a duckdb file")
 
-        result = cli_runner.invoke(app, ["data", "analyze", "files"])
+        result = cli_runner.invoke(app, ["data", "analyze", *argv])
 
         assert result.exit_code == 1
         assert _says(f"Could not read the DuckDB database at {raw}", result.output)
