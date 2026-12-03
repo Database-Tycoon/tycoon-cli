@@ -132,7 +132,7 @@ def scaffold_osi(
         When omitted or when the manifest is missing, we fall back to
         prefix matching on the warehouse tables themselves.
     """
-    if out_path.exists() and not _has_sentinel(out_path) and not force:
+    if out_path.exists() and not has_sentinel(out_path) and not force:
         return ScaffoldResult(
             out_path=out_path,
             skipped_due_to_sentinel=True,
@@ -184,7 +184,7 @@ def scaffold_osi(
 # --------------------------------------------------------------------------
 
 
-def _has_sentinel(path: Path) -> bool:
+def has_sentinel(path: Path) -> bool:
     """True if the file's first non-blank line carries our marker."""
     try:
         with path.open() as f:
@@ -509,6 +509,7 @@ def validate_osi_yaml(yaml_path: Path) -> list[str]:
     except yaml.YAMLError as exc:
         return [f"YAML parse error: {exc}"]
 
+    # Imported here because osi_upgrade imports this module at load time.
     from tycoon.scaffolding.osi_upgrade import is_legacy_osi, legacy_message
 
     if is_legacy_osi(body):

@@ -12,16 +12,22 @@ enumerations and have no Ossie counterpart, so they are dropped.
 from __future__ import annotations
 
 import json
+import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from tycoon.scaffolding.osi_generator import OSI_VERSION, SENTINEL_LINE, _has_sentinel
+from tycoon.scaffolding.osi_generator import OSI_VERSION, has_sentinel
 
 LEGACY_OSI_VERSION = "0.1.1"
-UPGRADE_COMMAND = "tycoon semantics scaffold"
+REGENERATE_COMMAND = "tycoon semantics scaffold"
+UPGRADE_COMMAND = "tycoon semantics upgrade --force"
+
+# A `#` starts a comment only at the start of a line or after whitespace.
+_COMMENT_START = re.compile(r"(?<!\S)#")
 
 
 class OsiUpgradeError(ValueError):
@@ -29,9 +35,21 @@ class OsiUpgradeError(ValueError):
 
 
 @dataclass(frozen=True)
-class UpgradeResult:
+class UpgradePlan:
+    """What upgrading a v0.1.1 file would write, and what the rewrite loses."""
+
     path: Path
+    document: dict[str, Any]
     comments_dropped: int
+
+    @property
+    def backup_path(self) -> Path:
+        return backup_path(self.path)
+
+
+def backup_path(path: Path) -> Path:
+    """Where the upgrade copies the original file before rewriting it."""
+    return path.with_name(path.name + ".bak")
 
 
 def is_legacy_osi(body: object) -> bool:
@@ -39,11 +57,27 @@ def is_legacy_osi(body: object) -> bool:
     return isinstance(body, dict) and ("semantic_model" in body or body.get("version") == LEGACY_OSI_VERSION)
 
 
+def is_legacy_osi_file(path: Path) -> bool:
+    """Whether the file at ``path`` parses as a v0.1.1 document. A file that doesn't parse isn't one."""
+    try:
+        return is_legacy_osi(yaml.safe_load(path.read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return False
+
+
+def is_hand_owned_legacy(path: Path) -> bool:
+    """A v0.1.1 file whose sentinel line was removed, which tycoon rewrites only on request."""
+    return not has_sentinel(path) and is_legacy_osi_file(path)
+
+
 def legacy_message(path: Path) -> str:
     """What ``doctor`` says about a v0.1.1 file instead of listing schema errors."""
+    prefix = f"{path} is in the OSI {LEGACY_OSI_VERSION} format, which Ossie {OSI_VERSION} tools reject."
+    if has_sentinel(path):
+        return f"{prefix} Run `{REGENERATE_COMMAND}` to regenerate it in the current format."
     return (
-        f"{path} is in the OSI {LEGACY_OSI_VERSION} format, which Ossie {OSI_VERSION} tools reject. "
-        f"Run `{UPGRADE_COMMAND}` to upgrade it in place; hand-written metrics and relationships are kept."
+        f"{prefix} Run `{UPGRADE_COMMAND}` to rewrite it in place; hand-written metrics and "
+        f"relationships are kept and the original is copied to {backup_path(path).name} first."
     )
 
 
@@ -90,21 +124,49 @@ def _nonportable(ext: Any, where: str) -> dict[str, Any]:
     return {"vendor_name": ext["vendor_name"], "data": data}
 
 
-def upgrade_osi_file(path: Path) -> UpgradeResult | None:
-    """Rewrite a v0.1.1 file at ``path`` in the Ossie format, or return ``None`` when it isn't v0.1.1.
+def count_comment_lines(text: str) -> int:
+    """Lines of ``text`` that carry a YAML comment, inline ones included.
 
-    Nothing is written when ``OsiUpgradeError`` is raised. YAML comments
-    can't survive the rewrite, apart from tycoon's own sentinel line, so
-    the result counts the ones dropped.
+    A ``#`` inside a scalar, such as a quoted string or a ``|`` block, is
+    content rather than a comment, so the scanner's scalar spans rule it out.
     """
-    text = path.read_text()
+    spans = [(t.start_mark.index, t.end_mark.index) for t in yaml.scan(text) if isinstance(t, yaml.ScalarToken)]
+    lines: set[int] = set()
+    for match in _COMMENT_START.finditer(text):
+        pos = match.start()
+        if not any(start <= pos < end for start, end in spans):
+            lines.add(text.count("\n", 0, pos))
+    return len(lines)
+
+
+def plan_upgrade(path: Path) -> UpgradePlan | None:
+    """Work out the upgrade of the file at ``path`` without writing anything.
+
+    Returns ``None`` when the file isn't v0.1.1. Raises ``yaml.YAMLError``
+    when it doesn't parse and ``OsiUpgradeError`` when it can't be
+    converted safely.
+    """
+    text = path.read_text(encoding="utf-8")
     body = yaml.safe_load(text)
     if not is_legacy_osi(body):
         return None
-    upgraded = upgrade_osi_document(body)
-    keep_sentinel = _has_sentinel(path)
-    comments = [line for line in text.splitlines() if line.lstrip().startswith("#")]
-    dropped = len(comments) - (1 if keep_sentinel else 0)
-    header = SENTINEL_LINE + "\n" if keep_sentinel else ""
-    path.write_text(header + yaml.dump(upgraded, default_flow_style=False, sort_keys=False))
-    return UpgradeResult(path=path, comments_dropped=dropped)
+    return UpgradePlan(path=path, document=upgrade_osi_document(body), comments_dropped=count_comment_lines(text))
+
+
+def upgrade_osi_file(path: Path) -> UpgradePlan | None:
+    """Rewrite a v0.1.1 file at ``path`` in the Ossie format, or return ``None`` when it isn't v0.1.1.
+
+    The original is copied to ``<name>.bak`` first, and an existing backup
+    is never overwritten. Nothing is written when an error is raised. YAML
+    comments, the sentinel line included, can't survive the rewrite; the
+    plan counts them.
+    """
+    plan = plan_upgrade(path)
+    if plan is None:
+        return None
+    if plan.backup_path.exists():
+        raise OsiUpgradeError(f"{plan.backup_path} already exists. Move it away, then run the upgrade again.")
+    shutil.copy2(path, plan.backup_path)
+    rewritten = yaml.dump(plan.document, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    path.write_text(rewritten, encoding="utf-8")
+    return plan

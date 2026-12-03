@@ -115,14 +115,24 @@ yours.
 
 ## Upgrading a file from OSI 0.1.1
 
-Files written before v0.2.6 use OSI 0.1.1, which Ossie converters reject, and
-`tycoon semantics doctor` says so. Run `tycoon semantics scaffold`:
+Files written before v0.2.6 use OSI 0.1.1, which Ossie converters reject.
+`tycoon semantics doctor` and `tycoon doctor` say so in one line and name the
+command that fixes it:
 
-- A file that still has the sentinel is regenerated in the current format, as on any re-run.
-- A file without the sentinel is upgraded in place. Datasets, metrics and
-  relationships are kept, `custom_extensions` become `nonportable_extensions`,
-  and YAML comments are dropped (the command says how many). A file with more
-  than one semantic model is left unchanged with an error; split it first.
+- A file that still has the sentinel is regenerated in the current format by
+  `tycoon semantics scaffold`, as on any re-run.
+- A file without the sentinel stays yours. `tycoon semantics scaffold` skips
+  it with a warning naming `tycoon semantics upgrade --force`.
+
+`tycoon semantics upgrade` on its own only reports what the rewrite would keep
+and drop. With `--force` it copies the file to `osi.yaml.bak`, then rewrites
+it in place. Datasets, metrics and relationships are kept, and
+`custom_extensions` become `nonportable_extensions`. YAML comments, inline
+ones included, are dropped, and the command says how many lines had them. A
+file with more than one semantic model is left unchanged with an error; split
+it first. Ossie also requires a metric or field `expression` to be non-empty,
+so replace any `expression: ""` placeholder before running
+`tycoon semantics doctor` on the upgraded file.
 
 ## Auto-regenerate after every dbt build
 
