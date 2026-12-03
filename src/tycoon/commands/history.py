@@ -19,7 +19,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from tycoon.config import config
-from tycoon.core.history import HistoryRepository, RunSummary
+from tycoon.core.history import HistoryRepository, RunDetail, RunSummary
 from tycoon.observability import metadata_db_path
 from tycoon.utils.console import console, error, header, info
 
@@ -72,6 +72,23 @@ def _short(id_value: str, n: int = 8) -> str:
     return id_value[:n] if id_value else "—"
 
 
+def _fmt_age(seconds: float | None) -> str:
+    if seconds is None:
+        return "—"
+    if seconds < 0:
+        # A naive loaded_at_field in local time east of UTC reads as a load in the future.
+        return "in the future"
+    if seconds < 3600:
+        return _fmt_duration(seconds)
+    hours = int(seconds) // 3600
+    if hours < 48:
+        return f"{hours}h"
+    return f"{hours // 24}d"
+
+
+_FRESHNESS_COMMAND = "source freshness"
+
+
 # ---------------------------------------------------------------------------
 # List view
 # ---------------------------------------------------------------------------
@@ -81,8 +98,8 @@ def _status_mark(s: RunSummary) -> str:
     if s.status != "success":
         return "[red]✗[/red]"
     # A run that loaded nothing succeeded technically, but a green tick would
-    # hide a broken source (gh-240).
-    if s.zero_rows:
+    # hide a broken source (gh-240). A freshness warning is a success too.
+    if s.zero_rows or s.warned:
         return "[yellow]![/yellow]"
     return "[green]✓[/green]"
 
@@ -104,10 +121,15 @@ def _render_history_table(runs: list[RunSummary]) -> Table:
             cmd = s.command or "run"
             ref = f"{cmd} ({_short(s.run_id)})"
             detail = _fmt_duration(s.duration_seconds)
+            is_freshness = cmd == _FRESHNESS_COMMAND
             if s.rows_total:
-                detail += f" · {s.rows_total} models"
-            elif s.zero_rows:
-                detail += " · [yellow]nothing ran[/yellow]"
+                detail += f" · {s.rows_total} {'sources' if is_freshness else 'models'}"
+            if s.sources_warned:
+                detail += f" · [yellow]{s.sources_warned} warn[/yellow]"
+            if s.sources_errored:
+                detail += f" · [red]{s.sources_errored} error[/red]"
+            if s.zero_rows:
+                detail += f" · [yellow]{'no sources recorded' if is_freshness else 'nothing ran'}[/yellow]"
         else:
             ref = f"{s.source_id}/{_short(s.run_id)}"
             if not s.zero_rows:
@@ -243,6 +265,7 @@ def _show_run(id_prefix: str) -> None:
 
     s = detail.summary
     is_dbt = s.runtime_id == "dbt"
+    is_freshness = is_dbt and s.command == _FRESHNESS_COMMAND
 
     if is_dbt:
         cmd = escape(s.command or "run")
@@ -252,6 +275,13 @@ def _show_run(id_prefix: str) -> None:
 
     if s.status != "success":
         status_str = "[red]failed[/red]"
+    elif is_freshness and s.zero_rows and detail.error:
+        status_str = "[yellow]success, but its results could not be read[/yellow]"
+    elif is_freshness and s.zero_rows:
+        status_str = "[yellow]success, but no sources checked[/yellow]"
+    elif is_freshness and s.warned:
+        warned = s.sources_warned
+        status_str = f"[yellow]success, with {warned} warning{'' if warned == 1 else 's'}[/yellow]"
     elif s.zero_rows and is_dbt:
         status_str = "[yellow]success, but nothing ran[/yellow]"
     elif s.zero_rows and s.rows_total:
@@ -280,8 +310,42 @@ def _show_run(id_prefix: str) -> None:
             total += rcount
         rows_table.add_row("[bold]Total[/bold]", f"[bold]{total:,}[/bold]")
         console.print(rows_table)
+    elif is_freshness:
+        _print_freshness(detail)
     elif not detail.error:
         console.print("\n[dim]No per-table detail captured for this run.[/dim]")
+
+
+_FRESHNESS_STATUS_STYLE = {"pass": "green", "warn": "yellow", "error": "red", "runtime error": "red"}
+
+
+def _source_name(unique_id: str) -> str:
+    """``source.my_project.raw.orders`` reads as ``raw.orders``."""
+    parts = unique_id.split(".", 2)
+    return parts[2] if len(parts) == 3 and parts[0] == "source" else unique_id
+
+
+def _print_freshness(detail: RunDetail) -> None:
+    if not detail.freshness:
+        return
+    table = Table(title="Sources", show_lines=False)
+    table.add_column("Source", style="cyan")
+    table.add_column("Status")
+    table.add_column("Max loaded at", no_wrap=True)
+    table.add_column("Age", justify="right")
+    for result in detail.freshness:
+        style = _FRESHNESS_STATUS_STYLE.get(result.status.lower(), "white")
+        table.add_row(
+            escape(_source_name(result.unique_id)),
+            f"[{style}]{escape(result.status)}[/{style}]",
+            _fmt_ts(result.max_loaded_at),
+            _fmt_age(result.age_seconds),
+        )
+    console.print(table)
+    for result in detail.freshness:
+        if result.errored and result.error:
+            name = escape(_source_name(result.unique_id))
+            console.print(f"  [bold]Error:[/bold] {name}: [red]{escape(result.error)}[/red]")
 
 
 # ---------------------------------------------------------------------------
