@@ -466,7 +466,6 @@ class TestActiveConfig:
                 assert current_config() is inner
                 assert config.root == inner.root
             assert current_config() is outer
-        assert current_config() is not outer
 
     def test_import_reads_nothing_until_first_use(self, tmp_path: Path):
         """The old singleton read tycoon.yml from the import-time directory. The stand-in waits

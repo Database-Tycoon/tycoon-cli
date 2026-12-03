@@ -350,7 +350,7 @@ class _LegacyConfig:
 
     Inside a CLI invocation that is the TycoonConfig the root callback built, so modules not yet
     passed a config explicitly agree with the ones that are. Removed once no module imports
-    `config` (#175).
+    `config` (#578).
     """
 
     def __getattr__(self, name: str) -> Any:
