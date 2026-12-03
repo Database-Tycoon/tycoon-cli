@@ -73,7 +73,7 @@ class TestBuildDestination:
             build_destination(target)
 
         assert "analytics" not in str(raised.value)
-        assert raised.value.code == "destination_error"
+        assert raised.value.code == "destination.error"
 
 
 class TestIntrospection:

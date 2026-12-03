@@ -35,10 +35,10 @@ class IngestionError(TycoonError):
 class DestinationError(TycoonError):
     """A raw or warehouse database could not be read or loaded into."""
 
-    code = "destination_error"
+    code = "destination.error"
 
 
 class DestinationUnavailable(DestinationError):
     """The database is not there to read: a missing file, or a target that cannot be reached."""
 
-    code = "destination_unavailable"
+    code = "destination.unavailable"
