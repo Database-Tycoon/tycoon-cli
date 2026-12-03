@@ -14,6 +14,7 @@ from rich.panel import Panel
 from tycoon.config import config
 from tycoon.constants import MAX_PYTHON_EXCLUSIVE as _MAX_PYTHON_EXCLUSIVE
 from tycoon.constants import MIN_PYTHON as _MIN_PYTHON
+from tycoon.motherduck import TOKEN_ENV, has_motherduck_token
 from tycoon.project import BITool, IngestionTool, TransformationTool, WarehouseType
 from tycoon.utils.console import error, header, info, success, warn
 
@@ -235,49 +236,46 @@ def _check_rill_project():
         warn("Rill project not found. `tycoon data analyze --rill` will create it.")
 
 
-_MOTHERDUCK_CACHE_CANDIDATES = (
-    # Standard DuckDB token cache (~/.duckdb/stored_tokens)
-    Path.home() / ".duckdb" / "stored_tokens",
-    # MotherDuck-specific cache locations seen in the wild
-    Path.home() / ".duckdb" / "motherduck_token",
-    Path.home() / ".config" / "motherduck" / "token",
-    Path.home() / "Library" / "Application Support" / "motherduck" / "token",
-)
+def _motherduck_sign_in_files(home: Path) -> list[Path]:
+    """Non-empty files under ``home`` where a MotherDuck sign-in may have been cached.
 
-
-def _has_motherduck_oauth_cache() -> bool:
-    """Heuristic: does a non-empty MotherDuck/DuckDB token cache exist on disk?
-
-    We don't call ``duckdb.connect('md:')`` here because a miss would open a
-    browser OAuth flow — way too aggressive for a diagnostic command. A
-    cache-file probe is good enough to distinguish "user is logged in via
-    OAuth" from "user has nothing configured". False negatives (cache in a
-    non-standard location) still fall through to the existing error; users
-    can export ``MOTHERDUCK_TOKEN`` to force-succeed.
+    DuckDB 1.5.4 opens a browser sign-in for ``md:`` even when one of these holds
+    a valid token, so they never count as auth (#490). Doctor names them only to
+    explain why a user who signed in once still has no token.
     """
-    for candidate in _MOTHERDUCK_CACHE_CANDIDATES:
+    candidates = (
+        home / ".duckdb" / "stored_tokens",
+        home / ".duckdb" / "motherduck_token",
+        home / ".config" / "motherduck" / "token",
+        home / "Library" / "Application Support" / "motherduck" / "token",
+    )
+    found = []
+    for candidate in candidates:
         try:
-            if candidate.exists() and candidate.stat().st_size > 0:
-                return True
+            if candidate.stat().st_size > 0:
+                found.append(candidate)
         except OSError:
             continue
-    return False
+    return found
 
 
-def _check_motherduck_auth() -> None:
-    """Report MotherDuck auth status. Recognizes both env-token and cached OAuth."""
-    if os.environ.get("MOTHERDUCK_TOKEN"):
-        success("MotherDuck auth: token (env MOTHERDUCK_TOKEN).")
+def _check_motherduck_auth(target: str, home: Path) -> None:
+    """Report whether ``target`` has a token by the rule every MotherDuck command applies."""
+    if has_motherduck_token(target):
+        # An empty target carries no token, so this asks the environment alone.
+        source = "env" if has_motherduck_token("") else "connection string"
+        success(f"MotherDuck auth: token ({source}).")
         return
-    if _has_motherduck_oauth_cache():
-        success("MotherDuck auth: OAuth (cached session).")
-        info("For CI / non-interactive use, export MOTHERDUCK_TOKEN.")
+    sign_in_files = _motherduck_sign_in_files(home)
+    if sign_in_files:
+        cached = "~/" + sign_in_files[0].relative_to(home).as_posix()
+        error(
+            f"MotherDuck auth: no token. The sign-in cached at {cached} is not enough: "
+            "DuckDB still opens a browser sign-in, and tycoon commands that open MotherDuck exit instead. "
+            f"Export {TOKEN_ENV} and run again."
+        )
         return
-    error(
-        "MotherDuck auth: not configured. "
-        "Export MOTHERDUCK_TOKEN, or run `duckdb -c \"ATTACH 'md:'\"` once "
-        "to authenticate via browser OAuth."
-    )
+    error(f"MotherDuck auth: not configured. Export {TOKEN_ENV} (get one at https://app.motherduck.com/token).")
 
 
 def _check_stack_config() -> None:
@@ -289,7 +287,7 @@ def _check_stack_config() -> None:
     stack = project.stack
 
     if stack.warehouse == WarehouseType.motherduck:
-        _check_motherduck_auth()
+        _check_motherduck_auth(project.database.warehouse, Path.home())
 
     if stack.warehouse == WarehouseType.snowflake:
         missing = [v for v in ["SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_PASSWORD"] if not os.environ.get(v)]
@@ -327,8 +325,6 @@ def _check_stack_config() -> None:
         info(f"BI is managed externally by {stack.bi.value}. Skipping Rill checks.")
 
     if stack.transformation == TransformationTool.dbt and not stack.transformation_managed:
-        from pathlib import Path
-
         dbt_dir = Path(project.dbt_project_dir)
         if not dbt_dir.is_absolute():
             dbt_dir = config.root / dbt_dir

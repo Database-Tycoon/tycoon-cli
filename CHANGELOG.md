@@ -2,6 +2,10 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Changed
+
+- **`tycoon doctor` no longer reports a cached MotherDuck sign-in as working auth** ([#490][]). Since v0.1.2, a non-empty `~/.duckdb/stored_tokens`, `~/.duckdb/motherduck_token`, `~/.config/motherduck/token` or `~/Library/Application Support/motherduck/token` was shown as `OK MotherDuck auth: OAuth (cached session)`, but DuckDB still opens a browser sign-in with only that file present, so `tycoon data query` and the other commands that open MotherDuck refuse to run. Doctor now applies the same rule as those commands: a token counts when `MOTHERDUCK_TOKEN` or `motherduck_token` is set to a non-blank value, or when the `database.warehouse` connection string carries `motherduck_token=<value>`. The lower-case variable and the connection string were not recognised by doctor before. With only a cached file, doctor prints an error that names the file and says to export `MOTHERDUCK_TOKEN`; with nothing at all, it says to export `MOTHERDUCK_TOKEN` and no longer suggests the browser sign-in. If you relied on the cached sign-in, export `MOTHERDUCK_TOKEN` (get one at [app.motherduck.com/token](https://app.motherduck.com/token)).
+
 ### Fixed
 
 - **`tycoon doctor` warns when a project's dlt state can't be kept per project** ([#524][]). In a project whose `.tycoon/dlt` can't be written, such as a read-only checkout, runs fall back to dlt's shared `~/.dlt/pipelines`, but doctor still printed `OK dlt state: kept per project`. Doctor now runs the same write check as a run and prints a WARN naming the directory, the reason, and the shared directory the runs use, for a local raw database and for a MotherDuck one. To make that check, doctor creates an empty `.tycoon/dlt/pipelines` when it is missing, as the next run would.
@@ -14,6 +18,7 @@ All notable changes to this project will be documented in this file. The format 
 - **The CI risk check fails when the base branch has no `check_ci_risks.py`** ([#523][]). The check runs the script from the PR's base commit so a PR cannot edit the rules that judge it, but when the base had no copy it ran the PR's own, which a PR could replace with an empty checker. The step now fails with an error asking for a rebase onto a branch that has the script. For contributors; installing tycoon from PyPI is unaffected.
 - **`tycoon init` in an existing repository now ignores secret files** ([#494][]). When the project already had a `.gitignore`, `init` skipped it, so `.env`, `.dlt/secrets.toml` and `profiles.yml` files stayed trackable and a later `git add .` could commit credentials. `init` now appends whichever of those rules are missing, under an `# Added by tycoon` comment, and leaves the existing lines alone. Running it again adds nothing. `tycoon init --upgrade` adds the missing rules to an existing project the same way. A `profiles.yml` rule you wrote yourself is never undercut: tycoon adds its `!dbt_project/profiles.yml` exception only when it adds the blanket rule in the same edit.
 
+[#490]: https://github.com/Database-Tycoon/tycoon-cli/issues/490
 [#494]: https://github.com/Database-Tycoon/tycoon-cli/issues/494
 [#523]: https://github.com/Database-Tycoon/tycoon-cli/issues/523
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
