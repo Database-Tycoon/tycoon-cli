@@ -127,7 +127,35 @@ class TestIntrospection:
 
         assert not isinstance(raised.value, DestinationUnavailable)
         assert isinstance(raised.value.__cause__, duckdb.Error)
+        assert str(not_duckdb) in str(raised.value)
         assert get_tables(not_duckdb) == []
+
+    def test_a_file_locked_by_another_process_keeps_duckdbs_explanation(self, tmp_path):
+        raw = _write_raw(tmp_path / "raw.duckdb")
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import sys, duckdb\ncon = duckdb.connect(sys.argv[1])\nprint('ready', flush=True)\nsys.stdin.read()\n",
+                str(raw),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert holder.stdout is not None
+            assert holder.stdout.readline().strip() == "ready"
+
+            with pytest.raises(DestinationError) as raised:
+                DuckDBDestination(raw).list_tables()
+            assert get_tables(raw) == []
+        finally:
+            holder.communicate(timeout=30)
+
+        assert "lock" in str(raised.value)
+        assert str(raw) in str(raised.value)
+        assert isinstance(raised.value.__cause__, duckdb.Error)
 
     def test_reads_do_not_take_a_write_lock(self, tmp_path):
         raw = _write_raw(tmp_path / "raw.duckdb")

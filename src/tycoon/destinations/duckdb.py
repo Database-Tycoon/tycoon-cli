@@ -78,6 +78,6 @@ class DuckDBDestination:
                 return con.execute(query, params).fetchall()
         except duckdb.Error as exc:
             raise DestinationError(
-                f"Could not read the DuckDB database ({type(exc).__name__}).",
+                f"Could not read the DuckDB database at {self._path}: {exc}",
                 fix="Check that the file is a DuckDB database and that no other process holds it open for writing.",
             ) from exc
