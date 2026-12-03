@@ -20,14 +20,14 @@ def test_ingestion_error_keeps_its_message_and_exception_types():
     assert str(exc) == "boom"
     assert exc.message == "boom"
     assert exc.fix == "export the token"
-    assert exc.code == "ingestion_failed"
+    assert exc.code == "ingestion.failed"
     assert isinstance(exc, errors.TycoonError)
     assert isinstance(exc, RuntimeError)
 
 
 def test_fix_is_optional():
     assert errors.IngestionError("boom").fix is None
-    assert errors.TycoonError("boom").code == "tycoon_error"
+    assert errors.TycoonError("boom").code == "tycoon.error"
 
 
 def test_constructor_accepts_whatever_runtime_error_accepted():
