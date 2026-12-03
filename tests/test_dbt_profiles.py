@@ -362,6 +362,49 @@ class TestMotherDuckLocationsWithoutToken:
         target = {"path": "md:warehouse", "plugins": [{"module": "gsheet", "config": {"token": "abc"}}]}
         assert motherduck_locations_without_token(target) == ["md:warehouse"]
 
+    def test_a_later_unaliased_motherduck_plugin_replaces_an_earlier_one(self):
+        # dbt-duckdb keys plugins by alias or module name, so the bare second entry wins.
+        target = {
+            "path": "md:warehouse",
+            "plugins": [{"module": "motherduck", "config": {"token": "abc"}}, {"module": "motherduck"}],
+        }
+        assert motherduck_locations_without_token(target) == ["md:warehouse"]
+
+    def test_aliased_motherduck_plugins_are_all_applied(self):
+        target = {
+            "path": "md:warehouse",
+            "plugins": [{"module": "motherduck", "config": {"token": "abc"}}, {"module": "motherduck", "alias": "md2"}],
+        }
+        assert motherduck_locations_without_token(target) == []
+
+    def test_motherduck_plugin_by_full_module_path(self):
+        # No entry's module is exactly "motherduck", so dbt-duckdb appends a bare one with the same key.
+        target = {
+            "path": "md:warehouse",
+            "plugins": [{"module": "dbt.adapters.duckdb.plugins.motherduck", "config": {"token": "abc"}}],
+        }
+        assert motherduck_locations_without_token(target) == ["md:warehouse"]
+
+    @pytest.mark.parametrize(
+        ("config", "counted"),
+        [
+            ({"motherduck_token": "abc", "TOKEN": ""}, False),
+            ({"motherduck_token": "", "TOKEN": "abc"}, True),
+            ({"token": "abc", "MOTHERDUCK_TOKEN": "  "}, False),
+        ],
+    )
+    def test_the_last_spelling_present_is_the_token(self, config, counted):
+        target = {"path": "md:warehouse", "plugins": [{"module": "motherduck", "config": config}]}
+        assert (motherduck_locations_without_token(target) == []) is counted
+
+    def test_plugin_config_overrides_a_settings_token(self):
+        target = {
+            "path": "md:warehouse",
+            "settings": {"token": "abc"},
+            "plugins": [{"module": "motherduck", "config": {"token": ""}}],
+        }
+        assert motherduck_locations_without_token(target) == ["md:warehouse"]
+
     # A local path: dbt-duckdb sets a token before attaching from several places.
 
     @pytest.mark.parametrize("key", ["motherduck_token", "token", "MOTHERDUCK_TOKEN", "TOKEN"])

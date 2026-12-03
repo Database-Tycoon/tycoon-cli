@@ -100,7 +100,7 @@ If the target's `path` is MotherDuck, the token has to be available when dbt-duc
 - `config_options` sets `motherduck_token`.
 - `settings` or the `motherduck` plugin's `config` sets the token, and no `attach:` entry is MotherDuck. With a MotherDuck attachment, dbt-duckdb applies `settings` and the plugin config only after connecting, so they don't count for the `path`.
 
-If the `path` is a local file and only `attach:` entries are MotherDuck, any of the above counts, and so does a token in the query of any MotherDuck attachment. In `settings`, the plugin config and attach queries, dbt-duckdb reads `motherduck_token`, `token`, `MOTHERDUCK_TOKEN` and `TOKEN`.
+If the `path` is a local file and only `attach:` entries are MotherDuck, any of the above counts, and so does a token in the query of any MotherDuck attachment. In `settings`, the plugin config and attach queries, dbt-duckdb reads `motherduck_token`, `token`, `MOTHERDUCK_TOKEN` and `TOKEN`, in that order, and the last one present wins, even when it is empty. Two `motherduck` plugin entries without an `alias` count as one, and the later entry wins, as in dbt-duckdb.
 
 A token saved at `~/.duckdb/motherduck_token` does not count, as for `tycoon data query`. `tycoon data run-all` runs the same check before its dbt step, and so does `tycoon data analyze --build`.
 
