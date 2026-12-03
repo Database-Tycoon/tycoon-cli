@@ -411,6 +411,35 @@ class TestMotherDuckIntrospection:
             ColumnRef(name="state", data_type="VARCHAR"),
         ]
 
+    def test_ping_and_reads_share_one_connection(self, token, md_on_local_file):
+        destination = MotherDuckDestination("md:analytics")
+
+        assert destination.ping() is True
+        destination.list_tables("raw_github")
+        for table in ("issues", "_dlt_loads", "_dlt_version"):
+            destination.list_columns("raw_github", table)
+
+        assert md_on_local_file == [("md:analytics", {})]
+
+    def test_a_failed_read_drops_the_connection_and_the_next_read_opens_a_fresh_one(self, token, tmp_path, monkeypatch):
+        path = _write_raw(tmp_path / "analytics.duckdb")
+        opened: list[duckdb.DuckDBPyConnection] = []
+
+        def connect(database=":memory:", *args, **kwargs):
+            con = _DUCKDB_CONNECT(str(path))
+            opened.append(con)
+            return con
+
+        monkeypatch.setattr(duckdb, "connect", connect)
+        destination = MotherDuckDestination("md:analytics")
+        destination.list_tables()
+        opened[0].close()  # the network dropped it
+
+        with pytest.raises(DestinationError):
+            destination.list_tables()
+        assert destination.list_columns("raw_slack", "messages") == [ColumnRef(name="text", data_type="VARCHAR")]
+        assert len(opened) == 2
+
     @pytest.mark.parametrize(
         "read", [lambda d: d.list_tables(), lambda d: d.list_columns("raw_github", "issues")], ids=["tables", "columns"]
     )
