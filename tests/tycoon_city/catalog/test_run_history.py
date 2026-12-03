@@ -338,12 +338,7 @@ def test_ages_from_an_existing_metadata_file_do_not_depend_on_the_local_time_zon
     root, out = tmp_path / "fx", tmp_path / "site"
     repo = str(Path(__file__).resolve().parents[3])
     subprocess.run([sys.executable, "-c", _RELEASED_CLI_WRITE, str(root)], env=env, cwd=repo, check=True)
-    subprocess.run(
-        [sys.executable, "-m", "tycoon_city.export.cli", str(root), str(out)],
-        env=env,
-        capture_output=True,
-        check=True,
-    )
+    _export(root, out, env)
 
     lots = {lot["object_key"]: lot for lot in json.loads((out / "city.json").read_text(encoding="utf-8"))["lots"]}
     runs = json.loads((out / "runs.json").read_text(encoding="utf-8"))["runs"]
@@ -354,3 +349,35 @@ def test_ages_from_an_existing_metadata_file_do_not_depend_on_the_local_time_zon
     started = datetime.fromisoformat(runs[0]["started_at"])
     run_age_s = (datetime.now(UTC).replace(tzinfo=None) - started).total_seconds()
     assert run_age_s == pytest.approx(5 * 60, abs=60)
+
+
+def test_the_demo_project_reads_its_own_ages_west_of_utc(tmp_path):
+    """The demo writers must bind metadata the way the CLI does. CI runs in
+    UTC, where naive and aware writes store the same value, so only a zone
+    with an offset tells them apart: `fresh-run` is 20 minutes old by
+    construction (`demo/project.py`)."""
+    env = {**os.environ, "TZ": "America/New_York"}
+    root, out = tmp_path / "demo", tmp_path / "site"
+    build = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tycoon_city.demo.project import build_demo_project\n"
+        "build_demo_project(Path(sys.argv[1]))\n"
+    )
+    subprocess.run([sys.executable, "-c", build, str(root)], env=env, check=True)
+    _export(root, out, env)
+
+    runs = {run["id"]: run for run in json.loads((out / "runs.json").read_text(encoding="utf-8"))["runs"]}
+    started = datetime.fromisoformat(runs["fresh-run"]["started_at"])
+    run_age_s = (datetime.now(UTC).replace(tzinfo=None) - started).total_seconds()
+    assert run_age_s == pytest.approx(20 * 60, abs=60)
+
+
+def _export(root: Path, out: Path, env: dict[str, str]) -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "tycoon_city.export.cli", str(root), str(out)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
