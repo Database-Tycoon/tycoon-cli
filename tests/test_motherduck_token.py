@@ -8,14 +8,21 @@ faked or forbidden: nothing here reaches MotherDuck.
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 import duckdb
 import pytest
 import typer
 
+import tycoon.config
+import tycoon.project
 from tycoon import motherduck
 from tycoon.cli import app
+from tycoon.core import motherduck as core
+from tycoon.core.motherduck import MotherDuckTokenMissing
 from tycoon.motherduck import has_motherduck_token, missing_token_message, require_motherduck_token
 
 
@@ -104,6 +111,64 @@ class TestRequireMotherDuckToken:
         assert "md:x" in message
         assert "attach_mode" not in message
         assert "MOTHERDUCK_TOKEN" in message
+
+
+_IMPORT_PROBE = """
+import json, sys
+before = set(sys.modules)
+import tycoon.core.motherduck
+print(json.dumps(sorted(set(sys.modules) - before)))
+"""
+
+
+class TestCoreModule:
+    def test_import_loads_only_the_standard_library(self, tmp_path):
+        env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+        result = subprocess.run(
+            [sys.executable, "-c", _IMPORT_PROBE], capture_output=True, text=True, env=env, cwd=tmp_path, check=True
+        )
+        loaded = set(json.loads(result.stdout))
+        assert not loaded & {"tycoon.config", "typer", "rich", "pydantic"}
+        own = {"tycoon", "tycoon.core", "tycoon.core.motherduck"}
+        third_party = {m for m in loaded - own if m.split(".")[0] not in sys.stdlib_module_names}
+        assert third_party == set()
+
+    @pytest.mark.parametrize(
+        ("module", "names"),
+        [
+            (tycoon.project, ["MOTHERDUCK_PREFIX", "is_motherduck"]),
+            (tycoon.config, ["MOTHERDUCK_PREFIX", "is_motherduck", "display_target", "redact_secrets"]),
+            (motherduck, ["TOKEN_ENV", "has_motherduck_token", "missing_token_message"]),
+        ],
+    )
+    def test_existing_import_paths_still_resolve(self, module, names):
+        for name in names:
+            assert getattr(module, name) is getattr(core, name)
+
+    @pytest.mark.parametrize(
+        ("target", "expected"),
+        [("md:x", True), ("MotherDuck:x", True), ("data/md:x.duckdb", False), (":memory:", False)],
+    )
+    def test_is_motherduck(self, target, expected):
+        assert core.is_motherduck(target) is expected
+
+    @pytest.mark.parametrize(
+        ("target", "shown"),
+        [("md:x?motherduck_token=abc", "md:x"), ("data/w.duckdb?x=1", "data/w.duckdb?x=1")],
+    )
+    def test_display_target(self, target, shown):
+        assert core.display_target(target) == shown
+
+    def test_redact_secrets(self):
+        text = "Catalog Error opening md:x?motherduck_token=abc then SET motherduck_token = 'def'"
+        assert core.redact_secrets(text) == "Catalog Error opening md:x then SET motherduck_token = '***'"
+
+    def test_token_missing_error_carries_message_and_fix(self):
+        exc = MotherDuckTokenMissing("md:x?attach_mode=single")
+        assert exc.target == "md:x"
+        assert exc.message == missing_token_message("md:x?attach_mode=single") == str(exc)
+        assert exc.fix == "export MOTHERDUCK_TOKEN and run again"
+        assert "attach_mode" not in str(exc)
 
 
 def _project(tmp_path: Path, monkeypatch, warehouse: str = "data/warehouse.duckdb", raw: str = "data/raw.duckdb"):
