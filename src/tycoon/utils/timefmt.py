@@ -6,7 +6,7 @@ import datetime
 
 
 def _as_utc(ts: datetime.datetime) -> datetime.datetime:
-    """Treat a naive timestamp as UTC, which is how tycoon stores them."""
+    """Callers pass aware values; a naive value is treated as UTC."""
     return ts.replace(tzinfo=datetime.UTC) if ts.tzinfo is None else ts
 
 

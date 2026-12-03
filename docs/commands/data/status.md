@@ -70,8 +70,8 @@ Last Sync is in your local time zone and ends with its UTC offset, for example `
 A dlt run that can have emptied a table is recorded with a `zero_rows` flag and any warnings the runner raised ([#240](https://github.com/Database-Tycoon/tycoon-cli/issues/240)). That means a resource loaded with `replace` got zero rows, even when another resource in the same run loaded some, or the whole run loaded nothing because a filesystem glob matched no files. Each `replace` table that got zero rows is named in a warning. Such a run still counts toward `Runs`, but it never becomes the source's Last Sync, so it can't turn Freshness green. When a source's most recent run loaded nothing, its Freshness cell adds "last run loaded 0 rows" and a warning under the table names what was skipped:
 
 ```
-│ files  │ dlt    │ raw_files │ 2026-09-27 09:56 │ 0m ago                 │    2 │      1 │             10 │
-│        │        │           │                  │ last run loaded 0 rows │      │        │                │
+│ files  │ dlt    │ raw_files │ 2026-09-27 09:56 +0000 │ 0m ago                 │    2 │      1 │             10 │
+│        │        │           │                        │ last run loaded 0 rows │      │        │                │
 WARN files: last run loaded 0 rows. 'files': no files matched glob 'nomatch*.csv' under 'data/input'.
 ```
 

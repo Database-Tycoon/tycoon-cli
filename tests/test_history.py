@@ -897,18 +897,46 @@ class TestLocalTimeAcrossCommands:
                 ),
             ],
         )
-        monkeypatch.setenv("TZ", "America/New_York")
-        time.tzset()
-        try:
-            status = cli_runner.invoke(app, ["data", "status"])
-            listing = cli_runner.invoke(app, ["data", "history"])
-            shown = cli_runner.invoke(app, ["data", "history", "show", "load-tz"])
-        finally:
-            monkeypatch.undo()
+        with monkeypatch.context() as tz:
+            tz.setenv("TZ", "America/New_York")
             time.tzset()
+            try:
+                status = cli_runner.invoke(app, ["data", "status"])
+                listing = cli_runner.invoke(app, ["data", "history"])
+                shown = cli_runner.invoke(app, ["data", "history", "show", "load-tz"])
+            finally:
+                tz.undo()
+                time.tzset()
 
         local = "2026-12-03 14:05 -0500"
         for result in (status, listing, shown):
             assert result.exit_code == 0, result.output
             assert local in result.output
             assert "19:05" not in result.output
+
+
+class TestLocalTimestamp:
+    @pytest.fixture(autouse=True)
+    def _new_york(self, monkeypatch):
+        import time
+
+        with monkeypatch.context() as tz:
+            tz.setenv("TZ", "America/New_York")
+            time.tzset()
+            yield
+        time.tzset()
+
+    def test_none_is_a_dash(self):
+        from tycoon.utils.timefmt import local_timestamp
+
+        assert local_timestamp(None) == "—"
+
+    def test_aware_value_is_converted_to_local_time(self):
+        from tycoon.utils.timefmt import local_timestamp
+
+        assert local_timestamp(datetime(2026, 12, 3, 19, 5, tzinfo=UTC)) == "2026-12-03 14:05 -0500"
+
+    def test_naive_value_is_treated_as_utc(self):
+        from tycoon.utils.timefmt import local_timestamp
+
+        assert local_timestamp(datetime(2026, 12, 3, 19, 5)) == "2026-12-03 14:05 -0500"

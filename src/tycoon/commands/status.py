@@ -164,7 +164,7 @@ def _render_sources_panel(
     table.add_column("Source", style="bold cyan")
     table.add_column("Vendor", style="dim")
     table.add_column("Schema")
-    table.add_column("Last Sync")
+    table.add_column("Last Sync", no_wrap=True)
     table.add_column("Freshness")
     table.add_column("Runs", justify="right")
     table.add_column("Tables", justify="right")
