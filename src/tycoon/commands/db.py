@@ -8,8 +8,8 @@ from typing import Annotated
 import duckdb
 import typer
 
-from tycoon.commands.schema_listing import SchemaRow, _local_schema_rows, _motherduck_schema_rows
 from tycoon.commands.context import project_config
+from tycoon.commands.schema_listing import SchemaRow, _local_schema_rows, _motherduck_schema_rows
 from tycoon.config import TycoonConfig, display_target, redact_secrets
 from tycoon.motherduck import require_motherduck_token
 from tycoon.utils.console import console, error, header, info, status_table, success, warn

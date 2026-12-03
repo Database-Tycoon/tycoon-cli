@@ -107,7 +107,6 @@ class TestRequireMotherDuckToken:
 
 
 def _project(tmp_path: Path, monkeypatch, warehouse: str = "data/warehouse.duckdb", raw: str = "data/raw.duckdb"):
-
     root = tmp_path / "project"
     root.mkdir()
     (root / "pyproject.toml").write_text('[project]\nname = "test"\n')

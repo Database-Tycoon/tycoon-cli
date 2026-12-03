@@ -34,6 +34,7 @@ class TestQuery:
 
         result = cli_runner.invoke(app, ["data", "query", "SELECT 1"])
         assert result.exit_code != 0
+        assert "Database not found" in result.output
 
     def test_query_with_db_flag(self, cli_runner, tmp_path):
         """--db flag should query a specific DuckDB file."""
@@ -89,7 +90,6 @@ class TestCleanMetadataPreservation:
     """tycoon data clean must preserve .tycoon/metadata.duckdb unless --metadata."""
 
     def _setup(self, tmp_path: Path, monkeypatch):
-
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "test"\n')
         (tmp_path / "tycoon.yml").write_text("name: test\nsources: {}\n")
         data_dir = tmp_path / "data"
@@ -418,7 +418,6 @@ class TestSchemaFilters:
     """gh-393: narrow `data schema` to one database, one schema, and no dlt bookkeeping."""
 
     def _setup(self, tmp_path: Path, monkeypatch) -> None:
-
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "test"\n')
         (tmp_path / "tycoon.yml").write_text("name: test\nsources: {}\n")
         data_dir = tmp_path / "data"
@@ -493,7 +492,6 @@ class TestSchemaFilters:
         assert "No tables in a schema matching" not in result.stdout
 
     def test_failed_motherduck_connection_does_not_blame_the_pattern(self, tmp_path, monkeypatch, cli_runner):
-
         self._setup(tmp_path, monkeypatch)
         (tmp_path / "tycoon.yml").write_text("name: test\nsources: {}\ndatabase:\n  warehouse: 'md:x'\n")
         monkeypatch.chdir(tmp_path)
@@ -646,7 +644,6 @@ class TestMotherDuckSchemaRowCounts:
     """``data schema`` estimates MotherDuck row counts unless ``--exact`` (#310)."""
 
     def _setup(self, tmp_path: Path, monkeypatch) -> list[str]:
-
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "test"\n')
         (tmp_path / "tycoon.yml").write_text(
             "name: test\nsources: {}\ndatabase:\n  warehouse: 'md:x'\n  raw: 'data/raw.duckdb'\n"
@@ -742,7 +739,6 @@ class TestMotherDuckSchemaRowCounts:
         assert "estimate" not in result.stdout
 
     def test_local_project_output_is_unchanged_by_exact(self, tmp_path, monkeypatch, cli_runner):
-
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "test"\n')
         (tmp_path / "tycoon.yml").write_text("name: test\nsources: {}\n")
         (tmp_path / "data").mkdir()
