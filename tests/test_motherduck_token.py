@@ -188,7 +188,7 @@ class TestCoreModule:
         )
         loaded = set(json.loads(result.stdout))
         assert not loaded & {"tycoon.config", "typer", "rich", "pydantic"}
-        own = {"tycoon", "tycoon.core", "tycoon.core.motherduck"}
+        own = {"tycoon", "tycoon.core", "tycoon.core.errors", "tycoon.core.motherduck"}
         third_party = {m for m in loaded - own if m.split(".")[0] not in sys.stdlib_module_names}
         assert third_party == set()
 
