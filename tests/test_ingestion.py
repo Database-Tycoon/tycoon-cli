@@ -7,6 +7,7 @@ decorators are properly applied. They do NOT call any external APIs.
 from __future__ import annotations
 
 import importlib
+from pathlib import Path
 
 import pytest
 
@@ -1044,19 +1045,6 @@ class TestGoogleSheetsShim:
         assert source.limit == 50
 
 
-class _RecordedPipeline:
-    """Stands in for dlt's pipeline at the dlt boundary: records the arguments
-    ``dlt.pipeline`` was called with and loads nothing, so no network is hit."""
-
-    calls: list[dict] = []
-
-    def __init__(self, **kwargs):
-        type(self).calls.append(kwargs)
-
-    def run(self, *args, **kwargs):
-        return None
-
-
 @pytest.mark.parametrize(
     ("module", "pipeline_name", "dataset_name"),
     [
@@ -1072,14 +1060,25 @@ def test_legacy_nyc_pipeline_destination_comes_from_raw_destination(
     path: the project's raw DuckDB file, under the dataset name used before."""
     from tycoon.ingestion.destination import raw_destination
 
-    _RecordedPipeline.calls = []
-    monkeypatch.setattr("dlt.pipeline", _RecordedPipeline)
+    calls: list[dict] = []
+
+    class RecordedPipeline:
+        """Stands in for dlt's pipeline at the dlt boundary: records the arguments
+        ``dlt.pipeline`` was called with and loads nothing, so no network is hit."""
+
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+
+        def run(self, *args, **kwargs):
+            return None
+
+    monkeypatch.setattr("dlt.pipeline", RecordedPipeline)
     raw_db_path = tmp_path / "data" / "raw.duckdb"
 
     mod = importlib.import_module(f"tycoon.ingestion.{module}")
     mod.run_pipeline(raw_db_path, max_records=1)
 
-    (call,) = _RecordedPipeline.calls
+    (call,) = calls
     destination = call["destination"]
     expected = raw_destination(raw_db_path)
     assert type(destination) is type(expected)
@@ -1088,3 +1087,15 @@ def test_legacy_nyc_pipeline_destination_comes_from_raw_destination(
     assert call["pipeline_name"] == pipeline_name
     assert call["dataset_name"] == dataset_name
     assert raw_db_path.parent.is_dir()
+
+
+@pytest.mark.parametrize("module", ["mta_pipeline", "mta_bus_speeds_pipeline", "nyc_dot_pipeline"])
+def test_legacy_nyc_pipeline_builds_no_destination_of_its_own(module):
+    """Each pipeline gets its destination from ``raw_destination``, never by
+    calling ``dlt.destinations.duckdb`` itself."""
+    import tycoon.ingestion as ingestion_pkg
+
+    source = (Path(ingestion_pkg.__file__).parent / f"{module}.py").read_text()
+    assert "dlt.destinations.duckdb(" not in source
+    assert "from tycoon.ingestion.destination import raw_destination" in source
+    assert "raw_destination(raw_db_path)" in source
