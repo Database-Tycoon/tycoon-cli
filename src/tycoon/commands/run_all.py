@@ -146,7 +146,7 @@ def run_all_cmd(
             # dbt runs with --profiles-dir <dbt project>, so a profile found anywhere else is not the one it reads.
             missing = (
                 motherduck_locations_without_token(resolved.raw_target)
-                if resolved is not None and resolved.profiles_yml.parent == project_dir.resolve()
+                if resolved is not None and resolved.profiles_yml.parent.resolve() == project_dir.resolve()
                 else []
             )
             if missing:

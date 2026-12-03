@@ -335,10 +335,15 @@ class TestMotherDuckLocationsWithoutToken:
         target = {"path": "md:warehouse?motherduck_token=abc", "attach": self.MD_ATTACH}
         assert motherduck_locations_without_token(target) == []
 
-    def test_md_path_with_token_only_in_settings_is_refused(self):
-        # settings are applied with SET after the connection to the md: path is open.
-        target = {"path": "md:warehouse", "settings": {"motherduck_token": "abc"}}
-        assert motherduck_locations_without_token(target) == ["md:warehouse"]
+    @pytest.mark.parametrize("key", ["motherduck_token", "token", "MOTHERDUCK_TOKEN", "TOKEN"])
+    def test_md_path_with_token_in_settings(self, key):
+        # dbt-duckdb seeds the motherduck plugin's config from settings and passes it to duckdb.connect.
+        assert motherduck_locations_without_token({"path": "md:warehouse", "settings": {key: "abc"}}) == []
+
+    def test_md_path_with_settings_token_and_an_md_attach_is_refused(self):
+        # With a MotherDuck attachment, dbt-duckdb applies settings only after connecting.
+        target = {"path": "md:warehouse", "attach": self.MD_ATTACH, "settings": {"token": "abc"}}
+        assert motherduck_locations_without_token(target) == ["md:warehouse", "md:raw"]
 
     def test_md_path_with_token_only_in_an_attach_query_is_refused(self):
         target = {"path": "md:warehouse", "attach": [{"path": "md:raw?motherduck_token=abc"}]}

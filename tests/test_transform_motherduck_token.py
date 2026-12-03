@@ -134,9 +134,19 @@ def test_transform_runs_with_token_in_motherduck_plugin_config(cli_runner, proje
     assert [call.split()[0] for call in _dbt_calls(project)] == ["build"]
 
 
-def test_transform_refuses_md_path_with_token_only_in_settings(cli_runner, project):
-    # dbt-duckdb applies settings after it has connected to the md: path.
+def test_transform_runs_md_path_with_token_in_settings(cli_runner, project):
     _write_profile(project, {**MD_PATH, "settings": {"motherduck_token": "profile-token"}})
+
+    result = cli_runner.invoke(app, ["data", "transform", "build"])
+
+    assert result.exit_code == 0, result.output
+    assert [call.split()[0] for call in _dbt_calls(project)] == ["build"]
+
+
+def test_transform_refuses_md_path_with_settings_token_and_md_attach(cli_runner, project):
+    # With a MotherDuck attachment, dbt-duckdb applies settings only after connecting to the md: path.
+    target = {**MD_PATH, "attach": [{"path": "md:raw"}], "settings": {"motherduck_token": "profile-token"}}
+    _write_profile(project, target)
 
     result = cli_runner.invoke(app, ["data", "transform", "build"])
 

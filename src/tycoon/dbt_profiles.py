@@ -405,8 +405,14 @@ def _config_options_set_token(target: dict[str, Any]) -> bool:
 
 
 def _motherduck_plugin_config(target: dict[str, Any]) -> dict[str, Any]:
+    """The motherduck plugin's config as dbt-duckdb builds it: ``settings``, then the plugin's own ``config``.
+
+    dbt-duckdb adds the motherduck plugin to every MotherDuck target, so ``settings``
+    reach it even when the profile lists no plugins.
+    """
+    settings = target.get("settings")
+    merged: dict[str, Any] = dict(settings) if isinstance(settings, dict) else {}
     plugins = target.get("plugins")
-    merged: dict[str, Any] = {}
     for plugin in plugins if isinstance(plugins, list) else []:
         if isinstance(plugin, dict) and plugin.get("module") == "motherduck" and isinstance(plugin.get("config"), dict):
             merged.update(plugin["config"])
@@ -425,14 +431,17 @@ def motherduck_locations_without_token(target: dict[str, Any]) -> list[str]:
     sign-in and waits (#492). Returns an empty list when the target opens no
     MotherDuck database or has a token where dbt-duckdb 1.10 looks for one.
 
-    A MotherDuck ``path`` is opened by ``duckdb.connect`` before ``settings`` and
-    attach options are applied, so it needs a token at connect time: in the
-    environment, in the path's own query, in ``config_options``, or in the
-    motherduck plugin's ``config`` when no attach entry is MotherDuck. Once that
-    connection is signed in, the attachments use the same session.
+    A MotherDuck ``path`` needs a token when ``duckdb.connect`` opens it: in the
+    environment, in the path's own query, in ``config_options``, or, when no
+    attach entry is MotherDuck, in ``settings`` or the motherduck plugin's
+    ``config``. With a MotherDuck attachment, dbt-duckdb applies ``settings``, the
+    plugin config and attach queries only after connecting. The attachments are
+    not checked once the path has a token, because the MotherDuck extension
+    reuses the signed-in session for them; that is the extension's behaviour,
+    not something dbt-duckdb does.
 
     With a local ``path``, dbt-duckdb sets a token before the MotherDuck
-    attachments from any attach query, the plugin config or ``settings``, so any
+    attachments from any attach query, ``settings`` or the plugin config, so any
     of those counts, as do the environment and ``config_options``.
     """
     path = target.get("path")
@@ -457,7 +466,6 @@ def motherduck_locations_without_token(target: dict[str, Any]) -> list[str]:
             any(has_motherduck_token(location) for location in md_attach)
             or _config_options_set_token(target)
             or _sets_token(plugin_config)
-            or _sets_token(target.get("settings"))
             or any(_sets_token(_query_options(location)) for location in md_attach)
         )
     return [] if covered else locations
