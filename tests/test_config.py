@@ -6,6 +6,8 @@ from pathlib import Path
 
 import os
 import secrets
+import subprocess
+import sys
 
 import pytest
 
@@ -446,3 +448,53 @@ class TestInvalidConfigHandling:
                 cfg.reload()
             else:
                 TycoonConfig(project_root=tmp_path)
+
+
+class TestActiveConfig:
+    """gh-175: the module-level `config` resolves to whatever config is activated."""
+
+    def test_stand_in_resolves_to_the_activated_config(self, tmp_path: Path):
+        from tycoon.config import activated, config, current_config
+
+        outer = TycoonConfig(project_root=tmp_path / "outer")
+        inner = TycoonConfig(project_root=tmp_path / "inner")
+
+        with activated(outer):
+            assert current_config() is outer
+            assert config.root == outer.root
+            with activated(inner):
+                assert current_config() is inner
+                assert config.root == inner.root
+            assert current_config() is outer
+        assert current_config() is not outer
+
+    def test_import_reads_nothing_until_first_use(self, tmp_path: Path):
+        """The old singleton read tycoon.yml from the import-time directory. The stand-in waits
+        for first use, and an activation ends with its block."""
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        activated_dir = tmp_path / "activated"
+        for root, name in ((first, "first"), (second, "second"), (activated_dir, "activated")):
+            root.mkdir()
+            (root / "tycoon.yml").write_text(f"name: {name}\n")
+        script = (
+            "import os, sys\n"
+            "import tycoon.config as m\n"
+            "os.chdir(sys.argv[1])\n"
+            "with m.activated(m.TycoonConfig(project_root=m.Path(sys.argv[2]))):\n"
+            "    print(m.config.project.name)\n"
+            "print(m.config.project.name)\n"
+            "print(m.current_config() is m.current_config())\n"
+        )
+
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(second), str(activated_dir)],
+            cwd=first,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.split() == ["activated", "second", "True"]
