@@ -55,7 +55,11 @@ class Destination(Protocol):
         ...
 
     def list_columns(self, schema_name: str, table_name: str) -> list[ColumnRef]:
-        """The table's columns in declared order; empty when there is no such table."""
+        """The table's columns in declared order; empty when there is no such table.
+
+        Raises ``DestinationUnavailable`` when the database cannot be reached
+        and ``DestinationError`` when it cannot be read.
+        """
         ...
 
     def dlt_destination(self) -> DltDestination:

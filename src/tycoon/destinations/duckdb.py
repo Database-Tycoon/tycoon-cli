@@ -70,8 +70,8 @@ class DuckDBDestination:
     def _fetch(self, query: str, params: list[str]) -> list[tuple]:
         if not self.ping():
             raise DestinationUnavailable(
-                "The DuckDB database file does not exist.",
-                fix="Run a source first (tycoon data sources run <name>) to create it.",
+                "The DuckDB database file does not exist yet.",
+                fix="It is created by the first load into it; which command does that depends on the database's role.",
             )
         try:
             with duckdb.connect(self._target, read_only=True) as con:
