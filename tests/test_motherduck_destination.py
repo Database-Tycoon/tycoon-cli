@@ -402,4 +402,4 @@ class TestMissingExtra:
 
         assert str(caught.value) == self.MESSAGE
         assert caught.value.fix == "pip install 'database-tycoon[motherduck]'"
-        assert caught.value.code == "ingestion_failed"
+        assert caught.value.code == "ingestion.failed"
