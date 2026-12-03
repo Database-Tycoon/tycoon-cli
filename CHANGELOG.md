@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Added
 
-- **The metadata schema has a `source_freshness_checked` event type** ([#570][], part of [#340][]). One event records one `dbt source freshness` run in the `events` table of `.tycoon/metadata.duckdb`: the target, the `--select` scope, dbt's invocation id, the duration, dbt's exit code, an invocation-level error, and dbt's verdict for each source with its `max_loaded_at`, age and error text. A new reader in `tycoon.observability` builds it from `target/sources.json` and dbt's JSON log, because dbt 1.12 leaves a source that hit a runtime error out of `sources.json`, and `data history`'s read model lists it as a `source freshness` run. Nothing writes the event yet, so nothing changes for users in this release. No table or column changes; tycoon 0.1.10 to 0.2.5 skip rows of this type and return every other event, so a project can still go back to an older version. For contributors.
+- **The metadata schema has a `source_freshness_checked` event type** ([#570][], part of [#340][]). One event records one `dbt source freshness` run in the `events` table of `.tycoon/metadata.duckdb`: the target, the `--select` scope, dbt's invocation id, the duration, dbt's exit code, an invocation-level error, and dbt's verdict for each source with its `max_loaded_at`, age and error text. A new reader in `tycoon.observability` builds it from `target/sources.json` and dbt's JSON log, because dbt 1.12 leaves a source that hit a runtime error out of `sources.json`, and `data history`'s read model lists it as a `source freshness` run. Nothing writes the event yet, so nothing changes for users in this release. No table or column changes; tycoon 0.1.10 to 0.2.5 skip rows of this type and return every other event, so a project can still go back to an older version. A source whose `loaded_at_field` holds only NULLs is recorded with no `max_loaded_at` and no age, because dbt 1.12 writes year 1 and a 2,000-year age for it ([#611][]). For contributors.
 
 ### Fixed
 
@@ -26,6 +26,7 @@ All notable changes to this project will be documented in this file. The format 
 [#523]: https://github.com/Database-Tycoon/tycoon-cli/issues/523
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
 [#570]: https://github.com/Database-Tycoon/tycoon-cli/issues/570
+[#611]: https://github.com/Database-Tycoon/tycoon-cli/issues/611
 
 ## [0.2.5] - 2026-11-20
 

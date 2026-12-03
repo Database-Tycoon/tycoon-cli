@@ -61,12 +61,19 @@ class _SourcesArtifact(BaseModel):
 
 
 def _result_from_row(row: _ArtifactRow) -> SourceFreshnessResult:
+    max_loaded_at = row.max_loaded_at
+    age_seconds = row.max_loaded_at_time_ago_in_s
+    # dbt 1.12 writes year 1 and an age of about 2,000 years for a source
+    # whose loaded_at_field holds only NULLs. Neither is a last-load time.
+    if max_loaded_at is not None and max_loaded_at.replace(tzinfo=None) == datetime.min:
+        max_loaded_at = None
+        age_seconds = None
     return SourceFreshnessResult(
         unique_id=row.unique_id,
         status=row.status,
-        max_loaded_at=row.max_loaded_at,
+        max_loaded_at=max_loaded_at,
         snapshotted_at=row.snapshotted_at,
-        age_seconds=row.max_loaded_at_time_ago_in_s,
+        age_seconds=age_seconds,
         error=row.error,
     )
 
