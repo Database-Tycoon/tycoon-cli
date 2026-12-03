@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file. The format 
 ### Changed
 
 - **tycoon errors now share a base class** ([#564][], part of [#110][]). `TycoonError` in `tycoon.core.errors` carries a stable `code` and an optional `fix`, and `IngestionError` is built on it. `tycoon.ingestion.runner.IngestionError` still imports and is the same class, it is still a `RuntimeError` that takes the same arguments, and its message text is unchanged. Importing `tycoon.ingestion.destination` no longer imports the runner. No change to any command's output.
+- **A missing `pyarrow` is now its own error class** ([#632][], part of [#118][]). `MissingExtra` in `tycoon.core.errors` is a `DestinationUnavailable` with the code `environment.missing_extra`. It carries the name of the extra in `extra` and the install command in `fix`. `MotherDuckDestination` raises it when `pyarrow` is missing, so a caller can tell a missing optional dependency from any other destination failure. The text of the error from `data sources run`, `sources run-all` and `run-all` is unchanged. No change to any command's output.
 
 ### Fixed
 
@@ -38,6 +39,7 @@ All notable changes to this project will be documented in this file. The format 
 [#564]: https://github.com/Database-Tycoon/tycoon-cli/issues/564
 [#570]: https://github.com/Database-Tycoon/tycoon-cli/issues/570
 [#616]: https://github.com/Database-Tycoon/tycoon-cli/issues/616
+[#632]: https://github.com/Database-Tycoon/tycoon-cli/issues/632
 
 ## [0.2.5] - 2026-11-20
 

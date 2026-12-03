@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Literal
 import duckdb
 
 from tycoon.core.destination import ColumnRef, TableRef
-from tycoon.core.errors import DestinationError
+from tycoon.core.errors import DestinationError, MissingExtra
 from tycoon.core.motherduck import (
     MOTHERDUCK_PREFIX,
     MotherDuckTokenMissing,
@@ -85,7 +85,7 @@ class MotherDuckDestination:
         if not has_motherduck_token(self._target):
             raise MotherDuckTokenMissing(self._target)
         if importlib.util.find_spec("pyarrow") is None:
-            raise DestinationError(_MISSING_PYARROW, fix="pip install 'database-tycoon[motherduck]'")
+            raise MissingExtra(_MISSING_PYARROW, extra="motherduck", fix="pip install 'database-tycoon[motherduck]'")
         # Imported here, not at module level: dlt adds about two seconds to
         # every CLI start-up, and only loading needs it.
         import dlt
