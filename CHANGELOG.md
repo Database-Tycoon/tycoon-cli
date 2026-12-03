@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Added
 
-- **A CI check reports when a pull request adds to a pattern the codebase is reducing** ([#586][]). The PR Compliance workflow now counts five patterns on a PR's merge base and on its head: imports of the `tycoon.config` singleton, `duckdb.connect` calls in `src/tycoon/commands`, bare `except Exception:` blocks, `typer.Exit` and `sys.exit` in `src/tycoon`, and tests that patch tycoon's own modules. A count that rises is listed with the files where it went up, and a count that falls is reported as progress, in a PR comment and the job summary. The check is in `warn` mode, so it never blocks a merge. The patterns and the mode live in `.github/ratchets.yml`. For contributors; installing tycoon from PyPI is unaffected.
+- **A CI check reports when a pull request adds to a pattern the codebase is reducing** ([#586][]). The PR Compliance workflow now counts six patterns on a PR's merge base and on its head: imports of the `tycoon.config` singleton, `duckdb.connect` calls in `src/tycoon/commands`, bare `except Exception:` blocks, `typer.Exit` and `sys.exit` in `src/tycoon` outside `commands/` and `cli.py`, test patches written as a `"tycoon.<module>"` string path, and tests that swap the config singleton with `setattr(<module>, "config", ...)`. A count that rises is listed with the files where it went up, and a count that falls is reported as progress, in a PR comment and the job summary. The check is in `warn` mode, so it never blocks a merge. The patterns and the mode live in `.github/ratchets.yml`. For contributors; installing tycoon from PyPI is unaffected.
 
 ### Fixed
 

@@ -64,13 +64,16 @@ described under *Pull request guidelines*, it runs a **ratchet check**
 (`scripts/check_ratchets.py`, configured in `.github/ratchets.yml`). Each
 ratchet is a pattern the codebase is working to reduce: imports of the
 `tycoon.config` singleton, `duckdb.connect` calls in `src/tycoon/commands`,
-bare `except Exception:` blocks, `typer.Exit` and `sys.exit` deep in
-`src/tycoon`, and tests that patch tycoon's own modules. The check counts the
-matching lines on the PR's merge base and on its head, and posts the result as
-a PR comment and job summary. A count that goes up is listed with the files
-where it rose, and one that goes down is reported as progress. The check is in
-`warn` mode, so a rise never blocks a merge. If a rise is deliberate, say why
-in the PR description. To see the report before pushing:
+bare `except Exception:` blocks, `typer.Exit` and `sys.exit` in `src/tycoon`
+outside `commands/` and `cli.py`, test patches written as a
+`"tycoon.<module>"` string path, and tests that swap the config singleton with
+`setattr(<module>, "config", ...)`. The check counts the matching lines on the
+PR's merge base and on its head, and posts the result as a PR comment and job
+summary. A count that goes up is listed with the files where it rose, and one
+that goes down is reported as progress. The check is in `warn` mode, so a rise
+never blocks a merge. If a rise is deliberate, say why in the PR description.
+To see the report before pushing (it reads commits, so commit first;
+uncommitted changes aren't counted):
 
 ```bash
 BASE_SHA=$(git merge-base origin/<release-branch> HEAD) uv run python scripts/check_ratchets.py

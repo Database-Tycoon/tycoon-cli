@@ -144,6 +144,29 @@ def test_paths_limit_what_is_counted(ratchets, repo, tmp_path, monkeypatch):
     assert "| `exits_in_src` | 0 | 0 | unchanged |" in report
 
 
+def test_exclude_pathspecs_leave_paths_out(ratchets, repo, tmp_path, monkeypatch):
+    _config(SYS_EXIT.replace("paths: [src/tycoon]", "paths: [src/tycoon, ':(exclude)src/tycoon/commands']"))
+    base = _commit(repo, "base", {"src/tycoon/lib.py": "\n"})
+    head = _commit(repo, "pr", {"src/tycoon/commands/run.py": "sys.exit(1)\n", "src/tycoon/lib.py": "sys.exit(1)\n"})
+
+    code, report = _run(ratchets, monkeypatch, tmp_path, base, head)
+
+    assert code == 0
+    assert "| `exits_in_src` | 0 | 1 | :warning: +1 |" in report
+    assert "- `src/tycoon/lib.py`: 0 → 1" in report
+    assert "commands/run.py" not in report
+
+
+def test_unusual_file_names_are_reported_unquoted(ratchets, repo, tmp_path, monkeypatch):
+    _config(SYS_EXIT)
+    base = _commit(repo, "base", {"src/tycoon/a.py": "\n"})
+    head = _commit(repo, "pr", {'src/tycoon/odd "name".py': "sys.exit(1)\n"})
+
+    _code, report = _run(ratchets, monkeypatch, tmp_path, base, head)
+
+    assert '- `src/tycoon/odd "name".py`: 0 → 1' in report
+
+
 def test_a_pattern_with_no_matches_counts_zero(ratchets, repo, tmp_path, monkeypatch, capsys):
     _config(BARE_EXCEPT)
     base = _commit(repo, "base", {"src/a.py": "x = 1\n"})
@@ -231,6 +254,8 @@ def test_the_report_is_appended_to_the_job_summary(ratchets, repo, tmp_path, mon
         ("mode: warn\nratchets:\n" + SYS_EXIT + SYS_EXIT.replace("    why", "    why: a\n    why"), "duplicate key"),
         ("mode: warn\nratchets:\n" + SYS_EXIT.replace("exits_in_src", "Exits"), "must be lower_snake_case"),
         ("mode: warn\nratchets:\n- name: x\n", "can't read"),
+        ("mode: warn\nratchets:\n" + SYS_EXIT + "ratchets:\n" + BARE_EXCEPT, "duplicate key 'ratchets'"),
+        ("mode: warn\nratchets: []\n" + SYS_EXIT, "indented list"),
     ],
 )
 def test_an_invalid_config_is_an_error_in_any_mode(ratchets, repo, tmp_path, monkeypatch, capsys, config, error):
@@ -298,6 +323,30 @@ def test_shipped_config_reads_the_same_as_a_yaml_parser(ratchets):
     ]
 
 
+def test_shipped_patterns_count_the_forms_they_name(ratchets, repo, tmp_path, monkeypatch):
+    _write(".github/ratchets.yml", (REPO / ".github" / "ratchets.yml").read_text())
+    base = _commit(repo, "base", {"README.md": "\n"})
+    head = _commit(
+        repo,
+        "pr",
+        {
+            "src/tycoon/status.py": "from tycoon.config import (TycoonConfig, config)\n",
+            "src/tycoon/commands/run.py": "raise typer.Exit(1)\n",
+            "src/tycoon/cli.py": "sys.exit(main())\n",
+            "src/tycoon/project.py": "raise SystemExit(2)\n",
+            # Split so this file doesn't count towards the ratchet itself.
+            "tests/test_status.py": "monkeypatch.set" + "attr(status_mod, 'config', cfg)\n",
+        },
+    )
+
+    _code, report = _run(ratchets, monkeypatch, tmp_path, base, head)
+
+    assert "| `config_singleton_imports` | 0 | 1 |" in report
+    assert "| `exits_in_src` | 0 | 1 |" in report
+    assert "- `src/tycoon/project.py`: 0 → 1" in report
+    assert "| `config_singleton_patches` | 0 | 1 |" in report
+
+
 def test_shipped_patterns_run_against_this_repository(ratchets, monkeypatch):
     if not (REPO / ".git").exists():
         pytest.skip("not a git checkout")
@@ -312,5 +361,8 @@ def test_shipped_patterns_run_against_this_repository(ratchets, monkeypatch):
         "bare_except_exception",
         "exits_in_src",
         "patches_of_tycoon_internals",
+        "config_singleton_patches",
     ]
-    assert all(c.change == 0 for c in counts)
+    # Every shipped pattern matches something today, so one that silently
+    # stops matching (a regex git reads differently, a renamed path) fails.
+    assert [c.ratchet.name for c in counts if c.base_total == 0] == []

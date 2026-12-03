@@ -203,17 +203,18 @@ jobs:
           trusted="$RUNNER_TEMP/trusted"
           rm -rf "$trusted"
           mkdir -p "$trusted/.github" "$trusted/scripts"
-          # As in the size job, the PR's own copy is used only when the base
-          # ref genuinely predates the file. The script has no built-in
-          # ratchets, so its config falls back the same way the script does.
+          # As in the size job, the PR's own script is used only when the base
+          # ref genuinely predates it. The script has no built-in ratchets, so
+          # the PR's config comes with it, and only with it: a base that has
+          # the script but lost its config fails the check rather than
+          # letting the PR pick its own ratchets.
           if git cat-file -e "$BASE_SHA:scripts/check_ratchets.py" 2>/dev/null; then
             git show "$BASE_SHA:scripts/check_ratchets.py" > "$trusted/scripts/check_ratchets.py"
+            if git cat-file -e "$BASE_SHA:.github/ratchets.yml" 2>/dev/null; then
+              git show "$BASE_SHA:.github/ratchets.yml" > "$trusted/.github/ratchets.yml"
+            fi
           else
             cp scripts/check_ratchets.py "$trusted/scripts/check_ratchets.py"
-          fi
-          if git cat-file -e "$BASE_SHA:.github/ratchets.yml" 2>/dev/null; then
-            git show "$BASE_SHA:.github/ratchets.yml" > "$trusted/.github/ratchets.yml"
-          else
             cp .github/ratchets.yml "$trusted/.github/ratchets.yml"
           fi
 
@@ -225,32 +226,40 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RATCHETS_MODE: ${{ vars.RATCHETS_MODE }}
-          RATCHETS_REPORT_FILE: ${{ github.workspace }}/ratchets-report.md
+          # Under RUNNER_TEMP, not the workspace: the workspace is the PR's
+          # checkout, so a committed file (or symlink) there could stand in
+          # for the report the next step posts.
+          RATCHETS_REPORT_FILE: ${{ runner.temp }}/ratchets-report.md
         run: python -I scripts/check_ratchets.py
 
       - name: Upsert PR comment
         # See the size job's identical guard above: fork/Dependabot PRs get
         # a read-only token, so this step must be skipped for them.
         if: >
-          always() && hashFiles('ratchets-report.md') != '' &&
+          always() &&
           github.event.pull_request.head.repo.full_name == github.repository &&
           github.actor != 'dependabot[bot]'
+        working-directory: ${{ runner.temp }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
+          if [ ! -s ratchets-report.md ]; then
+            echo "no report to post"
+            exit 0
+          fi
           marker='<!-- ratchets-check -->'
-          { printf '%s\n\n' "$marker"; cat ratchets-report.md; } > body.md
+          { printf '%s\n\n' "$marker"; cat ratchets-report.md; } > ratchets-comment.md
           existing=$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" \
             --jq "map(select(.body | startswith(\"$marker\"))) | .[0].id // empty")
           if [ -n "$existing" ]; then
             gh api -X PATCH "repos/$REPO/issues/comments/$existing" \
-              -F body=@body.md >/dev/null
+              -F body=@ratchets-comment.md >/dev/null
             echo "updated comment $existing"
           else
             gh api -X POST "repos/$REPO/issues/$PR_NUMBER/comments" \
-              -F body=@body.md >/dev/null
+              -F body=@ratchets-comment.md >/dev/null
             echo "created comment"
           fi

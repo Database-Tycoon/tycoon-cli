@@ -110,13 +110,14 @@ def load_config(path: Path) -> Config:
         elif in_ratchets and field and ratchets:
             _set(ratchets[-1], field, where)
         elif key:
+            _set(top, key, where)
             in_ratchets = key.group(1) == "ratchets"
-            if not in_ratchets:
-                _set(top, key, where)
+            if in_ratchets and top["ratchets"] != "":
+                raise ConfigError(f"{where}: write ratchets as an indented list of `- name:` items")
         else:
             raise ConfigError(f"{where}: can't read {raw.strip()!r}")
 
-    unknown = sorted(set(top) - {"mode"})
+    unknown = sorted(set(top) - {"mode", "ratchets"})
     if unknown:
         raise ConfigError(f"{path}: unknown key(s) {', '.join(unknown)}")
     mode = top.get("mode", "warn")
@@ -182,7 +183,8 @@ def merge_base(base_sha: str, head_sha: str) -> str:
 def count_lines(rev: str, ratchet: Ratchet) -> dict[str, int]:
     """Matching lines per file at `rev`, as `git grep -E -c` counts them."""
     result = subprocess.run(
-        ["git", "-c", "core.quotePath=false", "grep", "-E", "-c", "-e", ratchet.pattern, rev, "--", *ratchet.paths],
+        # -z ends each path with a NUL instead of C-quoting unusual names.
+        ["git", "grep", "-z", "-E", "-c", "-e", ratchet.pattern, rev, "--", *ratchet.paths],
         capture_output=True,
         text=True,
     )
@@ -193,7 +195,7 @@ def count_lines(rev: str, ratchet: Ratchet) -> dict[str, int]:
         raise GitError(f"git grep for {ratchet.name} at {rev} failed: {result.stderr.strip()}")
     counts: dict[str, int] = {}
     for line in result.stdout.splitlines():
-        path, _, n = line.removeprefix(f"{rev}:").rpartition(":")
+        path, _, n = line.removeprefix(f"{rev}:").partition("\0")
         counts[path] = int(n)
     return counts
 
