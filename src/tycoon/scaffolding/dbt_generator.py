@@ -14,8 +14,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import NamedTuple
 
-import duckdb
 import yaml
+
+from tycoon.core.destination import Destination
+from tycoon.destinations import DuckDBDestination
 
 
 class GenerateResult(NamedTuple):
@@ -181,7 +183,7 @@ def _generate_yaml(
 
 
 def generate_staging_models(
-    raw_db_path: Path,
+    raw_db_path: Path | Destination,
     schema_name: str,
     source_name: str,
     output_dir: Path,
@@ -190,8 +192,9 @@ def generate_staging_models(
 ) -> GenerateResult:
     """Generate dbt staging models by introspecting raw database schema.
 
-    Connects to raw_db_path (read-only), queries information_schema.columns
-    for tables in schema_name, and generates:
+    Reads the tables and columns of schema_name from raw_db_path, a local
+    DuckDB file path or any Destination (a path is wrapped in a
+    DuckDBDestination), and generates:
     - One .sql file per table: stg_<source_name>__<table_name>.sql
     - One _<source_name>__models.yml with model+column docs and basic tests
 
@@ -205,54 +208,29 @@ def generate_staging_models(
     """
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    con = duckdb.connect(str(raw_db_path), read_only=True)
-    try:
-        # Discover all tables in the schema
-        table_rows = con.execute(
-            """
-            SELECT DISTINCT table_name
-            FROM information_schema.columns
-            WHERE table_schema = ?
-            ORDER BY table_name
-            """,
-            [schema_name],
-        ).fetchall()
-    finally:
-        con.close()
+    destination = raw_db_path if isinstance(raw_db_path, Destination) else DuckDBDestination(raw_db_path)
 
     # Filter out dlt internal tables, nested tables (names containing __),
     # and dlt transformer-named tables (leading underscore, e.g. _read_csv).
     raw_table_names = [
-        row[0]
-        for row in table_rows
-        if row[0] not in _DLT_INTERNAL_TABLES and "__" not in row[0] and not row[0].startswith("_")
+        table.name
+        for table in destination.list_tables(schema_name)
+        if table.name not in _DLT_INTERNAL_TABLES and "__" not in table.name and not table.name.startswith("_")
     ]
 
     if not raw_table_names:
         return GenerateResult(generated=[], skipped=[])
 
-    # Fetch columns for each table
-    con = duckdb.connect(str(raw_db_path), read_only=True)
-    try:
-        tables: dict[str, list[tuple[str, str]]] = {}
-        for table_name in raw_table_names:
-            col_rows = con.execute(
-                """
-                SELECT column_name, data_type
-                FROM information_schema.columns
-                WHERE table_schema = ? AND table_name = ?
-                ORDER BY ordinal_position
-                """,
-                [schema_name, table_name],
-            ).fetchall()
-            # Filter dlt internal columns
-            filtered = [
-                (col_name, data_type) for col_name, data_type in col_rows if col_name not in _DLT_INTERNAL_COLUMNS
-            ]
-            if filtered:
-                tables[table_name] = filtered
-    finally:
-        con.close()
+    tables: dict[str, list[tuple[str, str]]] = {}
+    for table_name in raw_table_names:
+        # Filter dlt internal columns
+        filtered = [
+            (column.name, column.data_type)
+            for column in destination.list_columns(schema_name, table_name)
+            if column.name not in _DLT_INTERNAL_COLUMNS
+        ]
+        if filtered:
+            tables[table_name] = filtered
 
     generated: list[str] = []
     skipped: list[str] = []

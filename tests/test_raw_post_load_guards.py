@@ -1,4 +1,4 @@
-"""Steps that run after a load skip a MotherDuck raw database instead of assuming a local file."""
+"""Steps that run after a load, and `data analyze`, on a MotherDuck raw database and on a local one."""
 
 from __future__ import annotations
 
@@ -7,12 +7,14 @@ import importlib.machinery
 import importlib.util
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import duckdb
 import pytest
 
+from tycoon.cli import app
 from tycoon.commands import sources as sources_cmd
 from tycoon.config import TycoonConfig
 from tycoon.ingestion import runner
@@ -40,14 +42,6 @@ def _never_reach_motherduck(monkeypatch):
         return real(database, *args, **kwargs)
 
     monkeypatch.setattr(duckdb, "connect", guarded)
-
-
-def _project(tmp_path, raw: str) -> TycoonConfig:
-    (tmp_path / "tycoon.yml").write_text(
-        f"name: t\ndatabase:\n  raw: '{raw}'\n  warehouse: 'md:t'\nsources:\n  s:\n    type: rest_api\n    schema: raw_s\n"
-    )
-    (tmp_path / "dbt_project").mkdir()
-    return TycoonConfig(project_root=tmp_path)
 
 
 class TestRunnerPostLoad:
@@ -90,41 +84,314 @@ class TestRunnerPostLoad:
         assert calls == {"legacy_warning": 1, "capture": 1}
 
 
-class TestAutoScaffold:
-    def test_motherduck_raw_skips_with_a_note(self, tmp_path, monkeypatch, capsys):
-        cfg = _project(tmp_path, "md:t_raw")
-        generate = MagicMock()
-        monkeypatch.setattr("tycoon.scaffolding.dbt_generator.generate_staging_models", generate)
+# data analyze and the post-ingest scaffold on a MotherDuck raw database. No
+# test opens an md: connection: md: is routed to a local DuckDB file, and the
+# token-less cases must not connect at all.
 
-        sources_cmd._maybe_auto_scaffold("s", cfg.sources["s"], cfg=cfg, scaffold=True)
+_DUCKDB_CONNECT = duckdb.connect
 
-        generate.assert_not_called()
-        assert "database.raw is MotherDuck" in capsys.readouterr().out
+# The tycoon.yml that `tycoon init -t csv-import` wrote in 0.2.5, with database.raw swapped in.
+_CSV_IMPORT_0_2_5 = """\
+name: csv-import
+version: 0.1.0
+description: Import CSV or Parquet files from a local directory into DuckDB
 
-    def test_local_raw_still_scaffolds(self, tmp_path, monkeypatch):
-        cfg = _project(tmp_path, "data/raw.duckdb")
-        generate = MagicMock(return_value=SimpleNamespace(generated=[]))
-        monkeypatch.setattr("tycoon.scaffolding.dbt_generator.generate_staging_models", generate)
+database:
+  raw: {raw}
+  warehouse: data/files_warehouse.duckdb
 
-        sources_cmd._maybe_auto_scaffold("s", cfg.sources["s"], cfg=cfg, scaffold=True)
+dbt_project_dir: dbt_project
+rill_dir: rill
 
-        assert generate.call_args.kwargs["raw_db_path"] == tmp_path / "data" / "raw.duckdb"
+sources:
+  files:
+    type: filesystem
+    schema: raw_files
+    config:
+      path: data/input
+      file_glob: "*.csv"
+{extra}"""
 
 
-class TestAnalyze:
-    @pytest.fixture
-    def project(self, tmp_path, monkeypatch):
-        _project(tmp_path, "md:t_raw")
-        monkeypatch.chdir(tmp_path)
+def _write_raw(path: Path) -> Path:
+    """A raw database after a csv-import load: two tables, a nested one and dlt's bookkeeping."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _DUCKDB_CONNECT(str(path)) as con:
+        con.execute("CREATE SCHEMA raw_files")
+        con.execute('CREATE TABLE raw_files.users (id BIGINT, "Signed Up" DATE, _dlt_load_id VARCHAR)')
+        con.execute("CREATE TABLE raw_files.orders (id BIGINT, amount DOUBLE, _dlt_id VARCHAR)")
+        con.execute("CREATE TABLE raw_files.orders__items (sku VARCHAR)")
+        con.execute("CREATE TABLE raw_files._dlt_loads (load_id VARCHAR)")
+    return path
 
-    @pytest.mark.parametrize("argv", [["data", "analyze", "s"], ["data", "analyze", "--all"]])
-    def test_motherduck_raw_exits_one_with_a_clear_message(self, project, cli_runner, argv):
-        from tycoon.cli import app
 
-        result = cli_runner.invoke(app, argv)
+def _csv_import_project(root: Path, raw: str, *, extra: str = "") -> TycoonConfig:
+    (root / "tycoon.yml").write_text(_CSV_IMPORT_0_2_5.format(raw=raw, extra=extra))
+    (root / "dbt_project" / "models").mkdir(parents=True)
+    return TycoonConfig(project_root=root)
+
+
+def _files_under(root: Path) -> dict[str, str]:
+    return {str(p.relative_to(root)): p.read_text() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def _staging(root: Path) -> dict[str, str]:
+    return _files_under(root / "dbt_project" / "models" / "staging")
+
+
+_STAGING_FILES = {"files/_files__models.yml", "files/stg_files__orders.sql", "files/stg_files__users.sql"}
+
+
+@pytest.fixture
+def token(monkeypatch):
+    monkeypatch.setenv("MOTHERDUCK_TOKEN", "not-a-real-token")
+    monkeypatch.delenv("motherduck_token", raising=False)
+
+
+@pytest.fixture
+def no_token(monkeypatch):
+    monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
+    monkeypatch.delenv("motherduck_token", raising=False)
+
+
+@pytest.fixture
+def md_raw(tmp_path, monkeypatch):
+    """Route md: connections to a loaded local file; return the md: targets opened.
+
+    Each connection also attaches a second database with a same-named schema
+    and table, standing in for the other databases a MotherDuck account shows.
+    """
+    path = _write_raw(tmp_path / "md" / "t_raw.duckdb")
+    opened: list[str] = []
+
+    def connect(database=":memory:", *args, **kwargs):
+        if not str(database).lower().startswith(("md:", "motherduck:")):
+            return _DUCKDB_CONNECT(database, *args, **kwargs)
+        opened.append(str(database))
+        con = _DUCKDB_CONNECT(str(path))
+        con.execute("ATTACH ':memory:' AS other_db")
+        con.execute("CREATE SCHEMA other_db.raw_files")
+        con.execute("CREATE TABLE other_db.raw_files.elsewhere (x INTEGER)")
+        return con
+
+    monkeypatch.setattr(duckdb, "connect", connect)
+    return opened
+
+
+@pytest.fixture
+def md_project(tmp_path, monkeypatch) -> Path:
+    root = tmp_path / "proj"
+    root.mkdir()
+    _csv_import_project(root, "md:t_raw")
+    monkeypatch.chdir(root)
+    return root
+
+
+def _says(text: str, output: str) -> bool:
+    """Whether ``output`` contains ``text``, ignoring the line wrapping rich adds at any width."""
+    return "".join(text.split()) in "".join(output.split())
+
+
+class TestAnalyzeOnMotherDuck:
+    def test_lists_and_scaffolds_over_one_connection(self, md_project, token, md_raw, cli_runner):
+        result = cli_runner.invoke(app, ["data", "analyze", "files"])
+
+        assert result.exit_code == 0, result.output
+        assert _says("Found 4 table(s) in schema 'raw_files'", result.output)
+        assert set(_staging(md_project)) == _STAGING_FILES
+        assert md_raw == ["md:t_raw"]
+
+    def test_all_sources_scaffold_over_one_connection(self, md_project, token, md_raw, cli_runner):
+        result = cli_runner.invoke(app, ["data", "analyze", "--all"])
+
+        assert result.exit_code == 0, result.output
+        assert set(_staging(md_project)) == _STAGING_FILES
+        assert md_raw == ["md:t_raw"]
+
+    def test_generates_the_same_files_as_a_local_raw_database(self, tmp_path, token, md_raw, cli_runner, monkeypatch):
+        local = tmp_path / "local"
+        local.mkdir()
+        _csv_import_project(local, "data/files_raw.duckdb")
+        _write_raw(local / "data" / "files_raw.duckdb")
+        monkeypatch.chdir(local)
+        assert cli_runner.invoke(app, ["data", "analyze", "files"]).exit_code == 0
+
+        remote = tmp_path / "remote"
+        remote.mkdir()
+        _csv_import_project(remote, "md:t_raw")
+        monkeypatch.chdir(remote)
+        assert cli_runner.invoke(app, ["data", "analyze", "files"]).exit_code == 0
+
+        assert _staging(remote) == _staging(local)
+        assert "source('files', 'users')" in _staging(remote)["files/stg_files__users.sql"]
+
+    @pytest.mark.parametrize("argv", [["files", "--rill"], ["--all", "--rill"], ["files", "--no-dbt", "--rill"]])
+    def test_rill_refuses_before_writing_anything(self, md_project, token, md_raw, cli_runner, argv):
+        before = _files_under(md_project)
+
+        result = cli_runner.invoke(app, ["data", "analyze", *argv])
 
         assert result.exit_code == 1, result.output
-        assert "data analyze reads a local raw file, and database.raw is MotherDuck." in " ".join(result.output.split())
+        assert _says("data analyze --rill exports the raw tables from a local DuckDB file", result.output)
+        assert _files_under(md_project) == before
+        assert md_raw == []
+
+    @pytest.mark.parametrize("argv", [["files"], ["--all"]])
+    def test_no_token_exits_with_the_missing_token_message_without_connecting(
+        self, md_project, no_token, cli_runner, argv
+    ):
+        # The autouse guard fails any md: connection, so reaching one would surface as an AssertionError.
+        result = cli_runner.invoke(app, ["data", "analyze", *argv])
+
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit)
+        assert _says("No MotherDuck token for md:t_raw: export MOTHERDUCK_TOKEN and run again.", result.output)
+        assert not (md_project / "dbt_project" / "models" / "staging").exists()
+
+    @pytest.mark.parametrize("argv", [["files"], ["--all"]])
+    def test_a_database_that_cannot_be_read_is_explained_with_the_token_hidden(
+        self, tmp_path, no_token, cli_runner, monkeypatch, argv
+    ):
+        root = tmp_path / "proj"
+        root.mkdir()
+        _csv_import_project(root, "md:t_raw?motherduck_token=sekrit-123")
+        monkeypatch.chdir(root)
+
+        def refuse(database=":memory:", *args, **kwargs):
+            if str(database).startswith("md:"):
+                raise duckdb.CatalogException(f'no database/share named "t_raw" found ({database})')
+            return _DUCKDB_CONNECT(database, *args, **kwargs)
+
+        monkeypatch.setattr(duckdb, "connect", refuse)
+
+        result = cli_runner.invoke(app, ["data", "analyze", *argv])
+
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit)
+        assert _says("Could not read the MotherDuck database md:t_raw", result.output)
+        assert _says("Check that the database exists on MotherDuck and that the token can read it.", result.output)
+        assert not _says("raw DB not found", result.output)
+        assert "sekrit-123" not in result.output
+        assert not (root / "dbt_project" / "models" / "staging").exists()
+
+
+class TestAutoScaffoldOnMotherDuck:
+    def test_scaffolds_over_one_connection_and_names_both_opt_outs(self, md_project, token, md_raw, capsys):
+        cfg = TycoonConfig(project_root=md_project)
+
+        sources_cmd._maybe_auto_scaffold("files", cfg.sources["files"], cfg=cfg, scaffold=True)
+
+        out = capsys.readouterr().out
+        assert _says("`--no-scaffold`", out)
+        assert _says("`transform.auto_scaffold: false`", out)
+        assert set(_staging(md_project)) == _STAGING_FILES
+        assert md_raw == ["md:t_raw"]
+
+    def test_no_scaffold_writes_nothing_and_does_not_connect(self, md_project, token, md_raw):
+        cfg = TycoonConfig(project_root=md_project)
+
+        sources_cmd._maybe_auto_scaffold("files", cfg.sources["files"], cfg=cfg, scaffold=False)
+
+        assert _staging(md_project) == {}
+        assert md_raw == []
+
+    def test_auto_scaffold_false_writes_nothing_and_does_not_connect(self, tmp_path, token, md_raw):
+        cfg = _csv_import_project(tmp_path, "md:t_raw", extra="\ntransform:\n  auto_scaffold: false\n")
+
+        sources_cmd._maybe_auto_scaffold("files", cfg.sources["files"], cfg=cfg, scaffold=True)
+
+        assert _staging(tmp_path) == {}
+        assert md_raw == []
+
+    def test_an_unreadable_database_is_a_soft_failure(self, md_project, token, monkeypatch, capsys):
+        def refuse(database=":memory:", *args, **kwargs):
+            if str(database).startswith("md:"):
+                raise duckdb.IOException("Failed to connect")
+            return _DUCKDB_CONNECT(database, *args, **kwargs)
+
+        monkeypatch.setattr(duckdb, "connect", refuse)
+        cfg = TycoonConfig(project_root=md_project)
+
+        sources_cmd._maybe_auto_scaffold("files", cfg.sources["files"], cfg=cfg, scaffold=True)
+
+        assert "Auto-scaffold failed" in capsys.readouterr().out
+        assert _staging(md_project) == {}
+
+
+class TestLocalRawFromAnOlderTycoon:
+    """A project created by tycoon 0.2.5, with its local raw database, behaves as before."""
+
+    @pytest.fixture
+    def project(self, tmp_path, monkeypatch) -> Path:
+        _csv_import_project(tmp_path, "data/files_raw.duckdb")
+        monkeypatch.chdir(tmp_path)
+        return tmp_path
+
+    def test_analyze_scaffolds_the_same_files(self, project, cli_runner):
+        _write_raw(project / "data" / "files_raw.duckdb")
+
+        result = cli_runner.invoke(app, ["data", "analyze", "files"])
+
+        assert result.exit_code == 0, result.output
+        staging = _staging(project)
+        assert set(staging) == _STAGING_FILES
+        assert "        id,\n        amount\n" in staging["files/stg_files__orders.sql"]
+        assert "        Signed Up as signed_up\n" in staging["files/stg_files__users.sql"]
+        assert "_dlt" not in staging["files/stg_files__orders.sql"].split("cleaned as")[1]
+
+    def test_a_missing_raw_file_keeps_its_message_and_is_not_created(self, project, cli_runner):
+        raw = project / "data" / "files_raw.duckdb"
+
+        result = cli_runner.invoke(app, ["data", "analyze", "files"])
+
+        assert result.exit_code == 1
+        assert _says(f"Raw database not found at {raw}. Run 'tycoon data sources run files' first.", result.output)
+        assert not raw.exists()
+
+    def test_an_empty_schema_keeps_its_message(self, project, cli_runner):
+        raw = project / "data" / "files_raw.duckdb"
+        raw.parent.mkdir()
+        _DUCKDB_CONNECT(str(raw)).close()
+
+        result = cli_runner.invoke(app, ["data", "analyze", "files"])
+
+        assert result.exit_code == 1
+        assert _says(f"No tables found for schema 'raw_files' in {raw}.", result.output)
+
+    @pytest.mark.parametrize("argv", [["files"], ["--all"]])
+    def test_a_raw_file_that_cannot_be_read_names_duckdbs_reason(self, project, cli_runner, argv):
+        raw = project / "data" / "files_raw.duckdb"
+        raw.parent.mkdir()
+        raw.write_text("not a duckdb file")
+
+        result = cli_runner.invoke(app, ["data", "analyze", *argv])
+
+        assert result.exit_code == 1
+        assert _says(f"Could not read the DuckDB database at {raw}", result.output)
+        assert not (project / "dbt_project" / "models" / "staging").exists()
+
+    def test_all_sources_skip_a_missing_raw_file(self, project, cli_runner):
+        result = cli_runner.invoke(app, ["data", "analyze", "--all"])
+
+        assert result.exit_code == 0, result.output
+        assert _says(f"raw DB not found at {project / 'data' / 'files_raw.duckdb'}", result.output)
+        assert _says("Analyzed 0 of 1 sources", result.output)
+
+    def test_rill_still_generates_dashboards(self, project, cli_runner):
+        _write_raw(project / "data" / "files_raw.duckdb")
+
+        result = cli_runner.invoke(app, ["data", "analyze", "files", "--rill"])
+
+        assert result.exit_code == 0, result.output
+        assert any(name.startswith("dashboards/") for name in _files_under(project / "rill"))
+
+    def test_the_post_ingest_scaffold_writes_the_same_files(self, project):
+        _write_raw(project / "data" / "files_raw.duckdb")
+        cfg = TycoonConfig(project_root=project)
+
+        sources_cmd._maybe_auto_scaffold("files", cfg.sources["files"], cfg=cfg, scaffold=True)
+
+        assert set(_staging(project)) == _STAGING_FILES
 
 
 def test_unused_ducklake_module_is_gone():

@@ -26,6 +26,15 @@ Options:
    - `rill/metrics/stg_<source>__<table>_mv.yaml` (metrics view with auto-derived dimensions + one count measure)
    - `rill/dashboards/stg_<source>__<table>.yaml` (explore dashboard)
 
+### With a MotherDuck raw database
+
+When `database.raw` in `tycoon.yml` is an `md:` or `motherduck:` database, `analyze` reads the source's schema from that database and writes the same dbt staging models it would for a local file. It reads only the database `database.raw` names, not the others on your MotherDuck account, and it reads every table over one connection.
+
+- Export `MOTHERDUCK_TOKEN` first. Without a token, `analyze` exits 1 with `No MotherDuck token for md:<db>` and doesn't connect.
+- `--rill` needs a local raw file, because the Rill generator exports the raw tables to Parquet from one. On MotherDuck, `analyze --rill` exits 1 before it writes any file. Run it without `--rill` to get the staging models.
+
+`tycoon data sources run` scaffolds the same staging models after a load into MotherDuck, when the source has none yet. Pass `--no-scaffold`, or set `transform.auto_scaffold: false` in `tycoon.yml`, to skip that step.
+
 ## Examples
 
 ```bash
