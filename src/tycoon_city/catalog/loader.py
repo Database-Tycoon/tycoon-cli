@@ -13,7 +13,7 @@ from .osi import discover_osi_path, join_semantics, read_osi
 from .retention import cap_catalog, drop_duplicate_keys
 from .run_history import RunHistory, read_run_history
 from .sql_lineage import scan_view_sql
-from .tycoon_project import TycoonProjectInfo, read_project_info
+from .tycoon_project import TycoonProjectInfo, is_motherduck, read_project_info
 
 logger = logging.getLogger(__name__)
 
@@ -21,17 +21,6 @@ logger = logging.getLogger(__name__)
 # it and decides the cap; a second binding in this module would be a second
 # name for one rule, and two names for one rule stop agreeing.
 __all__ = ["is_motherduck", "load_catalog", "load_context"]
-
-# A MotherDuck catalog, e.g. "md:my_db" or a share URL "md:_share/name/uuid".
-# DuckDB reads "motherduck:" as the same scheme and matches both case-insensitively.
-# This package does not import `tycoon`, so the rule is restated here rather than
-# shared with `tycoon.project.is_motherduck`.
-_MD_PREFIXES = ("md:", "motherduck:")
-
-
-def is_motherduck(source: str) -> bool:
-    return source.lower().startswith(_MD_PREFIXES)
-
 
 # The query part of an md:/motherduck: string can carry motherduck_token=<secret>.
 # tycoon_city doesn't import tycoon, so these mirror tycoon.config.redact_secrets.
