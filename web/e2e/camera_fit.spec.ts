@@ -123,6 +123,24 @@ test("a resize refits the opening view until the viewer takes the camera", async
   expect(moved, "a resize after a drag leaves the viewer's camera alone").toBeLessThan(0.01);
 });
 
+test("a click that doesn't move the camera keeps the opening view fitted", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "?settle=1&lens=none");
+  const pose = () => page.evaluate(() => window.__tycoonCity!.cameraPose());
+
+  // A click to inspect presses and releases without moving, but OrbitControls
+  // still reports the start of a gesture on the press.
+  const box = (await page.locator("canvas").boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForTimeout(300);
+  const clicked = await pose();
+
+  await page.setViewportSize({ width: 900, height: 900 });
+  await page.waitForTimeout(300);
+  const after = await pose();
+  expect(after.position, "a resize after a click still refits").not.toEqual(clicked.position);
+});
+
 test("after a refresh to a different catalog, H frames the new city", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await open(page, "?settle=1&lens=none");

@@ -145,8 +145,19 @@ export class Cameras {
     this.orbit = new OrbitControls(this.camera, dom);
     this.orbit.enableDamping = true;
     this.orbit.maxPolarAngle = Math.PI / 2 - 0.02; // never below the ground
+    // OrbitControls fires `start` on every pointer-down, a plain click to
+    // inspect a building included, so the view counts as taken only once a
+    // gesture actually moves the camera. Programmatic updates (a refit, the
+    // damping tick) fire `change` outside a gesture and leave it framed.
+    let gesture = false;
     this.orbit.addEventListener("start", () => {
-      this.framed = false;
+      gesture = true;
+    });
+    this.orbit.addEventListener("end", () => {
+      gesture = false;
+    });
+    this.orbit.addEventListener("change", () => {
+      if (gesture) this.framed = false;
     });
     const home = this.apply("home");
 
