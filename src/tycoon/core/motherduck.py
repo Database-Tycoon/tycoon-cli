@@ -9,9 +9,9 @@ A token counts as available when any of these holds:
   MotherDuck documents both spellings, and #450 and #477 accept both.
 * The connection string carries ``motherduck_token=<value>`` in its query part,
   and the value holds no ``${...}``. tycoon.yml interpolation leaves ``${VAR}``
-  in place when ``VAR`` is unset, and ``data sync --from`` and the city never
-  interpolate, so DuckDB would read the literal text as the token and start the
-  browser sign-in (#554).
+  in place when ``VAR`` is unset, and ``data sync --from`` and a source passed
+  to the city directly are never interpolated, so DuckDB would read the literal
+  text as the token and start the browser sign-in (#554).
 
 The file ``~/.duckdb/motherduck_token`` is deliberately not a token source. On
 DuckDB 1.5.4 with both variables unset, a valid token written to that file
@@ -19,9 +19,9 @@ still started the browser sign-in (#460), so a check that accepted the file
 would let through exactly the case it exists to stop.
 
 The city renderer keeps its own copies of these rules in
-``tycoon_city.export.build`` (the token check) and ``tycoon_city.catalog.loader``
-(the prefixes and redaction). Keep them in step until #491 decides whether the
-city imports this module instead.
+``tycoon_city.export.build`` (the token check), ``tycoon_city.catalog.tycoon_project``
+(the prefixes) and ``tycoon_city.catalog.loader`` (redaction). Keep them in step
+until #491 decides whether the city imports this module instead.
 """
 
 from __future__ import annotations
