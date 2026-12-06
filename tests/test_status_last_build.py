@@ -56,10 +56,8 @@ def status_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TycoonCon
         "name: test\nversion: 0.1.0\ndatabase:\n  raw: data/raw.duckdb\n"
         "  warehouse: data/warehouse.duckdb\nsources: {}\n"
     )
-    from tycoon.commands import status as status_mod
 
     cfg = TycoonConfig(project_root=tmp_path)
-    monkeypatch.setattr(status_mod, "config", cfg)
     monkeypatch.chdir(tmp_path)
 
     target = cfg.dbt_project_dir / "target"
@@ -133,3 +131,49 @@ class TestLayerLastBuild:
         )
 
         assert out.stdout.strip() == "2h ago"
+
+
+# What `tycoon init` wrote in 0.1.9: no schema_version, the Dagster `orchestrator` keys that
+# StackConfig defaulted, and the nao `ask` block that 0.1.10 retired.
+_YML_0_1_9 = """\
+name: legacy-shop
+version: 0.1.0
+description: A project created by tycoon 0.1.9
+database:
+  raw: data/raw.duckdb
+  warehouse: data/warehouse.duckdb
+sources:
+  orders:
+    type: filesystem
+    schema: raw_orders
+    config:
+      path: data/input
+stack:
+  ingestion: dlt
+  ingestion_managed: true
+  warehouse: duckdb
+  transformation: dbt
+  transformation_managed: true
+  bi: rill
+  bi_managed: true
+  orchestrator: dagster
+  orchestrator_managed: true
+ask:
+  port: 5005
+  include_schemas: []
+  exclude_schemas: []
+"""
+
+
+class TestUpgradedProject:
+    def test_a_0_1_9_project_runs_data_status_cleanly(self, tmp_path: Path, monkeypatch, cli_runner) -> None:
+        (tmp_path / "tycoon.yml").write_text(_YML_0_1_9)
+        monkeypatch.chdir(tmp_path)
+
+        result = cli_runner.invoke(app, ["data", "status"])
+
+        assert result.exit_code == 0, result.output
+        assert "Traceback" not in result.output
+        assert "Invalid tycoon.yml" not in result.output
+        assert "orders" in result.stdout
+        assert "No dbt manifest yet" in result.stdout
