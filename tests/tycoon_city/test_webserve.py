@@ -292,6 +292,18 @@ def test_fingerprint_returns_none_for_md_catalogs(tmp_path):
     assert webserve._fingerprint(str(tmp_path / "not_a_project_dir")) is not None
 
 
+def test_a_project_with_a_motherduck_warehouse_is_never_cached(tmp_path):
+    """#511: the project's local files can stay put while its MotherDuck
+    warehouse changes, so they cannot vouch for it. Stat-ing the `md:` string
+    as a path would make a missing file the cache key and serve a stale city."""
+    from tests.fixtures.tycoon_factory import make_tycoon_project
+
+    root = make_tycoon_project(tmp_path / "fx", warehouse_value="md:analytics?motherduck_token=abc")
+
+    assert webserve._source_files(str(root)) is None
+    assert webserve._fingerprint(str(root)) is None
+
+
 # --- The run-replay routes ---------------------------------------------------
 
 

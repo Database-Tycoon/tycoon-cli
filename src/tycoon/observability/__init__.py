@@ -42,6 +42,8 @@ Layout
   ``has_any_observability_data``.
 * ``dlt_capture``: dlt load history and ``trace.pickle`` runs.
 * ``dbt_capture``: dbt ``run_results.json`` and ``manifest.json``.
+* ``dbt_freshness``: dbt ``sources.json`` and its JSON log, read into a
+  ``SourceFreshnessChecked`` event for the ``events`` table.
 
 Callers import from this package; the submodules are an internal split.
 """
@@ -53,6 +55,12 @@ from tycoon.observability.dbt_capture import (
     capture_dbt_manifest,
     capture_dbt_manifest_safe,
     capture_dbt_safe,
+)
+from tycoon.observability.dbt_freshness import (
+    FRESHNESS_LOG_DIR,
+    FreshnessArtifacts,
+    freshness_event,
+    read_freshness_artifacts,
 )
 from tycoon.observability.dlt_capture import (
     capture_dlt,
@@ -69,6 +77,8 @@ from tycoon.observability.store import (
 )
 
 __all__ = [
+    "FRESHNESS_LOG_DIR",
+    "FreshnessArtifacts",
     "capture_dbt",
     "capture_dbt_manifest",
     "capture_dbt_manifest_safe",
@@ -80,6 +90,8 @@ __all__ = [
     "capture_dlt_trace_safe",
     "ensure_schema",
     "export_to_parquet",
+    "freshness_event",
     "has_any_observability_data",
     "metadata_db_path",
+    "read_freshness_artifacts",
 ]
