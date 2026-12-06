@@ -59,12 +59,14 @@ If `stack.bi = rill`: confirms `rill_dir` exists. Reports a skip if `bi: none` o
 
 For DuckDB warehouses: nothing to check (no auth).
 
-For MotherDuck warehouses (`md:<catalog>`): checks for either:
+For MotherDuck warehouses (`md:<catalog>`): checks for a token where every command that opens MotherDuck looks for one:
 
-- `MOTHERDUCK_TOKEN` env var, or
-- A cached OAuth token (one of `~/.duckdb/stored_tokens`, `~/.duckdb/motherduck_token`, `~/.config/motherduck/token`)
+- the `MOTHERDUCK_TOKEN` or `motherduck_token` environment variable (a blank value counts as unset), or
+- `motherduck_token=<value>` in the `database.warehouse` connection string.
 
-Reports `OK token (env)`, `OK OAuth (cached session)`, or `ERROR not configured`. Recognizing OAuth was added in v0.1.2.
+Reports `OK MotherDuck auth: token (env)`, `OK MotherDuck auth: token (connection string)`, or an error that says to export `MOTHERDUCK_TOKEN`.
+
+A sign-in cached on disk is not a token. When one of `~/.duckdb/stored_tokens`, `~/.duckdb/motherduck_token`, `~/.config/motherduck/token` or `~/Library/Application Support/motherduck/token` exists and no token is set, doctor reports `ERROR MotherDuck auth: no token` and names the file: DuckDB still opens a browser sign-in with only that file present, so `tycoon data query` and the other MotherDuck commands exit instead. From v0.1.2 to v0.2.5, doctor reported such a file as `OK MotherDuck auth: OAuth (cached session)`.
 
 For Snowflake / BigQuery / Redshift: warehouse auth lives in dbt's `profiles.yml` and isn't tycoon's concern. `doctor` skips these.
 
