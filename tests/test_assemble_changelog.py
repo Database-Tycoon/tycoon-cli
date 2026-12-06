@@ -190,6 +190,29 @@ def test_link_reference_with_a_different_url_fails_and_changes_nothing(project: 
     assert (project / "CHANGELOG.md").read_text() == before
 
 
+def test_link_reference_that_contradicts_a_released_section_fails_and_changes_nothing(project: Path) -> None:
+    before = (project / "CHANGELOG.md").read_text()
+    fragment = _fragment(
+        project, "600.fixed.md", "- Fix, follow-up to [#400][].\n\n[#400]: https://example.com/elsewhere\n"
+    )
+
+    result = _run(project)
+
+    assert result.returncode == 1
+    assert "600.fixed.md: link reference [#400] has a different URL" in result.stderr
+    assert fragment.exists()
+    assert (project / "CHANGELOG.md").read_text() == before
+
+
+def test_link_reference_that_matches_a_released_section_is_added_under_unreleased(project: Path) -> None:
+    _fragment(project, "600.fixed.md", f"- Fix, follow-up to [#400][].\n\n[#400]: {_url(400)}\n")
+
+    assert _run(project).returncode == 0
+
+    assert f"[#400]: {_url(400)}" in _unreleased(project).splitlines()
+    assert (project / "CHANGELOG.md").read_text().endswith(RELEASED)
+
+
 def test_one_fragment_leaves_the_rest_of_the_repository_changelog_untouched(tmp_path: Path) -> None:
     real = (REPO / "CHANGELOG.md").read_text()
     (tmp_path / "changelog.d").mkdir()

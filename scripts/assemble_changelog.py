@@ -139,6 +139,14 @@ def assemble(changelog: str, fragments: list[Fragment]) -> str:
         else:
             (sections[-1][1] if sections else preamble).append(line)
 
+    # Reference labels are document-wide in Markdown, so a fragment must agree with
+    # definitions in released sections too, not only with those under [Unreleased].
+    released: dict[str, str] = {}
+    for line in lines[:start] + lines[end:]:
+        reference = LINK_REFERENCE.match(line)
+        if reference:
+            released.setdefault(reference["label"], line)
+
     for fragment in sorted(fragments, key=lambda f: f.order):
         title = fragment.section.capitalize()
         body = next((b for t, b in sections if t.lower() == fragment.section), None)
@@ -148,7 +156,8 @@ def assemble(changelog: str, fragments: list[Fragment]) -> str:
         body[:] = _strip_blank_edges(body) + fragment.entry
         for line in fragment.references:
             label = LINK_REFERENCE.match(line)["label"]
-            existing = references.setdefault(label, line)
+            existing = references.get(label) or released.get(label) or line
+            references.setdefault(label, line)
             if existing.split(maxsplit=1)[1] != line.split(maxsplit=1)[1]:
                 raise FragmentError(
                     f"{fragment.path.name}: link reference [{label}] has a different URL from"
