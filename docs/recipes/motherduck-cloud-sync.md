@@ -16,17 +16,13 @@ A frozen local snapshot solves all three: dev queries are instant, the data is a
 
 ### 1. Authenticate with MotherDuck
 
-Either token-based:
+Export a token:
 
 ```bash
 export MOTHERDUCK_TOKEN=<your-token>     # get one at https://app.motherduck.com/token
 ```
 
-Or OAuth (browser-based, recognized by `tycoon doctor` since v0.1.2):
-
-```bash
-motherduck connect
-```
+A session cached by `motherduck connect` is not enough: `tycoon data query`, `data schema` and `data sync` exit with a one-line message when no token is set.
 
 ### 2. Initialize the project pointing at MotherDuck
 
@@ -46,7 +42,7 @@ For a fresh MotherDuck catalog, you'd typically create it from the MotherDuck UI
 tycoon doctor
 ```
 
-You should see `MotherDuck auth OK token (env)` (or `OAuth (cached session)`).
+You should see `MotherDuck auth OK token (env)`.
 
 ## Day-to-day: the sync pattern
 

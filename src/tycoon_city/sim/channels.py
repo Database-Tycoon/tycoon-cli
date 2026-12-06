@@ -61,9 +61,10 @@ DEFAULT_BINDINGS: dict[VisualChannel, str] = {
 def as_naive_utc(value: datetime) -> datetime:
     """Every timestamp normalised the same way: aware → UTC, then naive.
 
-    The metadata database stores naive timestamps that are UTC in practice
-    (Tower runs on UTC); treating naive as already-UTC is the documented
-    assumption, applied here and nowhere else.
+    A naive value is already UTC. The metadata database itself stores the
+    writer's local wall clock, so `catalog.run_history` converts each
+    timestamp to naive UTC as it reads it; nothing else may hand a raw
+    metadata timestamp to this function.
     """
     if value.tzinfo is not None:
         return value.astimezone(UTC).replace(tzinfo=None)

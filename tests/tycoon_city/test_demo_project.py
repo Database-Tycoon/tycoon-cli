@@ -21,6 +21,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from tycoon_city.catalog.run_history import read_run_history
 from tycoon_city.demo import DEMO_DIR_NAME, materialise
 from tycoon_city.demo.project import build_demo_project, semantic_source
 from tycoon_city.export.build import build_city
@@ -51,14 +52,18 @@ def demo_now(tmp_path_factory):
     return build_demo_project(tmp_path_factory.mktemp("live") / DEMO_DIR_NAME)
 
 
+def _started_at(root: Path) -> dict[str, datetime]:
+    """Each run's start as the city reads it: naive UTC in any local zone."""
+    history = read_run_history(root / ".tycoon" / "metadata.duckdb")
+    return {run.invocation_id: run.started_at for run in history.runs}
+
+
 def test_the_demo_ages_are_generated_from_the_clock_not_baked(demo_at_a_pinned_clock):
     """The whole argument for generating instead of baking. Build at a clock two
     years from now and the "21 days ago" mart is still 21 days old — a baked
     project would report the distance to its own bake date instead."""
     root, now = demo_at_a_pinned_clock
-    con = duckdb.connect(str(root / ".tycoon" / "metadata.duckdb"), read_only=True)
-    started = dict(con.execute("select invocation_id, started_at from dbt_runs").fetchall())
-    con.close()
+    started = _started_at(root)
 
     naive_now = now.replace(tzinfo=None)
     # Hand-checked against tycoon_city/demo/project.py's offsets.
@@ -69,9 +74,7 @@ def test_the_demo_ages_are_generated_from_the_clock_not_baked(demo_at_a_pinned_c
 
     # And the SAME scenario built two years later is still 21 days stale.
     far = build_demo_project(root.parent / "later", now + timedelta(days=730))
-    con = duckdb.connect(str(far / ".tycoon" / "metadata.duckdb"), read_only=True)
-    later = dict(con.execute("select invocation_id, started_at from dbt_runs").fetchall())
-    con.close()
+    later = _started_at(far)
     assert (now + timedelta(days=730)).replace(tzinfo=None) - later["old-run"] == timedelta(days=21)
 
 

@@ -9,6 +9,8 @@ import typer
 from rich.markup import escape
 
 from tycoon.config import load_config, redact_secrets
+from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_token, resolve_profile
+from tycoon.motherduck import missing_token_message
 from tycoon.utils.console import console, error, header, info, next_steps, success, warn
 
 
@@ -135,6 +137,22 @@ def run_all_cmd(
             warn(f"dbt project not found at {project_dir} — skipping transform.")
         else:
             import subprocess
+
+            resolved = resolve_profile(
+                project_root=cfg.root,
+                dbt_project_dir=project_dir,
+                overrides=ProfileOverrides(profiles_dir=project_dir, target=target),
+            )
+            # dbt runs with --profiles-dir <dbt project>, so a profile found anywhere else is not the one it reads.
+            missing = (
+                motherduck_locations_without_token(resolved.raw_target)
+                if resolved is not None and resolved.profiles_yml.parent.resolve() == project_dir.resolve()
+                else []
+            )
+            if missing:
+                error(missing_token_message(missing[0]))
+                _emit("error", "run-all failed: no MotherDuck token for dbt", stage="transform")
+                raise typer.Exit(1)
 
             console.rule("[bold cyan]dbt build")
             cmd = [dbt, "build", "--target", target, "--profiles-dir", str(project_dir)]
