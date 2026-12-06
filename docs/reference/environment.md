@@ -14,7 +14,7 @@ export MOTHERDUCK_TOKEN=eyJ…
 
 Get one at [app.motherduck.com/token](https://app.motherduck.com/token).
 
-OAuth is also recognized — run `motherduck connect` once to cache a session token under `~/.duckdb/`. `tycoon doctor` accepts either.
+The lower-case `motherduck_token` works too, and a blank value counts as unset. A session cached by `motherduck connect` is not a substitute: `tycoon data query`, `data schema` and `data sync` exit with a one-line message when neither variable is set, instead of starting a browser sign-in.
 
 ### `DLT_*`
 

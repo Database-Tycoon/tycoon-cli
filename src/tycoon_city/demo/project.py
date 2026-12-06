@@ -46,6 +46,7 @@ from .factory import (
     SourceSpec,
     TestSpec,
     make_tycoon_project,
+    metadata_timestamp,
     write_schema_changes,
     write_sources_json,
 )
@@ -292,8 +293,9 @@ def build_demo_project(root: Path, now: datetime | None = None) -> Path:
     `now` is injectable so a test can pin the clock; the default is the real
     one, which is the entire point of generating rather than baking.
     """
-    # Naive UTC, matching what the metadata database and dbt artifacts store:
-    # the loader compares these against `datetime.now()` without a zone.
+    # Naive UTC, the form dbt artifacts carry and the loader compares against
+    # `datetime.now()` without a zone. Metadata rows go through
+    # `metadata_timestamp`, which writes them the way the CLI does.
     stamp = (now or datetime.now(UTC)).replace(tzinfo=None)
 
     def ago(**kwargs) -> datetime:
@@ -318,11 +320,11 @@ def build_demo_project(root: Path, now: datetime | None = None) -> Path:
     con = duckdb.connect(str(project / ".tycoon" / "metadata.duckdb"))
     con.execute(
         "insert into dlt_runs values ('raw', 'load-9', 0, ?, 'hash', ?)",
-        [ago(hours=1), stamp],
+        [metadata_timestamp(ago(hours=1)), metadata_timestamp(stamp)],
     )
     con.execute(
         "insert into dlt_rows_by_table values ('raw', 'orders', 'load-9', 4200, ?)",
-        [stamp],
+        [metadata_timestamp(stamp)],
     )
     con.close()
 
