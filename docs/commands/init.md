@@ -12,7 +12,8 @@ Options:
   -n, --name TEXT          Project name (default: current directory name)
   --list-templates         List available templates and exit
   -p, --param TEXT         Template parameter in 'name=value' form (repeatable)
-  --upgrade                Migrate tycoon.yml to the current schema version and exit
+  --upgrade                Migrate tycoon.yml to the current schema version, add
+                           missing secret rules to .gitignore, and exit
   --no-venv                Scaffold without building the project's own .venv
   -h, --help               Show this message and exit
 ```
@@ -48,6 +49,8 @@ my-project/
 ├── .venv/                  # the project's own isolated environment
 └── .gitignore
 ```
+
+If the directory already has a `.gitignore`, `init` keeps your lines and appends any of its secret rules that are missing (`.env`, `.dlt/secrets.toml`, `**/profiles.yml`) under an `# Added by tycoon` comment. Running `init --upgrade` in an existing project does the same.
 
 Right after scaffolding, `init` builds the project's own `.venv` via [`tycoon setup`](setup.md)'s underlying flow: a `pyproject.toml` declaring `database-tycoon`, synced with `uv sync`. This is what makes a freshly added source actually runnable on the first try, its dependencies install into this environment, not wherever tycoon happens to be running.
 

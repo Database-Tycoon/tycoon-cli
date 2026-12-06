@@ -320,6 +320,51 @@ class TestDoctor:
         assert [level for level, _ in messages] == ["warn"]
         assert "DLT_DATA_DIR is set" in messages[0][1]
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores permissions")
+    @pytest.mark.parametrize("raw", ["raw.duckdb", "md:raw"])
+    def test_warns_when_the_project_dir_cannot_be_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated: Path, raw: str
+    ) -> None:
+        """gh-524: a run falls back to the shared dir here, so doctor must not say "kept per project"."""
+        a = _project(tmp_path, "project_a", monkeypatch)
+        cfg = self._with_source(a)
+        (cfg.root / "tycoon.yml").write_text((cfg.root / "tycoon.yml").read_text().replace("raw.duckdb", raw))
+        cfg = TycoonConfig(project_root=cfg.root)
+        tycoon_dir = a.root / ".tycoon"
+        tycoon_dir.mkdir(exist_ok=True)
+        tycoon_dir.chmod(0o555)
+        try:
+            messages = self._messages(monkeypatch, cfg)
+        finally:
+            tycoon_dir.chmod(0o755)
+
+        assert [level for level, _ in messages] == ["warn"]
+        msg = messages[0][1]
+        assert msg.startswith(f"dlt state: couldn't write {ps.project_dlt_data_dir(a.root)}")
+        assert str(isolated / ".dlt" / "pipelines") in msg
+        assert "Set DLT_DATA_DIR to a writable directory" in msg
+        assert not ps.project_dlt_data_dir(a.root).exists()
+
+    def test_doctor_and_the_run_share_one_writability_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Both ask ``project_pipelines_write_error``, so they can't disagree about the fallback."""
+        import tycoon.utils.console as console
+
+        a = _project(tmp_path, "project_a", monkeypatch)
+        monkeypatch.setattr(ps, "project_pipelines_write_error", lambda _root: PermissionError(13, "Permission denied"))
+        run_warnings: list[str] = []
+        monkeypatch.setattr(console, "warn", run_warnings.append)
+
+        with runner._project_dlt_state("github", "raw_github", str(a.root / "raw.duckdb")):
+            assert "DLT_DATA_DIR" not in os.environ
+        messages = self._messages(monkeypatch, self._with_source(a))
+
+        assert len(run_warnings) == 1 and "Permission denied" in run_warnings[0]
+        assert [level for level, _ in messages] == ["warn"]
+        assert "Permission denied" in messages[0][1]
+
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 class TestKeptOutOfGit:

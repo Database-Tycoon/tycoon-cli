@@ -168,11 +168,14 @@ def test_idempotent_for_a_fixed_now(tmp_path):
 
 
 def test_raw_tables_get_freshness_from_dlt_loads(tmp_path):
+    from datetime import UTC
+
     import duckdb
 
     root = make_tycoon_project(tmp_path / "fx")
     con = duckdb.connect(str(root / ".tycoon" / "metadata.duckdb"))
-    con.execute("insert into dlt_runs values ('raw', 'load-1', 0, '2026-08-04 09:00:00', 'h', now())")
+    loaded = datetime(2026, 8, 4, 9, 0, tzinfo=UTC)  # bound aware, as the CLI writes it
+    con.execute("insert into dlt_runs values ('raw', 'load-1', 0, ?, 'h', now())", [loaded])
     con.close()
 
     city = _city(load_context(root))

@@ -367,10 +367,9 @@ class TestImportTimeSafety:
     @pytest.mark.parametrize("args", [["city"], ["docs", "build"]])
     def test_config_independent_commands_run_with_invalid_yaml(self, cli_runner, tmp_path, monkeypatch, args):
         from tycoon.commands import docs
-        from tycoon.config import TycoonConfig
 
         (tmp_path / "tycoon.yml").write_text(self._INVALID_MARKUP)
-        monkeypatch.setattr("tycoon.config.config", TycoonConfig(project_root=tmp_path))
+        monkeypatch.chdir(tmp_path)
 
         calls = []
 
