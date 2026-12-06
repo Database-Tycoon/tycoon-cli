@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -81,17 +82,9 @@ def _seed_events(root: Path, events: list) -> Path:
 
 @pytest.fixture
 def history_project(tmp_path: Path, monkeypatch):
-    """Write tycoon.yml + seed metadata, then monkeypatch the history module's config."""
+    """Write tycoon.yml and run from inside the project, so the CLI builds its config from it."""
     _write_tycoon_yml(tmp_path)
 
-    # Patch config references on both modules that read it
-    from tycoon.commands import history as history_mod
-    from tycoon.commands import status as status_mod
-    from tycoon.config import TycoonConfig
-
-    cfg = TycoonConfig(project_root=tmp_path)
-    monkeypatch.setattr(history_mod, "config", cfg)
-    monkeypatch.setattr(status_mod, "config", cfg)
     monkeypatch.chdir(tmp_path)
     return tmp_path
 
@@ -448,14 +441,9 @@ class TestStatusRunsColumn:
     def test_runs_column_header_present(self, history_project, cli_runner):
         # Seed sources in tycoon.yml + data dir + raw DB
         _write_tycoon_yml(history_project, with_sources=True)
-        # Reload config after rewriting tycoon.yml
-        from tycoon.commands import status as status_mod
         from tycoon.config import TycoonConfig
 
-        cfg = TycoonConfig(project_root=history_project)
-        cfg.ensure_data_dir()
-        # Monkeypatch again since we rewrote the yaml after fixture setup
-        status_mod.config = cfg  # type: ignore[misc]
+        TycoonConfig(project_root=history_project).ensure_data_dir()
 
         # Create raw DB with the source's schema
         raw = history_project / "data" / "raw.duckdb"
@@ -474,12 +462,9 @@ class TestStatusRunsColumn:
 
     def test_runs_column_reflects_captured_loads(self, history_project, cli_runner):
         _write_tycoon_yml(history_project, with_sources=True)
-        from tycoon.commands import status as status_mod
         from tycoon.config import TycoonConfig
 
-        cfg = TycoonConfig(project_root=history_project)
-        cfg.ensure_data_dir()
-        status_mod.config = cfg  # type: ignore[misc]
+        TycoonConfig(project_root=history_project).ensure_data_dir()
 
         raw = history_project / "data" / "raw.duckdb"
         con = duckdb.connect(str(raw))
@@ -529,12 +514,10 @@ class TestHistoryLayerFilter:
         """Wire tycoon.yml + a project-level manifest with three layers."""
         _write_tycoon_yml(history_project, with_sources=False)
         from tycoon.commands import history as history_mod
-        from tycoon.commands import status as status_mod
         from tycoon.config import TycoonConfig
 
         cfg = TycoonConfig(project_root=history_project)
         monkeypatch.setattr(history_mod, "config", cfg)
-        monkeypatch.setattr(status_mod, "config", cfg)
 
         _write_manifest(
             cfg.dbt_project_dir,
@@ -869,22 +852,20 @@ def _show_dbt_run(cli_runner, row: str) -> str:
     return " ".join(result.stdout.split())
 
 
+needs_tzset = pytest.mark.skipif(
+    not hasattr(time, "tzset"), reason="pinning the local zone needs time.tzset, which Windows lacks"
+)
+
+
 class TestLocalTimeAcrossCommands:
     """`data status` and `data history` print the same run at the same local time (#322)."""
 
+    @needs_tzset
     def test_status_and_history_show_the_same_local_clock_time(self, history_project, cli_runner, monkeypatch):
-        import time
-
-        from tycoon.commands import history as history_mod
-        from tycoon.commands import status as status_mod
-        from tycoon.config import TycoonConfig
         from tycoon.utils.console import console
 
         monkeypatch.setattr(console, "width", 200)
         _write_tycoon_yml(history_project, with_sources=True)
-        cfg = TycoonConfig(project_root=history_project)
-        monkeypatch.setattr(history_mod, "config", cfg)
-        monkeypatch.setattr(status_mod, "config", cfg)
         _seed_events(
             history_project,
             [
@@ -916,10 +897,8 @@ class TestLocalTimeAcrossCommands:
 
 
 class TestLocalTimestamp:
-    @pytest.fixture(autouse=True)
+    @pytest.fixture
     def _new_york(self, monkeypatch):
-        import time
-
         with monkeypatch.context() as tz:
             tz.setenv("TZ", "America/New_York")
             time.tzset()
@@ -931,11 +910,15 @@ class TestLocalTimestamp:
 
         assert local_timestamp(None) == "—"
 
+    @needs_tzset
+    @pytest.mark.usefixtures("_new_york")
     def test_aware_value_is_converted_to_local_time(self):
         from tycoon.utils.timefmt import local_timestamp
 
         assert local_timestamp(datetime(2026, 12, 3, 19, 5, tzinfo=UTC)) == "2026-12-03 14:05 -0500"
 
+    @needs_tzset
+    @pytest.mark.usefixtures("_new_york")
     def test_naive_value_is_treated_as_utc(self):
         from tycoon.utils.timefmt import local_timestamp
 

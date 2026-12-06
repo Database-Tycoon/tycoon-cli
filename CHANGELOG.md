@@ -2,6 +2,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Added
+
+- **The metadata schema has a `source_freshness_checked` event type** ([#570][], part of [#340][]). One event records one `dbt source freshness` run in the `events` table of `.tycoon/metadata.duckdb`: the target, the `--select` scope, dbt's invocation id, the duration, dbt's exit code, an invocation-level error, and dbt's verdict for each source with its `max_loaded_at`, age and error text. A new reader in `tycoon.observability` builds it from `target/sources.json` and dbt's JSON log, because dbt 1.12 leaves a source that hit a runtime error out of `sources.json`, and `data history`'s read model lists it as a `source freshness` run. Nothing writes the event yet, so nothing changes for users in this release. No table or column changes; tycoon 0.1.10 to 0.2.5 skip rows of this type and return every other event, so a project can still go back to an older version. For contributors.
+- **A deprecation policy, and warning classes for code that imports tycoon** ([#189][]). The new [compatibility page](https://database-tycoon.github.io/tycoon-cli/reference/compatibility/) says how tycoon retires a command, option or `tycoon.yml` setting: the release that deprecates it keeps it working and warns, the changelog lists it under Deprecated, and it stays until at least the next minor release. `tycoon.deprecation` holds the warning classes (`TycoonWarning`, `TycoonDeprecationWarning`, `TycoonConfigWarning`), which Python code and pytest can filter or turn into errors by class. The page also covers hiding or escalating them with `PYTHONWARNINGS`. No command emits one yet, so command output is unchanged.
+
 ### Fixed
 
 - **`tycoon data layers` prints a source's last sync with its UTC offset, like `data status` and `data history`** ([#557][]). The Last Sync column showed local time without an offset, so the same run read `14:05` here and `2026-12-03 14:05 -0500` in the other two commands. It now prints the shared format, and the freshness labels (`12m ago`) come from the same code as `data status`. Stored timestamps are unchanged; only the display moves.
@@ -10,17 +15,23 @@ All notable changes to this project will be documented in this file. The format 
 - **`tycoon doctor` no longer suggests `uv add database-tycoon` for a `.venv` on an unsupported Python** ([#524][]). A working `.venv` on Python 3.11 or 3.14 with tycoon installed elsewhere was told to run `uv add database-tycoon`, which can't resolve against tycoon's `>=3.12,<3.14`. Doctor now reads the version from `.venv/pyvenv.cfg`, names it and the supported range, and suggests `tycoon setup --python 3.13 --force`, which rebuilds the `.venv` and re-resolves the project's dependencies. A `.venv` on 3.12 or 3.13, or one whose `pyvenv.cfg` has no readable version, gets the same advice as before.
 - **`tycoon data schema --schema` no longer blames the pattern when no database could be read** ([#524][]). When the database was missing, or the MotherDuck connection failed, the WARN row was followed by `No tables in a schema matching '<pattern>'`, which pointed at the pattern when the database was the problem. That line now prints only when at least one database was read and none of them had a matching table.
 - **`tycoon fire --run <history id>` no longer shows the previous run for a transform that captured nothing** ([#524][]). When `run_results.json` was stale, `tycoon data transform` skipped the capture but still recorded the run in `tycoon data history`, and `fire --run` with that history id showed the failures of the previous run of the same command if it had been captured in the last 10 minutes. A capture now matches a history id only when no other dbt run was recorded between the two, so that id reports `No run found` instead.
+- **`tycoon data transform` and `data run-all` no longer open a MotherDuck browser sign-in when no token is set** ([#492][]). tycoon runs dbt as a subprocess, and dbt-duckdb opens the MotherDuck connection itself, so a profile pointing at `md:` or `motherduck:` with no token reached the same browser sign-in [#460][] fixed for `data query`: a surprise at a terminal and a hang in a script, CI job or agent. `transform run`, `test`, `build` and `docs`, `data analyze --build`, and the dbt step of `run-all` now exit 1 before starting dbt with the same `No MotherDuck token for md:<db>` line as `data query`. This includes running at a terminal, where dbt used to wait for the browser sign-in: export `MOTHERDUCK_TOKEN` instead. The check reads the resolved dbt target the way dbt-duckdb does. Its `path` and every `attach:` entry count, so a target that writes to a local file and attaches an `md:` database is covered too. An `md:` `path` needs a token when dbt-duckdb connects: in `MOTHERDUCK_TOKEN` or `motherduck_token`, in the path's own query, in `config_options`, or in `settings` or the `motherduck` plugin's `config` (these two count only when no `attach:` entry is MotherDuck, because dbt-duckdb applies them after connecting otherwise). For `md:` attachments on a local `path`, `settings`, the plugin config and any attachment's query all count. dbt-duckdb's spellings `motherduck_token`, `token`, `MOTHERDUCK_TOKEN` and `TOKEN` are all accepted there. Local DuckDB targets are unaffected.
 
 ### Security
 
 - **The CI risk check fails when the base branch has no `check_ci_risks.py`** ([#523][]). The check runs the script from the PR's base commit so a PR cannot edit the rules that judge it, but when the base had no copy it ran the PR's own, which a PR could replace with an empty checker. The step now fails with an error asking for a rebase onto a branch that has the script. For contributors; installing tycoon from PyPI is unaffected.
 - **`tycoon init` in an existing repository now ignores secret files** ([#494][]). When the project already had a `.gitignore`, `init` skipped it, so `.env`, `.dlt/secrets.toml` and `profiles.yml` files stayed trackable and a later `git add .` could commit credentials. `init` now appends whichever of those rules are missing, under an `# Added by tycoon` comment, and leaves the existing lines alone. Running it again adds nothing. `tycoon init --upgrade` adds the missing rules to an existing project the same way. A `profiles.yml` rule you wrote yourself is never undercut: tycoon adds its `!dbt_project/profiles.yml` exception only when it adds the blanket rule in the same edit.
 
+[#189]: https://github.com/Database-Tycoon/tycoon-cli/issues/189
 [#322]: https://github.com/Database-Tycoon/tycoon-cli/issues/322
+[#340]: https://github.com/Database-Tycoon/tycoon-cli/issues/340
+[#460]: https://github.com/Database-Tycoon/tycoon-cli/issues/460
+[#492]: https://github.com/Database-Tycoon/tycoon-cli/issues/492
 [#494]: https://github.com/Database-Tycoon/tycoon-cli/issues/494
 [#523]: https://github.com/Database-Tycoon/tycoon-cli/issues/523
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
 [#557]: https://github.com/Database-Tycoon/tycoon-cli/issues/557
+[#570]: https://github.com/Database-Tycoon/tycoon-cli/issues/570
 
 ## [0.2.5] - 2026-11-20
 
