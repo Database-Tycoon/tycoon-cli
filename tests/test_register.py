@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 from tycoon.cli import app
@@ -801,6 +805,7 @@ class TestRegisterWarehouse:
         monkeypatch.chdir(project)
         _reload_config(monkeypatch, project)
         monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
+        monkeypatch.delenv("motherduck_token", raising=False)
 
         # Inputs: overwrite=y, choice=cloud, md name=myproj
         result = cli_runner.invoke(
@@ -943,6 +948,51 @@ class TestRegisterWarehouse:
         assert result.exit_code == 0
         final = yaml.safe_load(yml.read_text())
         assert final["database"]["warehouse"] == "data/old.duckdb"
+
+
+def _register_motherduck_warehouse(project: Path, home: Path, token_env: dict[str, str]) -> subprocess.CompletedProcess:
+    """Run `tycoon register warehouse --type motherduck` as a user would, in its own process.
+
+    The command resolves the project from the working directory, so a separate
+    process sees the tmp project without rebinding any tycoon module.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in ("MOTHERDUCK_TOKEN", "motherduck_token")}
+    env.update(token_env, HOME=str(home), COLUMNS="200", NO_COLOR="1")
+    return subprocess.run(
+        [sys.executable, "-m", "tycoon", "register", "warehouse"]
+        + ["--type", "motherduck", "--catalog", "my_demo", "--force", "--no-prompt"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+class TestRegisterWarehouseTokenCheck:
+    """`register warehouse` accepts the same MotherDuck tokens as the commands that open `md:`."""
+
+    @pytest.mark.parametrize("name", ["MOTHERDUCK_TOKEN", "motherduck_token"])
+    def test_either_spelling_counts_as_a_token(self, tmp_path, name):
+        project = tmp_path / "proj"
+        yml = _scaffold_tycoon_project(project, "proj")
+
+        result = _register_motherduck_warehouse(project, tmp_path / "home", {name: "tok"})
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "No MotherDuck token found" not in result.stdout
+        assert yaml.safe_load(yml.read_text())["database"]["warehouse"] == "md:my_demo"
+
+    @pytest.mark.parametrize("token_env", [{}, {"MOTHERDUCK_TOKEN": "   "}, {"motherduck_token": ""}])
+    def test_missing_or_blank_token_warns_and_still_registers(self, tmp_path, token_env):
+        project = tmp_path / "proj"
+        yml = _scaffold_tycoon_project(project, "proj")
+
+        result = _register_motherduck_warehouse(project, tmp_path / "home", token_env)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "No MotherDuck token found" in result.stdout
+        assert yaml.safe_load(yml.read_text())["database"]["warehouse"] == "md:my_demo"
 
 
 class TestRegisterRill:
