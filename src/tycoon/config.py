@@ -7,7 +7,11 @@ for backwards compatibility.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from typing import Any, cast
 
 from pydantic import ValidationError
 from rich.markup import escape
@@ -316,5 +320,41 @@ def load_config() -> TycoonConfig:
     return cfg
 
 
-# Singleton (used by modules not yet migrated to load_config)
-config = TycoonConfig()
+_ACTIVE: ContextVar[TycoonConfig | None] = ContextVar("tycoon_active_config", default=None)
+_fallback: TycoonConfig | None = None
+
+
+@contextmanager
+def activated(cfg: TycoonConfig) -> Iterator[TycoonConfig]:
+    """Make cfg the config that modules still reading `config` see for the duration of the block."""
+    token = _ACTIVE.set(cfg)
+    try:
+        yield cfg
+    finally:
+        _ACTIVE.reset(token)
+
+
+def current_config() -> TycoonConfig:
+    """The activated config, else one built from the working directory on first use and kept."""
+    active = _ACTIVE.get()
+    if active is not None:
+        return active
+    global _fallback
+    if _fallback is None:
+        _fallback = TycoonConfig()
+    return _fallback
+
+
+class _LegacyConfig:
+    """Stand-in for the old import-time singleton, resolving every attribute through current_config().
+
+    Inside a CLI invocation that is the TycoonConfig the root callback built, so modules not yet
+    passed a config explicitly agree with the ones that are. Removed once no module imports
+    `config` (#578).
+    """
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(current_config(), name)
+
+
+config: TycoonConfig = cast(TycoonConfig, _LegacyConfig())
