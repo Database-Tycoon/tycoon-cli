@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
+from typing import Any
 
 import typer
 from typer.core import TyperCommand, TyperGroup
@@ -10,6 +12,8 @@ from typer.core import TyperCommand, TyperGroup
 import tycoon
 from tycoon.commands.context import CliState, project_config
 from tycoon.config import TycoonConfig, activated
+from tycoon.deprecation import TycoonWarning
+from tycoon.utils.console import render_tycoon_warning_once
 
 _COMMAND_ORDER = [
     "init",
@@ -72,6 +76,15 @@ class _OrderedGroup(TyperGroup):
         for name, command in self.commands.items():
             if name not in {"city", "docs", "doctor", "init", "run"}:
                 _guard_project_commands(command)
+
+    def invoke(self, ctx: typer.Context) -> Any:
+        with warnings.catch_warnings():
+            # Appended, so a filter the user set with -W or PYTHONWARNINGS
+            # still wins. "always" keeps the per-module registry out of it:
+            # the hook dedups per invocation instead.
+            warnings.filterwarnings("always", category=TycoonWarning, append=True)
+            warnings.showwarning = render_tycoon_warning_once()
+            return super().invoke(ctx)
 
     def list_commands(self, ctx: object) -> list[str]:
         commands = super().list_commands(ctx)
