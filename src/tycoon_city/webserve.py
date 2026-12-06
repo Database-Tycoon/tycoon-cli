@@ -107,7 +107,8 @@ def _default_dist() -> Path | None:
 
 def _source_files(db_path: str) -> list[Path] | None:
     """Every file a load of `db_path` reads, or None when there are no files
-    behind it (an `md:` or `motherduck:` catalog, or a directory that is not a tycoon project).
+    behind it (an `md:` or `motherduck:` catalog, a tycoon project whose
+    warehouse is one, or a directory that is not a tycoon project).
 
     The list, not just the mtimes, is part of the key: a manifest that did not
     exist last request and does now is a change, and it shows up here as a new
@@ -122,7 +123,7 @@ def _source_files(db_path: str) -> list[Path] | None:
         info = read_project_info(path)
     except ValueError:  # a broken tycoon.yml; let the loader report it, uncached
         return None
-    if info is None:
+    if info is None or isinstance(info.warehouse_path, str):
         return None
     candidates = (
         path / TYCOON_FILE,

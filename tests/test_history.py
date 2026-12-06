@@ -81,17 +81,9 @@ def _seed_events(root: Path, events: list) -> Path:
 
 @pytest.fixture
 def history_project(tmp_path: Path, monkeypatch):
-    """Write tycoon.yml + seed metadata, then monkeypatch the history module's config."""
+    """Write tycoon.yml and run from inside the project, so the CLI builds its config from it."""
     _write_tycoon_yml(tmp_path)
 
-    # Patch config references on both modules that read it
-    from tycoon.commands import history as history_mod
-    from tycoon.commands import status as status_mod
-    from tycoon.config import TycoonConfig
-
-    cfg = TycoonConfig(project_root=tmp_path)
-    monkeypatch.setattr(history_mod, "config", cfg)
-    monkeypatch.setattr(status_mod, "config", cfg)
     monkeypatch.chdir(tmp_path)
     return tmp_path
 
@@ -448,14 +440,9 @@ class TestStatusRunsColumn:
     def test_runs_column_header_present(self, history_project, cli_runner):
         # Seed sources in tycoon.yml + data dir + raw DB
         _write_tycoon_yml(history_project, with_sources=True)
-        # Reload config after rewriting tycoon.yml
-        from tycoon.commands import status as status_mod
         from tycoon.config import TycoonConfig
 
-        cfg = TycoonConfig(project_root=history_project)
-        cfg.ensure_data_dir()
-        # Monkeypatch again since we rewrote the yaml after fixture setup
-        status_mod.config = cfg  # type: ignore[misc]
+        TycoonConfig(project_root=history_project).ensure_data_dir()
 
         # Create raw DB with the source's schema
         raw = history_project / "data" / "raw.duckdb"
@@ -474,12 +461,9 @@ class TestStatusRunsColumn:
 
     def test_runs_column_reflects_captured_loads(self, history_project, cli_runner):
         _write_tycoon_yml(history_project, with_sources=True)
-        from tycoon.commands import status as status_mod
         from tycoon.config import TycoonConfig
 
-        cfg = TycoonConfig(project_root=history_project)
-        cfg.ensure_data_dir()
-        status_mod.config = cfg  # type: ignore[misc]
+        TycoonConfig(project_root=history_project).ensure_data_dir()
 
         raw = history_project / "data" / "raw.duckdb"
         con = duckdb.connect(str(raw))
@@ -529,12 +513,10 @@ class TestHistoryLayerFilter:
         """Wire tycoon.yml + a project-level manifest with three layers."""
         _write_tycoon_yml(history_project, with_sources=False)
         from tycoon.commands import history as history_mod
-        from tycoon.commands import status as status_mod
         from tycoon.config import TycoonConfig
 
         cfg = TycoonConfig(project_root=history_project)
         monkeypatch.setattr(history_mod, "config", cfg)
-        monkeypatch.setattr(status_mod, "config", cfg)
 
         _write_manifest(
             cfg.dbt_project_dir,
