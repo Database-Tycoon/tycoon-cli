@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,11 @@ from tycoon.scaffolding.osi_generator import OSI_VERSION, has_sentinel
 LEGACY_OSI_VERSION = "0.1.1"
 REGENERATE_COMMAND = "tycoon semantics scaffold"
 UPGRADE_COMMAND = "tycoon semantics upgrade --force"
+DOCTOR_COMMAND = "tycoon semantics doctor"
+
+# Keys whose value is opaque to the upgrade: AI context allows any properties,
+# so a ``custom_extensions`` key inside it is user data, not an OSI extension.
+_OPAQUE_KEYS = {"ai_context"}
 
 # A `#` starts a comment only at the start of a line or after whitespace.
 _COMMENT_START = re.compile(r"(?<!\S)#")
@@ -52,6 +58,25 @@ def backup_path(path: Path) -> Path:
     return path.with_name(path.name + ".bak")
 
 
+def _with_target(command: str, flag: str, target: Path | None) -> str:
+    return f"{command} {flag} {shlex.quote(str(target))}" if target is not None else command
+
+
+def upgrade_command(target: Path | None = None) -> str:
+    """The upgrade command for ``target``; ``None`` means the project's default OSI file."""
+    return _with_target(UPGRADE_COMMAND, "--path", target)
+
+
+def regenerate_command(target: Path | None = None) -> str:
+    """The scaffold command for ``target``; ``None`` means the project's default OSI file."""
+    return _with_target(REGENERATE_COMMAND, "--out", target)
+
+
+def doctor_command(target: Path | None = None) -> str:
+    """The doctor command for ``target``; ``None`` means the project's default OSI file."""
+    return _with_target(DOCTOR_COMMAND, "--path", target)
+
+
 def is_legacy_osi(body: object) -> bool:
     """Whether a parsed OSI document is in the v0.1.1 shape."""
     return isinstance(body, dict) and ("semantic_model" in body or body.get("version") == LEGACY_OSI_VERSION)
@@ -71,12 +96,16 @@ def is_hand_owned_legacy(path: Path) -> bool:
 
 
 def legacy_message(path: Path) -> str:
-    """What ``doctor`` says about a v0.1.1 file instead of listing schema errors."""
+    """What ``doctor`` says about a v0.1.1 file instead of listing schema errors.
+
+    The commands name ``path`` explicitly, since the caller may have checked a
+    file other than the project's default one.
+    """
     prefix = f"{path} is in the OSI {LEGACY_OSI_VERSION} format, which Ossie {OSI_VERSION} tools reject."
     if has_sentinel(path):
-        return f"{prefix} Run `{REGENERATE_COMMAND}` to regenerate it in the current format."
+        return f"{prefix} Run `{regenerate_command(path)}` to regenerate it in the current format."
     return (
-        f"{prefix} Run `{UPGRADE_COMMAND}` to rewrite it in place; hand-written metrics and "
+        f"{prefix} Run `{upgrade_command(path)}` to rewrite it in place; hand-written metrics and "
         f"relationships are kept and the original is copied to {backup_path(path).name} first."
     )
 
@@ -101,7 +130,9 @@ def _convert_extensions(node: Any, where: str) -> Any:
         return node
     out: dict[str, Any] = {}
     for key, value in node.items():
-        if key == "custom_extensions":
+        if key in _OPAQUE_KEYS:
+            out[key] = value
+        elif key == "custom_extensions":
             out["nonportable_extensions"] = [
                 _nonportable(ext, f"{where}/custom_extensions/{i}") for i, ext in enumerate(value or [])
             ]

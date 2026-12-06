@@ -33,14 +33,15 @@ from tycoon.scaffolding.osi_generator import (
 )
 from tycoon.scaffolding.osi_upgrade import (
     LEGACY_OSI_VERSION,
-    REGENERATE_COMMAND,
-    UPGRADE_COMMAND,
     OsiUpgradeError,
     backup_path,
+    doctor_command,
     is_hand_owned_legacy,
     is_legacy_osi_file,
     legacy_message,
     plan_upgrade,
+    regenerate_command,
+    upgrade_command,
     upgrade_osi_file,
 )
 from tycoon.utils.console import error, header, info, success, warn
@@ -105,7 +106,7 @@ def scaffold(
     if out_path.exists() and not force and is_hand_owned_legacy(out_path):
         warn(
             f"Skipped {out_path}: it is in the OSI {LEGACY_OSI_VERSION} format and its sentinel line was removed, "
-            f"so tycoon leaves it to you. Run [bold]{UPGRADE_COMMAND}[/bold] to rewrite it in the current "
+            f"so tycoon leaves it to you. Run [bold]{upgrade_command(out_path if out else None)}[/bold] to rewrite it in the current "
             f"format, keeping its metrics and relationships; the original is copied to "
             f"{backup_path(out_path).name} first."
         )
@@ -180,17 +181,19 @@ def upgrade(
     header("OSI upgrade")
 
     osi_path = path.expanduser().resolve() if path else _default_out_path()
+    # Follow-up commands name the file only when the user did, so they act on the same one.
+    target = osi_path if path else None
     if not osi_path.exists():
-        error(f"OSI YAML not found at {osi_path}. Run [bold]tycoon semantics scaffold[/bold] first.")
+        error(f"OSI YAML not found at {osi_path}. Run [bold]{regenerate_command(target)}[/bold] first.")
         raise typer.Exit(1)
     if has_sentinel(osi_path):
-        info(f"{osi_path} still has its sentinel line, so [bold]{REGENERATE_COMMAND}[/bold] regenerates it.")
+        info(f"{osi_path} still has its sentinel line, so [bold]{regenerate_command(target)}[/bold] regenerates it.")
         raise typer.Exit(0)
 
     try:
         plan = upgrade_osi_file(osi_path) if force else plan_upgrade(osi_path)
     except yaml.YAMLError as exc:
-        error(f"Couldn't parse {osi_path}, so it was left unchanged. Run [bold]tycoon semantics doctor[/bold].")
+        error(f"Couldn't parse {osi_path}, so it was left unchanged. Run [bold]{doctor_command(target)}[/bold].")
         raise typer.Exit(1) from exc
     except OsiUpgradeError as exc:
         error(f"Couldn't upgrade {osi_path} from OSI {LEGACY_OSI_VERSION}: {exc} The file was left unchanged.")
@@ -209,14 +212,16 @@ def upgrade(
             f"{osi_path} is in the OSI {LEGACY_OSI_VERSION} format. The rewrite keeps its datasets, metrics "
             "and relationships" + (f" and drops {dropped}." if dropped else ".")
         )
-        info(f"Run [bold]{UPGRADE_COMMAND}[/bold] to rewrite it; the original is copied to {plan.backup_path} first.")
+        info(
+            f"Run [bold]{upgrade_command(target)}[/bold] to rewrite it; the original is copied to {plan.backup_path} first."
+        )
         raise typer.Exit(0)
 
     success(f"Upgraded {osi_path} from OSI {LEGACY_OSI_VERSION} to Apache Ossie {OSI_VERSION}, keeping its content.")
     info(f"The original is in {plan.backup_path}.")
     if dropped:
         warn(f"The rewrite dropped {dropped}; {plan.backup_path.name} still has them.")
-    info("Next: [bold]tycoon semantics doctor[/bold] to validate it.")
+    info(f"Next: [bold]{doctor_command(target)}[/bold] to validate it.")
 
 
 @app.command()

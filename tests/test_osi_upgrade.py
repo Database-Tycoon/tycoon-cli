@@ -16,6 +16,7 @@ from tycoon.scaffolding.osi_generator import OSI_VERSION, SENTINEL_LINE, validat
 from tycoon.scaffolding.osi_upgrade import (
     OsiUpgradeError,
     count_comment_lines,
+    legacy_message,
     upgrade_osi_document,
     upgrade_osi_file,
 )
@@ -78,6 +79,12 @@ class TestUpgradeDocument:
         assert "custom_extensions" not in field
         assert field["nonportable_extensions"] == [{"vendor_name": "OMNI", "data": {"format": "usd"}}]
 
+    def test_ai_context_is_kept_as_written(self):
+        context = {"instructions": "Use for revenue.", "custom_extensions": "not an OSI extension", "data": [1]}
+        body = {"version": "0.1.1", "semantic_model": [{"name": "a", "ai_context": context}]}
+        doc = upgrade_osi_document(body)
+        assert doc["ai_context"] == context
+
     @pytest.mark.parametrize("models", [[], [{"name": "a"}, {"name": "b"}]])
     def test_refuses_anything_but_one_model(self, models):
         with pytest.raises(OsiUpgradeError, match="exactly one"):
@@ -90,6 +97,16 @@ class TestUpgradeDocument:
         }
         with pytest.raises(OsiUpgradeError, match="JSON object"):
             upgrade_osi_document(body)
+
+
+class TestCommandHints:
+    def test_legacy_message_names_the_file_it_checked(self, tmp_path):
+        path = _write(tmp_path / "my osi.yaml", LEGACY)
+        assert f"tycoon semantics upgrade --force --path '{path}'" in legacy_message(path)
+
+    def test_legacy_message_for_a_sentineled_file_names_the_scaffold_target(self, tmp_path):
+        path = _write(tmp_path / "osi.yaml", LEGACY, sentinel=True)
+        assert f"tycoon semantics scaffold --out {path}" in legacy_message(path)
 
 
 class TestCommentCount:
@@ -186,7 +203,7 @@ class TestCommands:
         path = _write(project / "osi.yaml", LEGACY, sentinel=True)
         result = self._run(cli_runner, "doctor", "--path", str(path))
         assert result.exit_code == 1
-        assert "Run `tycoon semantics scaffold` to regenerate it" in _flat(result.output)
+        assert "Run `tycoon semantics scaffold --out" in _flat(result.output)
 
     def test_tycoon_doctor_check_names_the_upgrade(self, project, monkeypatch):
         from tycoon.commands import semantics
@@ -206,6 +223,15 @@ class TestCommands:
         assert "tycoon semantics upgrade --force" in _flat(result.output)
         assert path.read_text() == before
         assert not (project / "osi.yaml.bak").exists()
+
+    def test_hints_name_a_custom_file(self, project, cli_runner):
+        path = _write(project / "custom.yaml", LEGACY)
+        scaffold = _flat(self._run(cli_runner, "scaffold", "--out", str(path)).output)
+        assert "upgrade --force --path" in scaffold and "custom.yaml" in scaffold.split("--path", 1)[1]
+        report = _flat(self._run(cli_runner, "upgrade", "--path", str(path)).output)
+        assert "upgrade --force --path" in report and "custom.yaml" in report.split("--path", 1)[1]
+        forced = _flat(self._run(cli_runner, "upgrade", "--path", str(path), "--force").output)
+        assert "Next: tycoon semantics doctor --path" in forced
 
     def test_scaffold_skips_a_hand_owned_file_with_a_yaml_typo(self, project, cli_runner):
         path = project / "osi.yaml"
