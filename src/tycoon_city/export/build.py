@@ -16,6 +16,7 @@ from pathlib import Path
 from ..catalog.errors import CatalogError
 from ..catalog.loader import load_context
 from ..catalog.models import PipelineContext
+from ..catalog.tycoon_project import is_motherduck, read_project_info
 from ..sim.channels import DEFAULT_BINDINGS, VisualChannel, apply_signals
 from ..sim.city import CityMap
 from ..sim.generator import generate_city
@@ -23,11 +24,9 @@ from ..sim.tiles import ZoneStyle
 
 
 # A copy of the token check in `tycoon.core.motherduck`: the renderer does not
-# import `tycoon`. The prefixes mirror its `is_motherduck`: `md:` and
-# `motherduck:`, matched case-insensitively as DuckDB does. Keep the two in step.
+# import `tycoon`. Keep the two in step.
 # `~/.duckdb/motherduck_token` is deliberately not a token source: on DuckDB 1.5.4
 # a valid token in that file, with both variables unset, still started the sign-in.
-_MD_PREFIXES = ("md:", "motherduck:")
 _TOKEN_ENV_NAMES = ("MOTHERDUCK_TOKEN", "motherduck_token")
 _QUERY_TOKEN_RE = re.compile(r"[?&]motherduck_token=[^&\s]", re.IGNORECASE)
 
@@ -39,14 +38,32 @@ def _has_motherduck_token(source: str) -> bool:
     return bool(_QUERY_TOKEN_RE.search(source))
 
 
+def _motherduck_catalog(db_path: str | Path) -> str | None:
+    """The MotherDuck catalog a load of `db_path` connects to, if any: `db_path`
+    itself, or the warehouse of the tycoon project directory it names (#511)."""
+    source = str(db_path)
+    if is_motherduck(source):
+        return source
+    if not Path(source).is_dir():
+        return None
+    try:
+        info = read_project_info(source)
+    except ValueError:  # a broken tycoon.yml is the loader's to report, in its own words
+        return None
+    if info is None or not isinstance(info.warehouse_path, str):
+        return None
+    return info.warehouse_path
+
+
 def require_motherduck_token(db_path: str | Path) -> None:
     """Raise `CatalogError` for an `md:` or `motherduck:` catalog with no token (#460).
 
     Without one, DuckDB starts a browser sign-in and blocks until it finishes.
-    A file or directory returns at once and never reaches the lookup.
+    A tycoon project directory is checked against its warehouse. A file, or a
+    project with a local warehouse, returns at once and never reaches the lookup.
     """
-    source = str(db_path)
-    if not source.lower().startswith(_MD_PREFIXES) or _has_motherduck_token(source):
+    source = _motherduck_catalog(db_path)
+    if source is None or _has_motherduck_token(source):
         return
     name = source.split("?", 1)[0]
     raise CatalogError(f"No MotherDuck token for {name}: export MOTHERDUCK_TOKEN and run again.")

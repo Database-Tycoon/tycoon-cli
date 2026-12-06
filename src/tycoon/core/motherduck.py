@@ -15,9 +15,9 @@ still started the browser sign-in (#460), so a check that accepted the file
 would let through exactly the case it exists to stop.
 
 The city renderer keeps its own copies of these rules in
-``tycoon_city.export.build`` (the token check) and ``tycoon_city.catalog.loader``
-(the prefixes and redaction). Keep them in step until #491 decides whether the
-city imports this module instead.
+``tycoon_city.export.build`` (the token check), ``tycoon_city.catalog.tycoon_project``
+(the prefixes) and ``tycoon_city.catalog.loader`` (redaction). Keep them in step
+until #491 decides whether the city imports this module instead.
 """
 
 from __future__ import annotations
