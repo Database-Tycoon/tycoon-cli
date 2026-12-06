@@ -28,6 +28,7 @@ def home(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
     monkeypatch.delenv("motherduck_token", raising=False)
+    monkeypatch.delenv("MD_PROD_TOKEN", raising=False)
     return home
 
 
@@ -290,7 +291,7 @@ class TestProjectWarehouseToken:
         )
 
     def test_set_reference_in_the_warehouse_is_expanded_into_a_token(self, home, monkeypatch, tmp_path):
-        # Unlike a source on the command line, tycoon.yml is interpolated the way the CLI does it.
+        # Unlike a source on the command line, tycoon.yml has `${VAR}` expanded (but not `${VAR:-default}`).
         monkeypatch.setenv("MD_PROD_TOKEN", "prod-token")
         require_motherduck_token(_md_project(tmp_path, "md:analytics?motherduck_token=${MD_PROD_TOKEN}"))
 

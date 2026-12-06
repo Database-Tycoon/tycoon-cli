@@ -30,9 +30,10 @@ from ..sim.tiles import ZoneStyle
 _TOKEN_ENV_NAMES = ("MOTHERDUCK_TOKEN", "motherduck_token")
 _QUERY_TOKEN_RE = re.compile(r"[?&]motherduck_token=([^&\s]*)", re.IGNORECASE)
 # A source given on the command line or in the environment reaches this check
-# uninterpolated, and a project's warehouse keeps any `${...}` whose variable is
-# unset, so the reference would go to DuckDB as literal text and start the
-# sign-in (#554). It does not count.
+# uninterpolated. A project's warehouse has `${VAR}` expanded, but keeps a
+# `${VAR}` whose variable is unset and any `${VAR:-default}` (which the CLI
+# expands and the city does not). Either would go to DuckDB as literal text and
+# start the sign-in (#554), so it does not count.
 _ENV_REFERENCE_RE = re.compile(r"\$\{[^}]*\}")
 
 

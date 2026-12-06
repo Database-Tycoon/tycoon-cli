@@ -78,7 +78,13 @@ A token saved in `~/.duckdb/motherduck_token` does not count. With none of the t
 No MotherDuck token for md:analytics: export MOTHERDUCK_TOKEN and run again.
 ```
 
-The message and every other error name the warehouse without its query string, so a token in the connection string is never printed. If the warehouse string refers to `${MOTHERDUCK_TOKEN}` and that variable is unset, the text is kept as written and still counts as a token ([#554](https://github.com/Database-Tycoon/tycoon-cli/issues/554)), so the command goes on to DuckDB, which opens a browser sign-in and waits. Export the variable before you run it.
+The message and every other error name the warehouse without its query string, so a token in the connection string is never printed. If the warehouse string refers to `${MOTHERDUCK_TOKEN}` and that variable is unset, the reference does not count as a token ([#554](https://github.com/Database-Tycoon/tycoon-cli/issues/554)). `tycoon city` exits 1 before it connects and names the reference:
+
+```
+No MotherDuck token for md:analytics: motherduck_token holds ${MOTHERDUCK_TOKEN}, which was not expanded; export MOTHERDUCK_TOKEN and run again.
+```
+
+The city expands `${VAR}` only. A `${VAR:-default}` reference, which the CLI expands to its default, is kept as written, so the city refuses it the same way.
 
 The city's web server reads a local project's files once and reuses the result until one of them changes. For a MotherDuck project the server does not fingerprint the project's files (`manifest.json`, `sources.json` and the run history), so it never caches it: every request rebuilds the catalog, and a refresh of the page shows the warehouse as it is now. Each request therefore runs several queries against MotherDuck.
 
