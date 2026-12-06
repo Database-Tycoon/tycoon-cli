@@ -98,3 +98,34 @@ metadata:
     assert info.name == "v11_proj"
     assert info.warehouse_path == root / "data" / "wh.duckdb"
     assert info.metadata_db_path == meta_file
+
+
+@pytest.mark.parametrize(
+    "warehouse",
+    ["md:analytics", "motherduck:analytics", "MD:analytics", "md:analytics?motherduck_token=abc"],
+)
+def test_a_motherduck_warehouse_is_a_catalog_not_a_path_under_the_root(tmp_path, warehouse):
+    """#511: joined onto the root, `md:analytics` became `<root>/md:analytics`,
+    a file that never exists. The connection string must reach the loader whole."""
+    root = make_tycoon_project(tmp_path / "fx", warehouse_value=warehouse)
+
+    info = read_project_info(root)
+
+    assert info.warehouse_path == warehouse
+
+
+def test_a_motherduck_warehouse_from_an_env_var_is_a_catalog(tmp_path, monkeypatch):
+    monkeypatch.setenv("FX_WAREHOUSE", "md:analytics")
+    root = make_tycoon_project(tmp_path / "fx", warehouse_value="${FX_WAREHOUSE}")
+
+    info = read_project_info(root)
+
+    assert info.warehouse_path == "md:analytics"
+
+
+def test_a_local_path_containing_md_colon_stays_a_path(tmp_path):
+    root = make_tycoon_project(tmp_path / "fx", warehouse_value="data/md:backup/fx.duckdb")
+
+    info = read_project_info(root)
+
+    assert info.warehouse_path == root / "data" / "md:backup" / "fx.duckdb"
