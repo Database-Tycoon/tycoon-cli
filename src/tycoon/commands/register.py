@@ -116,7 +116,7 @@ def _create_new_dbt_project(
 
 
 def _require_tycoon_yml(root: Path) -> Path:
-    """Resolve the tycoon.yml path, or bail if no project."""
+    """Return the tycoon.yml path under ``root``, or exit 1 if the file is missing."""
     if not (root / PROJECT_FILENAME).is_file():
         error(
             "No tycoon.yml found in the current project. "

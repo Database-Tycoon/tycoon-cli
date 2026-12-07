@@ -407,6 +407,25 @@ class TestRegisterDbtCreate:
         assert data["custom_note"] == "keep me"
 
 
+class TestRegisterWithoutProject:
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["register", "dbt", "somewhere"],
+            ["register", "warehouse", "--type", "local", "--path", "x.duckdb", "--no-prompt"],
+            ["register", "rill", "somewhere"],
+        ],
+        ids=["dbt", "warehouse", "rill"],
+    )
+    def test_exits_without_creating_tycoon_yml(self, cli_runner, tmp_path, monkeypatch, args):
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "bare"\n')
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, args)
+        assert result.exit_code == 1
+        assert "No tycoon.yml found" in result.output
+        assert not (tmp_path / "tycoon.yml").exists()
+
+
 class TestRegisterDbtExternalE2E:
     """End-to-end: scaffold a standalone dbt project, register it with
     custom profile/target flags, then run a real `tycoon data transform
