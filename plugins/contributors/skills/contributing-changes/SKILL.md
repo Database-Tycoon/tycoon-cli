@@ -39,14 +39,16 @@ Consequences:
    (`gh issue edit <N> --milestone <release>`), so the milestone's open count
    reflects the work left.
 2. Before writing code, list the files the change will touch, including tests,
-   `CHANGELOG.md` and docs. Over 8 counted files means several PRs, and an
+   the changelog fragment and docs. Over 8 counted files means several PRs, and an
    issue that needs several PRs gets sub-issues, one per PR (CONTRIBUTING.md,
    "Break up large issues").
 3. Branch from the active release branch.
 4. Tests: new behaviour needs a test, and a bug fix needs a regression test. For
    a CLI-surface bug, use the subprocess layer (testing-cli-changes skill).
-5. Update `CHANGELOG.md` under `[Unreleased]` in the section for the change's
-   type.
+5. Add the changelog entry as `changelog.d/<issue>.<section>.md` instead of
+   editing `CHANGELOG.md`, so PRs don't conflict there. `changelog.d/README.md`
+   shows the format; `uv run python scripts/assemble_changelog.py --check`
+   validates it.
 6. A user-visible change also updates `README.md` and the relevant `docs/` page.
 7. Before pushing, run the gates CI runs, with `uv run`:
    `uv run pytest -q`, `uv run ruff check src tests`,
