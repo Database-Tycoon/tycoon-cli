@@ -18,7 +18,9 @@ sections first.
 ## Before the merge to main
 
 1. Finish the record on the release branch, in the same commit series:
-   - `CHANGELOG.md`: convert `[Unreleased]` into `## [<ver>] - YYYY-MM-DD`.
+   - `CHANGELOG.md`: run `uv run python scripts/assemble_changelog.py` to move
+     the `changelog.d/` fragments under `[Unreleased]` and delete them, review
+     the result, then convert `[Unreleased]` into `## [<ver>] - YYYY-MM-DD`.
    - `docs/releases/v<ver>.md`: the long-form notes. The CHANGELOG and this page
      must agree, since CI and readers both use them.
    - Regenerate Rich-output snapshots if user-facing strings changed (see the
