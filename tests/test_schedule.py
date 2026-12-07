@@ -338,6 +338,14 @@ class TestScheduleCommand:
         assert Path(plist["WorkingDirectory"]).resolve() == project.resolve()
         assert ["load", str(sched.launchd_plist_path("nightly", host.home))] in host.calls("launchctl")
 
+    def test_add_from_a_subdirectory_runs_in_the_project_root(self, cli_runner, project, monkeypatch, scheduler_host):
+        host = scheduler_host("darwin")
+        (project / "dbt").mkdir(exist_ok=True)
+        monkeypatch.chdir(project / "dbt")
+        result = cli_runner.invoke(app, ["schedule", "add", "nightly"])
+        assert result.exit_code == 0, result.output
+        assert Path(_installed_plist(host, "nightly")["WorkingDirectory"]).resolve() == project.resolve()
+
     def test_add_on_linux_enables_a_systemd_timer(self, cli_runner, project, scheduler_host):
         host = scheduler_host("linux")
         result = cli_runner.invoke(app, ["schedule", "add", "nightly"])
