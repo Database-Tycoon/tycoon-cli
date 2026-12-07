@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -678,6 +680,151 @@ class TestSaveKeepsUnknownKeys:
         assert getattr(project, key) == expected
         save_project(project, tmp_path)
         assert (tmp_path / "tycoon.yml").read_text().startswith(f"name: legacy\n{yml_value}\n")
+
+
+# Keys YAML 1.1 reads as a bool, an int or a date, at the top level, on a
+# source, on a resource and under stack:. Older tycoons ignored them on load.
+_NON_STRING_KEYS_YML = """\
+name: legacy
+on: push
+2: second
+sources:
+  stale:
+    type: rest_api
+    schema: raw_stale
+  files:
+    type: filesystem
+    schema: raw_files
+    yes: kept
+    resources:
+    - table_name: orders
+      path: data/orders
+      file_glob: "*.csv"
+      off: 0
+stack:
+  ingestion: dlt
+  2024-01-01: launch
+"""
+
+# The same keys as paths into the file as yaml.safe_load reads it.
+_NON_STRING_KEY_PATHS: tuple[tuple[Any, ...], ...] = (
+    (True,),
+    (2,),
+    ("sources", "files", True),
+    ("sources", "files", "resources", 0, False),
+    ("stack", date(2024, 1, 1)),
+)
+
+
+def _get_path(data: Any, path: tuple[Any, ...]) -> Any:
+    for segment in path:
+        data = data[segment]
+    return data
+
+
+def _fail_dlt_init(monkeypatch) -> None:
+    """Make `dlt init` fail as it does with no network, and run every other command."""
+    real_run = subprocess.run
+
+    def run(args, *a, **k):
+        if list(args[1:4]) == ["-m", "dlt", "init"]:
+            return subprocess.CompletedProcess(args, 1, "", "simulated network failure")
+        return real_run(args, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def _add_over_files_with_failed_install(project_dir: Path, monkeypatch) -> str:
+    """Run `sources add --force` over the `files` source, fail its install, and return tycoon.yml."""
+    (project_dir / "pyproject.toml").write_text('[project]\nname = "legacy"\n')
+    monkeypatch.chdir(project_dir)
+    _fail_dlt_init(monkeypatch)
+    args = ["data", "sources", "add", "github", "--name", "files", "--config", "owner=dlt-hub"]
+    result = CliRunner().invoke(app, [*args, "--config", "repo=dlt", "--force", "--no-prompt"])
+    assert result.exit_code == 1, result.output
+    assert "restored 'files'" in result.output
+    return (project_dir / "tycoon.yml").read_text()
+
+
+class TestSaveKeepsNonStringKeys:
+    """gh-563 review: keys YAML 1.1 reads as non-strings still load and survive a rewrite."""
+
+    def test_project_with_non_string_keys_loads(self, tmp_path):
+        (tmp_path / "tycoon.yml").write_text(_NON_STRING_KEYS_YML)
+
+        project = load_project(tmp_path)
+
+        assert project is not None
+        assert set(project.sources) == {"stale", "files"}
+
+    def test_sources_remove_writes_non_string_keys_back_unchanged(self, tmp_path, monkeypatch):
+        (tmp_path / "tycoon.yml").write_text(_NON_STRING_KEYS_YML)
+        original = yaml.safe_load(_NON_STRING_KEYS_YML)
+
+        on_disk = _remove_source_with_cli(tmp_path, "stale", monkeypatch)
+
+        saved = yaml.safe_load(on_disk)
+        assert "stale" not in saved["sources"]
+        for path in _NON_STRING_KEY_PATHS:
+            assert _get_path(saved, path) == _get_path(original, path)
+        stale_block = ["  stale:", "    type: rest_api", "    schema: raw_stale"]
+        expected_lines = [line for line in _NON_STRING_KEYS_YML.splitlines() if line not in stale_block]
+        saved_lines = iter(on_disk.splitlines())
+        assert [line for line in expected_lines if line not in saved_lines] == []
+
+    def test_restored_source_keeps_non_string_keys(self, tmp_path, monkeypatch):
+        (tmp_path / "tycoon.yml").write_text(_NON_STRING_KEYS_YML)
+        original = yaml.safe_load(_NON_STRING_KEYS_YML)
+
+        saved = yaml.safe_load(_add_over_files_with_failed_install(tmp_path, monkeypatch))
+
+        for path in _NON_STRING_KEY_PATHS:
+            assert _get_path(saved, path) == _get_path(original, path)
+
+
+class TestForceRestoreKeepsEnvReferences:
+    """gh-563 review: a source restored after a failed `sources add --force` keeps its ${VAR} references."""
+
+    _SECRET = "not-a-real-secret"
+
+    def test_unknown_key_on_a_restored_resource_keeps_its_reference(self, tmp_path, monkeypatch):
+        (tmp_path / "tycoon.yml").write_text(
+            "name: legacy\n"
+            "sources:\n"
+            "  files:\n"
+            "    type: filesystem\n"
+            "    schema: raw_files\n"
+            "    resources:\n"
+            "    - table_name: orders\n"
+            "      path: data/orders\n"
+            "      x-token: ${TYCOON_TEST_FAKE_SECRET}\n"
+        )
+        monkeypatch.setenv("TYCOON_TEST_FAKE_SECRET", self._SECRET)
+
+        on_disk = _add_over_files_with_failed_install(tmp_path, monkeypatch)
+
+        assert self._SECRET not in on_disk
+        resource = yaml.safe_load(on_disk)["sources"]["files"]["resources"][0]
+        assert resource["x-token"] == "${TYCOON_TEST_FAKE_SECRET}"
+
+    def test_config_value_of_a_restored_source_keeps_its_reference(self, tmp_path, monkeypatch):
+        (tmp_path / "tycoon.yml").write_text(
+            "name: legacy\n"
+            "sources:\n"
+            "  files:\n"
+            "    type: rest_api\n"
+            "    schema: raw_files\n"
+            "    config:\n"
+            "      base_url: https://example.com\n"
+            "      token: ${TYCOON_TEST_FAKE_SECRET}\n"
+        )
+        monkeypatch.setenv("TYCOON_TEST_FAKE_SECRET", self._SECRET)
+
+        on_disk = _add_over_files_with_failed_install(tmp_path, monkeypatch)
+
+        assert self._SECRET not in on_disk
+        config = yaml.safe_load(on_disk)["sources"]["files"]["config"]
+        assert config == {"base_url": "https://example.com", "token": "${TYCOON_TEST_FAKE_SECRET}"}
 
 
 class TestMigrateProject:

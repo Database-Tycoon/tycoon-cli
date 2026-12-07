@@ -9,7 +9,16 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 
 class IngestionTool(str, Enum):
@@ -53,6 +62,20 @@ class YmlModel(BaseModel):
     """
 
     model_config = ConfigDict(extra="allow")
+
+    # Keys YAML 1.1 reads as something other than a string, such as a plain
+    # `on`, `yes` or `1`. Pydantic rejects them as extra keys, so they are
+    # held here instead and written back by save_project.
+    _non_string_keys: dict[Any, Any] = PrivateAttr(default_factory=dict)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _set_aside_non_string_keys(cls, data: Any, handler: ModelWrapValidatorHandler[YmlModel]) -> YmlModel:
+        if not isinstance(data, dict) or all(isinstance(key, str) for key in data):
+            return handler(data)
+        model = handler({key: item for key, item in data.items() if isinstance(key, str)})
+        model._non_string_keys = {key: item for key, item in data.items() if not isinstance(key, str)}
+        return model
 
 
 class FivetranIngestionMetadata(YmlModel):
@@ -407,6 +430,9 @@ class NotifyConfig(YmlModel):
 class TycoonProject(YmlModel):
     """Top-level tycoon.yml schema."""
 
+    # The file as load_project parsed it, before ${VAR} expansion.
+    _as_written: Any = PrivateAttr(default=None)
+
     name: str = Field(default="my-project", description="Project name")
     version: str = Field(default="0.1.0", description="Project version")
     description: Any = Field(
@@ -522,8 +548,9 @@ def load_project(project_root: Path) -> TycoonProject | None:
     raw = yaml.safe_load(path.read_text())
     if raw is None:
         return TycoonProject()
-    raw = _interpolate_allowed_fields(raw)
-    return TycoonProject.model_validate(raw)
+    project = TycoonProject.model_validate(_interpolate_allowed_fields(raw))
+    project._as_written = raw
+    return project
 
 
 def save_project(project: TycoonProject, project_root: Path) -> None:
@@ -557,6 +584,7 @@ def save_project(project: TycoonProject, project_root: Path) -> None:
 
     loaded = _interpolate_allowed_fields(yaml.safe_load(text))
     _keep_written_values(project, data, loaded, existing)
+    _keep_env_references(data, project._as_written)
 
     existing_meta = (existing.get("stack") or {}).get("ingestion_metadata")
     if existing_meta is not None and isinstance(data.get("stack"), dict):
@@ -585,12 +613,18 @@ def _keep_written_values(value: Any, data: Any, loaded: Any, written: Any) -> No
     document. A key is copied only while the model still holds the value it
     was loaded with, so a value changed in memory is still written.
     """
-    if isinstance(value, list) and isinstance(data, list) and isinstance(loaded, list) and isinstance(written, list):
-        for item in zip(value, data, loaded, written):
-            _keep_written_values(*item)
+    if isinstance(value, list) and isinstance(data, list):
+        loaded = loaded if isinstance(loaded, list) else []
+        written = written if isinstance(written, list) else []
+        for i, (item, item_data) in enumerate(zip(value, data)):
+            _keep_written_values(item, item_data, _item_at(loaded, i), _item_at(written, i))
         return
-    if not (isinstance(data, dict) and isinstance(loaded, dict) and isinstance(written, dict)):
+    if not isinstance(data, dict):
         return
+    # A node that is not on disk, such as a source restored after a failed
+    # `sources add --force`, still gets its non-string keys back.
+    loaded = loaded if isinstance(loaded, dict) else {}
+    written = written if isinstance(written, dict) else {}
     if isinstance(value, BaseModel):
         fields = type(value).model_fields
         unowned = dict(value.model_extra or {})
@@ -599,6 +633,14 @@ def _keep_written_values(value: Any, data: Any, loaded: Any, written: Any) -> No
         for key, item in unowned.items():
             if key in loaded and key in written and loaded[key] == item:
                 data[key] = written[key]
+        non_string_keys = value._non_string_keys if isinstance(value, YmlModel) else {}
+        for key, item in non_string_keys.items():
+            written_keys = [k for k in written if _as_yaml11_key(k) == key]
+            if written_keys and key in loaded and loaded[key] == item:
+                for written_key in written_keys:
+                    data[written_key] = written[written_key]
+            else:
+                data[key] = item
         for name, field in fields.items():
             if name not in unowned:
                 key = field.alias or name
@@ -606,6 +648,56 @@ def _keep_written_values(value: Any, data: Any, loaded: Any, written: Any) -> No
     elif isinstance(value, dict):
         for key, item in value.items():
             _keep_written_values(item, data.get(key), loaded.get(key), written.get(key))
+
+
+def _item_at(items: list[Any], index: int) -> Any:
+    return items[index] if index < len(items) else None
+
+
+def _as_yaml11_key(key: Any) -> Any:
+    """Return the key ``yaml.safe_load`` reads for ``key``, a key of the round-trip document.
+
+    The round-trip parser reads YAML 1.2, where a plain ``on``, ``yes`` or
+    ``off`` is a string; ``load_project`` reads YAML 1.1, where it is a
+    boolean. A quoted key is a string in both, and the round-trip parser
+    gives it a ``str`` subclass that keeps the quotes.
+    """
+    if type(key) is not str:
+        return key
+    try:
+        return yaml.safe_load(key)
+    except yaml.YAMLError:
+        return key
+
+
+def _keep_env_references(data: Any, as_written: Any) -> Any:
+    """Put back each ``${VAR}`` reference from ``as_written`` whose expansion ``data`` holds.
+
+    ``as_written`` is the file as ``load_project`` parsed it, before
+    expansion. Values still on disk keep their reference in the merge, but a
+    value that is no longer there, such as a source restored after a failed
+    ``sources add --force``, would otherwise be written with the secret
+    filled in. Only an exact match is replaced, so a value changed in memory
+    is still written.
+    """
+    if isinstance(data, dict) and isinstance(as_written, dict):
+        pairs = [(key, item, as_written[key]) for key, item in data.items() if key in as_written]
+    elif isinstance(data, list) and isinstance(as_written, list):
+        pairs = list(zip(range(len(data)), data, as_written))
+    else:
+        pairs = []
+    for key, item, item_as_written in pairs:
+        kept = _keep_env_references(item, item_as_written)
+        if kept is not item:
+            data[key] = kept
+    if (
+        isinstance(as_written, str)
+        and isinstance(data, str)
+        and as_written != data
+        and _interpolate_env(as_written) == data
+    ):
+        return as_written
+    return data
 
 
 def _same_scalar(old: Any, new: Any) -> bool:
