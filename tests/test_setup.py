@@ -1,48 +1,86 @@
 """Tests for `tycoon setup` / managed project-local `.venv` (#57).
 
-Most of this module never creates a real environment: every subprocess call
-goes through ``tycoon.venv.subprocess.run``, which we patch, mirroring the
-source_installer test pattern. ``TestCreateVenvRealUv`` is the deliberate
-exception, see its docstring.
+Most of this module never creates a real environment: the ``fake_uv``
+fixture puts a stand-in ``uv`` executable first on ``PATH`` that records its
+arguments and creates ``.venv`` the way a successful ``uv sync`` would.
+``TestCreateVenvRealUv`` is the deliberate exception, see its docstring.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import shlex
 import subprocess
+import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from tycoon import venv as venv_mod
 from tycoon.cli import app
 
+# Runs as `uv`. `create_venv` always calls `uv --project <root> <subcommand> ...`.
+_FAKE_UV_SCRIPT = """\
+import json
+import sys
+from pathlib import Path
 
-def _ok(returncode: int = 0, stdout: str = "", stderr: str = "") -> MagicMock:
-    result = MagicMock()
-    result.returncode = returncode
-    result.stdout = stdout
-    result.stderr = stderr
-    return result
+state = Path(sys.argv[1])
+argv = sys.argv[2:]
+with (state / "calls.jsonl").open("a") as log:
+    log.write(json.dumps(argv) + "\\n")
+project_root, subcommand = Path(argv[1]), argv[2]
+reply = json.loads((state / "replies.json").read_text()).get(subcommand, {})
+returncode = reply.get("returncode", 0)
+sys.stderr.write(reply.get("stderr", ""))
+if subcommand == "sync" and returncode == 0 and reply.get("creates_venv", True):
+    (project_root / ".venv").mkdir(exist_ok=True)
+sys.exit(returncode)
+"""
 
 
-def _subprocess_side_effect(tmp_path: Path, *results: MagicMock):
-    """Simulate ``subprocess.run`` across create_venv's uv calls.
+class FakeUv:
+    """A `uv` on PATH that records each call and answers from canned replies."""
 
-    Mocking ``subprocess.run`` means nothing ever actually creates
-    ``.venv`` the way a real ``uv sync`` would, and ``create_venv`` now
-    checks ``target.exists()`` after a successful sync (gh-270 review), so
-    tests need that side effect simulated, not just a canned return value.
-    """
-    calls = iter(results)
+    def __init__(self, bin_dir: Path) -> None:
+        self._state = bin_dir
+        self._replies: dict[str, dict] = {}
+        self._save_replies()
+        script = bin_dir / "fake_uv.py"
+        script.write_text(_FAKE_UV_SCRIPT)
+        command = " ".join(shlex.quote(part) for part in (sys.executable, str(script), str(bin_dir)))
+        launcher = bin_dir / "uv"
+        launcher.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
+        launcher.chmod(0o755)
 
-    def _run(cmd, **kwargs):
-        result = next(calls)
-        if "sync" in cmd and result.returncode == 0:
-            (tmp_path / ".venv").mkdir(exist_ok=True)
-        return result
+    def reply(self, subcommand: str, *, returncode: int = 0, stderr: str = "", creates_venv: bool = True) -> None:
+        self._replies[subcommand] = {"returncode": returncode, "stderr": stderr, "creates_venv": creates_venv}
+        self._save_replies()
 
-    return _run
+    @property
+    def calls(self) -> list[list[str]]:
+        log = self._state / "calls.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    def _save_replies(self) -> None:
+        (self._state / "replies.json").write_text(json.dumps(self._replies))
+
+
+@pytest.fixture
+def fake_uv(tmp_path_factory, monkeypatch) -> FakeUv:
+    bin_dir = tmp_path_factory.mktemp("fake-uv-bin")
+    uv = FakeUv(bin_dir)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    return uv
+
+
+@pytest.fixture
+def no_uv(tmp_path_factory, monkeypatch) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path_factory.mktemp("empty-bin")))
 
 
 # ---------------------------------------------------------------------------
@@ -74,39 +112,32 @@ class TestVersionHelpers:
 
 
 # ---------------------------------------------------------------------------
-# create_venv — the subprocess-isolated core
+# create_venv against a stand-in uv
 # ---------------------------------------------------------------------------
 
 
 class TestCreateVenv:
-    def test_rejects_unsupported_version_without_shelling_out(self, tmp_path):
-        with patch("tycoon.venv.subprocess.run") as run:
-            result = venv_mod.create_venv(tmp_path, "3.14")
+    def test_rejects_unsupported_version_without_shelling_out(self, tmp_path, fake_uv):
+        result = venv_mod.create_venv(tmp_path, "3.14")
         assert result.ok is False
         assert "supported range" in result.message
-        run.assert_not_called()
+        assert fake_uv.calls == []
 
-    def test_errors_when_uv_missing(self, tmp_path):
-        with patch("tycoon.venv.find_uv", return_value=None), patch("tycoon.venv.subprocess.run") as run:
-            result = venv_mod.create_venv(tmp_path, "3.13")
+    def test_errors_when_uv_missing(self, tmp_path, no_uv):
+        result = venv_mod.create_venv(tmp_path, "3.13")
         assert result.ok is False
         assert "uv is not installed" in result.message
-        run.assert_not_called()
+        assert not (tmp_path / "pyproject.toml").exists()
 
-    def test_refuses_to_clobber_existing_venv(self, tmp_path):
+    def test_refuses_to_clobber_existing_venv(self, tmp_path, fake_uv):
         (tmp_path / ".venv").mkdir()
-        with patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"), patch("tycoon.venv.subprocess.run") as run:
-            result = venv_mod.create_venv(tmp_path, "3.13")
+        result = venv_mod.create_venv(tmp_path, "3.13")
         assert result.ok is False
         assert "--force" in result.message
-        run.assert_not_called()
+        assert fake_uv.calls == []
 
-    def test_happy_path_creates_pins_syncs_and_adds(self, tmp_path):
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.venv.subprocess.run", side_effect=_subprocess_side_effect(tmp_path, _ok(), _ok())) as run,
-        ):
-            result = venv_mod.create_venv(tmp_path, "3.13")
+    def test_happy_path_creates_pins_syncs_and_adds(self, tmp_path, fake_uv):
+        result = venv_mod.create_venv(tmp_path, "3.13")
 
         assert result.ok is True, result.message
         assert result.venv_path == tmp_path / ".venv"
@@ -117,51 +148,35 @@ class TestCreateVenv:
         pyproject = (tmp_path / "pyproject.toml").read_text()
         assert 'name = "' in pyproject
         assert "database-tycoon" not in pyproject
-        assert run.call_count == 2
-        sync_cmd = run.call_args_list[0].args[0]
-        assert sync_cmd == ["/usr/bin/uv", "--project", str(tmp_path), "sync", "--python", "3.13"]
-        add_cmd = run.call_args_list[1].args[0]
-        assert add_cmd == ["/usr/bin/uv", "--project", str(tmp_path), "add", "--python", "3.13", "database-tycoon"]
+        assert fake_uv.calls == [
+            ["--project", str(tmp_path), "sync", "--python", "3.13"],
+            ["--project", str(tmp_path), "add", "--python", "3.13", "database-tycoon"],
+        ]
 
-    def test_existing_pyproject_is_left_alone_but_still_gets_the_dependency(self, tmp_path):
+    def test_existing_pyproject_is_left_alone_but_still_gets_the_dependency(self, tmp_path, fake_uv):
         """Regression: an existing pyproject.toml used to make the default
         install a silent no-op that still reported success (gh-270 review).
         The file's other content is untouched, but the dependency now lands
         via `uv add` regardless."""
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "hand-written"\ndependencies = []\n')
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.venv.subprocess.run", side_effect=_subprocess_side_effect(tmp_path, _ok(), _ok())) as run,
-        ):
-            result = venv_mod.create_venv(tmp_path, "3.13")
+        result = venv_mod.create_venv(tmp_path, "3.13")
         assert result.ok is True
-        assert run.call_count == 2
-        add_cmd = run.call_args_list[1].args[0]
-        assert "database-tycoon" in add_cmd
+        assert len(fake_uv.calls) == 2
+        assert "database-tycoon" in fake_uv.calls[1]
         # name = "hand-written" is preserved, seeding never ran.
         assert 'name = "hand-written"' in (tmp_path / "pyproject.toml").read_text()
 
-    def test_no_install_skips_add_entirely(self, tmp_path):
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.venv.subprocess.run", side_effect=_subprocess_side_effect(tmp_path, _ok())) as run,
-        ):
-            result = venv_mod.create_venv(tmp_path, "3.13", install_spec=None)
+    def test_no_install_skips_add_entirely(self, tmp_path, fake_uv):
+        result = venv_mod.create_venv(tmp_path, "3.13", install_spec=None)
         assert result.ok is True
-        assert run.call_count == 1  # only `uv sync`, no `uv add` at all
+        assert [call[2] for call in fake_uv.calls] == ["sync"]
         assert "database-tycoon" not in (tmp_path / "pyproject.toml").read_text()
 
-    def test_custom_install_spec_via_uv_add_editable(self, tmp_path):
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.venv.subprocess.run", side_effect=_subprocess_side_effect(tmp_path, _ok(), _ok())) as run,
-        ):
-            result = venv_mod.create_venv(tmp_path, "3.13", install_spec="-e /repo/tycoon-cli")
+    def test_custom_install_spec_via_uv_add_editable(self, tmp_path, fake_uv):
+        result = venv_mod.create_venv(tmp_path, "3.13", install_spec="-e /repo/tycoon-cli")
         assert result.ok is True
-        assert run.call_count == 2
-        add_cmd = run.call_args_list[1].args[0]
-        assert add_cmd == [
-            "/usr/bin/uv",
+        assert len(fake_uv.calls) == 2
+        assert fake_uv.calls[1] == [
             "--project",
             str(tmp_path),
             "add",
@@ -171,46 +186,28 @@ class TestCreateVenv:
             "/repo/tycoon-cli",
         ]
 
-    def test_editable_spec_expands_user_home(self, tmp_path):
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.venv.subprocess.run", side_effect=_subprocess_side_effect(tmp_path, _ok(), _ok())) as run,
-            patch("tycoon.venv.Path.expanduser", return_value=Path("/Users/me/Projects/tycoon-cli")),
-        ):
-            venv_mod.create_venv(tmp_path, "3.13", install_spec="-e ~/Projects/tycoon-cli")
-        add_cmd = run.call_args_list[1].args[0]
-        assert add_cmd[-1] == "/Users/me/Projects/tycoon-cli"
+    def test_editable_spec_expands_user_home(self, tmp_path, fake_uv, monkeypatch):
+        home = tmp_path / "home"
+        monkeypatch.setenv("HOME", str(home))
+        venv_mod.create_venv(tmp_path, "3.13", install_spec="-e ~/Projects/tycoon-cli")
+        assert fake_uv.calls[1][-1] == str(home / "Projects" / "tycoon-cli")
 
-    def test_bare_local_path_is_not_forced_editable(self, tmp_path):
+    def test_bare_local_path_is_not_forced_editable(self, tmp_path, fake_uv):
         """Regression: a wheel/sdist path (or any bare local path without an
         explicit `-e`) used to be force-classified `--editable`, which uv
         rejects for a non-source-tree path. uv classifies it itself now."""
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.venv.subprocess.run", side_effect=_subprocess_side_effect(tmp_path, _ok(), _ok())) as run,
-        ):
-            venv_mod.create_venv(tmp_path, "3.13", install_spec="./dist/x.whl")
-        add_cmd = run.call_args_list[1].args[0]
+        venv_mod.create_venv(tmp_path, "3.13", install_spec="./dist/x.whl")
+        add_cmd = fake_uv.calls[1]
         assert "--editable" not in add_cmd
         assert add_cmd[-1] == "./dist/x.whl"
 
-    def test_extras_spec_reaches_uv_add_unchanged(self, tmp_path):
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.venv.subprocess.run", side_effect=_subprocess_side_effect(tmp_path, _ok(), _ok())) as run,
-        ):
-            venv_mod.create_venv(tmp_path, "3.13", install_spec="database-tycoon[motherduck]")
-        assert run.call_args_list[1].args[0][-1] == "database-tycoon[motherduck]"
+    def test_extras_spec_reaches_uv_add_unchanged(self, tmp_path, fake_uv):
+        venv_mod.create_venv(tmp_path, "3.13", install_spec="database-tycoon[motherduck]")
+        assert fake_uv.calls[1][-1] == "database-tycoon[motherduck]"
 
-    def test_pinned_version_spec_uses_plain_uv_add(self, tmp_path):
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.venv.subprocess.run", side_effect=_subprocess_side_effect(tmp_path, _ok(), _ok())) as run,
-        ):
-            venv_mod.create_venv(tmp_path, "3.13", install_spec="database-tycoon==0.2.2")
-        add_cmd = run.call_args_list[1].args[0]
-        assert add_cmd == [
-            "/usr/bin/uv",
+    def test_pinned_version_spec_uses_plain_uv_add(self, tmp_path, fake_uv):
+        venv_mod.create_venv(tmp_path, "3.13", install_spec="database-tycoon==0.2.2")
+        assert fake_uv.calls[1] == [
             "--project",
             str(tmp_path),
             "add",
@@ -219,12 +216,9 @@ class TestCreateVenv:
             "database-tycoon==0.2.2",
         ]
 
-    def test_uv_sync_failure_surfaces_stderr(self, tmp_path):
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.venv.subprocess.run", side_effect=[_ok(1, stderr="no such python")]),
-        ):
-            result = venv_mod.create_venv(tmp_path, "3.13")
+    def test_uv_sync_failure_surfaces_stderr(self, tmp_path, fake_uv):
+        fake_uv.reply("sync", returncode=1, stderr="no such python")
+        result = venv_mod.create_venv(tmp_path, "3.13")
         assert result.ok is False
         assert "no such python" in result.message
         # The pin and pyproject.toml are prerequisites `uv sync` reads, so
@@ -232,63 +226,43 @@ class TestCreateVenv:
         assert (tmp_path / ".python-version").exists()
         assert (tmp_path / "pyproject.toml").exists()
 
-    def test_sync_success_but_venv_missing_is_not_claimed_as_success(self, tmp_path):
+    def test_sync_success_but_venv_missing_is_not_claimed_as_success(self, tmp_path, fake_uv):
         """Regression: UV_PROJECT_ENVIRONMENT or a [tool.uv.workspace] root
         can redirect where uv actually builds the environment. A successful
         `uv sync` used to be trusted blindly (gh-270 review)."""
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.venv.subprocess.run", side_effect=[_ok()]),
-        ):
-            result = venv_mod.create_venv(tmp_path, "3.13", install_spec=None)
+        fake_uv.reply("sync", creates_venv=False)
+        result = venv_mod.create_venv(tmp_path, "3.13", install_spec=None)
         assert result.ok is False
         assert "doesn't exist" in result.message
 
-    def test_install_failure_keeps_venv_but_reports(self, tmp_path):
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch(
-                "tycoon.venv.subprocess.run",
-                side_effect=_subprocess_side_effect(tmp_path, _ok(), _ok(1, stderr="resolution impossible")),
-            ),
-        ):
-            result = venv_mod.create_venv(tmp_path, "3.13", install_spec="-e /repo/tycoon-cli")
+    def test_install_failure_keeps_venv_but_reports(self, tmp_path, fake_uv):
+        fake_uv.reply("add", returncode=1, stderr="resolution impossible")
+        result = venv_mod.create_venv(tmp_path, "3.13", install_spec="-e /repo/tycoon-cli")
         assert result.ok is False
         assert "installing" in result.message
         assert "resolution impossible" in result.message
         # The env + pin were still created before the `uv add` step failed.
         assert (tmp_path / ".python-version").exists()
 
-    def test_force_passes_upgrade_instead_of_deleting(self, tmp_path):
+    def test_force_passes_upgrade_instead_of_deleting(self, tmp_path, fake_uv):
         """Regression: `--force` used to `shutil.rmtree` `.venv` and unlink
         `uv.lock` directly, which crashed on a symlinked or plain-file
         `.venv` and deleted the lockfile before confirming the rebuild would
         succeed (gh-270 review). `uv sync --upgrade` reconciles in place."""
         (tmp_path / ".venv").mkdir()
         (tmp_path / "uv.lock").write_text("existing lock")
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.venv.subprocess.run", side_effect=[_ok(), _ok()]) as run,
-        ):
-            result = venv_mod.create_venv(tmp_path, "3.13", force=True)
+        result = venv_mod.create_venv(tmp_path, "3.13", force=True)
         assert result.ok is True
-        sync_cmd = run.call_args_list[0].args[0]
-        assert "--upgrade" in sync_cmd
+        assert "--upgrade" in fake_uv.calls[0]
         # Nothing was deleted up front.
         assert (tmp_path / "uv.lock").read_text() == "existing lock"
 
-    def test_force_on_non_directory_venv_fails_gracefully(self, tmp_path):
+    def test_force_on_non_directory_venv_fails_gracefully(self, tmp_path, fake_uv):
         """A symlink or plain file named `.venv` used to crash `shutil.rmtree`
         with an unhandled OSError. Now it's uv's own (handled) failure."""
         (tmp_path / ".venv").write_text("not a directory")
-        with (
-            patch("tycoon.venv.find_uv", return_value="/usr/bin/uv"),
-            patch(
-                "tycoon.venv.subprocess.run",
-                side_effect=[_ok(1, stderr="expected directory but found a file")],
-            ),
-        ):
-            result = venv_mod.create_venv(tmp_path, "3.13", force=True)
+        fake_uv.reply("sync", returncode=1, stderr="expected directory but found a file")
+        result = venv_mod.create_venv(tmp_path, "3.13", force=True)
         assert result.ok is False
         assert "expected directory but found a file" in result.message
 
@@ -343,9 +317,31 @@ class TestCreateVenvRealUv:
 # `tycoon setup` command
 # ---------------------------------------------------------------------------
 
+# What `tycoon init` wrote in 0.1.9: no schema_version, and the Dagster
+# `orchestrator` keys that StackConfig defaulted.
+_YML_0_1_9 = """\
+name: legacy-shop
+version: 0.1.0
+description: A project created by tycoon 0.1.9
+database:
+  raw: data/raw.duckdb
+  warehouse: data/warehouse.duckdb
+sources: {}
+stack:
+  ingestion: dlt
+  ingestion_managed: true
+  warehouse: duckdb
+  transformation: dbt
+  transformation_managed: true
+  bi: rill
+  bi_managed: true
+  orchestrator: dagster
+  orchestrator_managed: true
+"""
+
 
 class TestSetupCommand:
-    def _bind(self, tmp_path: Path, monkeypatch, *, with_project: bool = True):
+    def _bind(self, tmp_path: Path, monkeypatch, *, with_project: bool = True) -> None:
         if with_project:
             (tmp_path / "tycoon.yml").write_text(
                 "name: test\nversion: 0.1.0\n"
@@ -353,12 +349,7 @@ class TestSetupCommand:
                 "sources: {}\n"
             )
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "test"\n')
-        from tycoon.commands import setup as setup_mod
-        from tycoon.config import TycoonConfig
-
-        cfg = TycoonConfig(project_root=tmp_path)
-        monkeypatch.setattr(setup_mod, "config", cfg)
-        return cfg
+        monkeypatch.chdir(tmp_path)
 
     def test_errors_without_project(self, cli_runner, tmp_path, monkeypatch):
         self._bind(tmp_path, monkeypatch, with_project=False)
@@ -366,57 +357,53 @@ class TestSetupCommand:
         assert result.exit_code == 1
         assert "tycoon init" in (result.stderr or result.output)
 
-    def test_errors_when_uv_missing(self, cli_runner, tmp_path, monkeypatch):
+    def test_errors_when_uv_missing(self, cli_runner, tmp_path, monkeypatch, no_uv):
         self._bind(tmp_path, monkeypatch)
-        with patch("tycoon.commands.setup.find_uv", return_value=None):
-            result = cli_runner.invoke(app, ["setup", "--no-prompt"])
+        result = cli_runner.invoke(app, ["setup", "--no-prompt"])
         assert result.exit_code == 1
         assert "uv is not installed" in (result.stderr or result.output)
 
-    def test_happy_path_invokes_create_venv(self, cli_runner, tmp_path, monkeypatch):
+    def test_happy_path_builds_the_project_venv(self, cli_runner, tmp_path, monkeypatch, fake_uv):
         self._bind(tmp_path, monkeypatch)
-        fake = venv_mod.VenvResult(ok=True, message="Created .venv", venv_path=tmp_path / ".venv")
-        with (
-            patch("tycoon.commands.setup.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.commands.setup.create_venv", return_value=fake) as cv,
-        ):
-            result = cli_runner.invoke(app, ["setup", "--no-prompt", "--python", "3.12"])
+        result = cli_runner.invoke(app, ["setup", "--no-prompt", "--python", "3.12"])
         assert result.exit_code == 0, result.output
-        cv.assert_called_once()
-        # The chosen interpreter is threaded through.
-        assert cv.call_args.args[1] == "3.12"
+        # The project root and the chosen interpreter are threaded through.
+        assert fake_uv.calls[0] == ["--project", str(tmp_path), "sync", "--python", "3.12"]
+        assert (tmp_path / ".venv").is_dir()
         assert "source .venv/bin/activate" in result.output
 
-    def test_no_install_threads_through(self, cli_runner, tmp_path, monkeypatch):
+    def test_no_install_threads_through(self, cli_runner, tmp_path, monkeypatch, fake_uv):
         self._bind(tmp_path, monkeypatch)
-        fake = venv_mod.VenvResult(ok=True, message="ok", venv_path=tmp_path / ".venv")
-        with (
-            patch("tycoon.commands.setup.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.commands.setup.create_venv", return_value=fake) as cv,
-        ):
-            cli_runner.invoke(app, ["setup", "--no-prompt", "--no-install"])
-        assert cv.call_args.kwargs["install_spec"] is None
+        result = cli_runner.invoke(app, ["setup", "--no-prompt", "--no-install"])
+        assert result.exit_code == 0, result.output
+        assert [call[2] for call in fake_uv.calls] == ["sync"]
 
-    def test_from_option_passes_the_spec_verbatim(self, cli_runner, tmp_path, monkeypatch):
+    def test_from_option_passes_the_spec_verbatim(self, cli_runner, tmp_path, monkeypatch, fake_uv):
         self._bind(tmp_path, monkeypatch)
-        fake = venv_mod.VenvResult(ok=True, message="ok", venv_path=tmp_path / ".venv")
-        with (
-            patch("tycoon.commands.setup.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.commands.setup.create_venv", return_value=fake) as cv,
-        ):
-            cli_runner.invoke(app, ["setup", "--no-prompt", "--from", "database-tycoon[motherduck]"])
-        assert cv.call_args.kwargs["install_spec"] == "database-tycoon[motherduck]"
+        result = cli_runner.invoke(app, ["setup", "--no-prompt", "--from", "database-tycoon[motherduck]"])
+        assert result.exit_code == 0, result.output
+        assert fake_uv.calls[-1][2] == "add"
+        assert fake_uv.calls[-1][-1] == "database-tycoon[motherduck]"
 
-    def test_failure_exits_nonzero(self, cli_runner, tmp_path, monkeypatch):
+    def test_failure_exits_nonzero(self, cli_runner, tmp_path, monkeypatch, fake_uv):
         self._bind(tmp_path, monkeypatch)
-        fake = venv_mod.VenvResult(ok=False, message="uv venv failed")
-        with (
-            patch("tycoon.commands.setup.find_uv", return_value="/usr/bin/uv"),
-            patch("tycoon.commands.setup.create_venv", return_value=fake),
-        ):
-            result = cli_runner.invoke(app, ["setup", "--no-prompt"])
+        fake_uv.reply("sync", returncode=1, stderr="uv venv failed")
+        result = cli_runner.invoke(app, ["setup", "--no-prompt"])
         assert result.exit_code == 1
         assert "uv venv failed" in (result.stderr or result.output)
+
+    def test_a_0_1_9_project_gets_a_venv_and_keeps_its_tycoon_yml(self, cli_runner, tmp_path, monkeypatch, fake_uv):
+        (tmp_path / "tycoon.yml").write_text(_YML_0_1_9)
+        monkeypatch.chdir(tmp_path)
+
+        result = cli_runner.invoke(app, ["setup", "--no-prompt"])
+
+        assert result.exit_code == 0, result.output
+        assert "Traceback" not in result.output
+        assert "Invalid tycoon.yml" not in result.output
+        assert [call[2] for call in fake_uv.calls] == ["sync", "add"]
+        assert (tmp_path / ".venv").is_dir()
+        assert (tmp_path / "tycoon.yml").read_text() == _YML_0_1_9
 
 
 # ---------------------------------------------------------------------------
