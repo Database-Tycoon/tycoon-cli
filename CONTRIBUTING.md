@@ -273,6 +273,10 @@ The size and title checks currently appear as **visible, non-blocking CI warning
   references as string literals are fine when needed for circular imports.
 - **Commits**: one logical change per commit, imperative mood, body explaining
   *why* the change was made. Squash noisy fixup commits before merging.
+- **No AI attribution in commits or PR descriptions.** Leave out
+  `Co-Authored-By:` trailers that credit an AI assistant, and "Generated with
+  ..." lines. Whoever opens the PR is its author and answers for it, whatever
+  tools helped write it.
 
 ## Documentation
 
