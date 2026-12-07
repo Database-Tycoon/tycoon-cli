@@ -150,8 +150,11 @@ Not enforced — CI is still the source of truth.
    it — not `main`. See *Release process* below.
 3. Write tests. New behavior needs a test; bug fixes need a regression test.
    Reach for `conftest.py` fixtures before hand-rolling new ones.
-4. Update `CHANGELOG.md` under the appropriate `[Unreleased]` subsection
-   (Added / Changed / Fixed / Removed / Deprecated / Security).
+4. Add the changelog entry as its own file, `changelog.d/<issue>.<section>.md`,
+   where the section is `added`, `changed`, `deprecated`, `removed`, `fixed` or
+   `security`. Don't edit `CHANGELOG.md`: separate files keep PRs from
+   conflicting there. `changelog.d/README.md` shows the format, and
+   `uv run python scripts/assemble_changelog.py --check` validates it.
 5. For user-visible changes, update `README.md` too.
 
 ### Fixing a bug
@@ -226,7 +229,7 @@ gh issue close <N> --reason completed --comment "Shipped in <release> via #<PR>.
 
 Close a parent issue once all its sub-issues are closed.
 
-Before calling an open issue unshipped, check the release branch's history (`git log origin/<release-branch> --grep "gh-128"`) and `CHANGELOG.md`: the issue may have shipped without being closed.
+Before calling an open issue unshipped, check the release branch's history (`git log origin/<release-branch> --grep "gh-128"`) and `CHANGELOG.md` or `changelog.d/`: the issue may have shipped without being closed.
 
 ### Files that need a code-owner review
 
@@ -270,6 +273,10 @@ The size and title checks currently appear as **visible, non-blocking CI warning
   references as string literals are fine when needed for circular imports.
 - **Commits**: one logical change per commit, imperative mood, body explaining
   *why* the change was made. Squash noisy fixup commits before merging.
+- **No AI attribution in commits or PR descriptions.** Leave out
+  `Co-Authored-By:` trailers that credit an AI assistant, and "Generated with
+  ..." lines. Whoever opens the PR is its author and answers for it, whatever
+  tools helped write it.
 
 ## Documentation
 
@@ -329,7 +336,9 @@ always reflects the latest published version.
    Runtime pins are exact and propagate to downstream consumers, so each
    bump is a deliberate call — check what a version change drags into the
    lockfile, not just its number.
-3. When the cycle is done, the maintainer finalizes `CHANGELOG.md` and the
+3. When the cycle is done, the maintainer runs
+   `uv run python scripts/assemble_changelog.py` to move the `changelog.d/`
+   fragments under `[Unreleased]`, then finalizes `CHANGELOG.md` and the
    `docs/releases/v<ver>.md` long-form narrative on the branch, adds that page
    to the Releases nav in `mkdocs.yml`, and points the "current release" line
    in `docs/releases/index.md` at it, adding it to the series list on that page.
@@ -378,19 +387,14 @@ hard way.
   merged branch, run `gh pr edit <N> --base <release-branch>`, wait for CI to
   rerun, then merge. Merging without retargeting lands the PR in the dead
   branch instead of the release.
-- **Expect a `CHANGELOG.md` conflict after every merge.** Each PR adds lines
-  under `[Unreleased]`, so every merge conflicts the next PR in that section.
-  Rebase the PR onto the release branch keeping both sides, then check two
-  things before pushing:
-  - Outside `CHANGELOG.md`, the PR's diff is byte-identical to what was
-    reviewed (compare `git diff <old-base> <old-head> -- . ':(exclude)CHANGELOG.md'`
-    with the same diff for the rebased branch).
-  - The PR adds exactly its own CHANGELOG lines. If a later commit in the PR
-    reworded its own entry, a keep-both rebase leaves the old and new wording
-    side by side; delete the stale one.
-
-  Push with `git push --force-with-lease=<branch>:<sha-you-rebased-from>` so
-  the push fails if someone else pushed in the meantime.
+- **Changelog entries don't conflict.** A PR that adds its entry as a
+  `changelog.d/` fragment never conflicts with another. An older PR that still
+  edits `CHANGELOG.md` directly can conflict under `[Unreleased]` after a
+  merge: rebase it keeping both sides, then check that the rest of its diff is
+  still what was reviewed and that it adds exactly its own `CHANGELOG.md`
+  lines. If a later commit in the PR reworded its own entry, a keep-both rebase
+  leaves the old and new wording side by side; delete the stale one. Push with
+  `git push --force-with-lease=<branch>:<sha-you-rebased-from>`.
 
 ## Questions?
 

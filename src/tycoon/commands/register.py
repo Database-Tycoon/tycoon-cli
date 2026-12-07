@@ -14,6 +14,7 @@ from tycoon.commands.init import (
     _normalize_warehouse_for_compare,
 )
 from tycoon.config import config
+from tycoon.motherduck import has_motherduck_token
 from tycoon.project import (
     PROJECT_FILENAME,
     BITool,
@@ -490,8 +491,6 @@ def register_warehouse(
     or `--catalog`) is set; otherwise drops to interactive prompts.
     Combine with `--no-prompt` and `--force` for non-interactive CI use.
     """
-    import os
-
     header("Register warehouse")
 
     yml_path = _require_tycoon_yml()
@@ -561,9 +560,9 @@ def register_warehouse(
             raise typer.Exit(1)
         warehouse_value = f"md:{md_name}"
 
-        if not os.environ.get("MOTHERDUCK_TOKEN"):
+        if not has_motherduck_token(warehouse_value):
             console.print()
-            warn("MOTHERDUCK_TOKEN is not set in your environment.")
+            warn("No MotherDuck token found: MOTHERDUCK_TOKEN and motherduck_token are unset or blank.")
             info("Get a token at https://app.motherduck.com/token")
             info("Then add to your shell profile: export MOTHERDUCK_TOKEN=<your_token>")
             info("`tycoon doctor` will flag this until you set it.")

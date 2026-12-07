@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 __all__ = ["is_motherduck", "load_catalog", "load_context"]
 
 # The query part of an md:/motherduck: string can carry motherduck_token=<secret>.
-# tycoon_city doesn't import tycoon, so these mirror tycoon.config.redact_secrets.
+# tycoon_city doesn't import tycoon, so these mirror tycoon.core.motherduck.redact_secrets.
 _MD_QUERY_RE = re.compile(r"((?:md|motherduck):[^\s'\"?]*)\?[^\s'\"]*", re.IGNORECASE)
 _MD_TOKEN_RE = re.compile(r"(motherduck_token\s*=\s*['\"]?)[^\s&'\"]+", re.IGNORECASE)
 
