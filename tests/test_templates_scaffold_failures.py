@@ -47,8 +47,9 @@ class TestBlankProjectFailures:
 
         output = _init_blank(cli_runner, tmp_path, monkeypatch)
 
-        assert "Could not create the metadata database" in output
+        assert "Could not create or open the metadata database" in output
         assert "Is a directory" in output
+        assert "tycoon data observability scaffold" in output
         assert (tmp_path / "dbt_project" / "profiles.yml").exists()
         assert (tmp_path / "dbt_project" / "models" / "_tycoon" / "dim_runs.sql").exists()
 
@@ -86,7 +87,7 @@ class TestTemplateFailures:
 
         output = _init(cli_runner, tmp_path, monkeypatch, "--template", "csv-import")
 
-        assert output.count("Could not create the metadata database") == 1
+        assert output.count("Could not create or open the metadata database") == 1
         assert "Is a directory" in output
         assert (tmp_path / "dbt_project" / "dbt_project.yml").exists()
 
@@ -100,6 +101,16 @@ class TestTemplateFailures:
         assert "tycoon register dbt --create" in output
         assert (tmp_path / "tycoon.yml").exists()
         assert (tmp_path / "rill" / "rill.yaml").exists()
+
+    def test_partial_dbt_project_hint_says_to_remove_it_first(self, cli_runner, tmp_path, monkeypatch):
+        (tmp_path / "dbt_project" / "profiles.yml").mkdir(parents=True)
+
+        output = _init(cli_runner, tmp_path, monkeypatch, "--template", "nyc-transit")
+
+        assert (tmp_path / "dbt_project" / "dbt_project.yml").exists()
+        assert "Could not scaffold the dbt project" in output
+        assert "Remove the partial project at" in output
+        assert "tycoon register dbt --create" in output
 
     def test_tycoon_models_dir_taken_by_a_file(self, cli_runner, tmp_path, monkeypatch):
         dbt_dir = tmp_path / "dbt_project"
@@ -120,9 +131,26 @@ class TestTemplateFailures:
 
         output = " ".join(capsys.readouterr().out.split())
         assert "Could not read" in output
+        assert "while parsing a flow sequence" in output
         assert "no dbt project was scaffolded" in output
         assert not (tmp_path / "dbt_project").exists()
         assert (tmp_path / "rill" / "rill.yaml").exists()
+
+    @pytest.mark.parametrize(
+        ("tycoon_yml", "bracketed_cause"),
+        [
+            pytest.param("x: [/data/raw] y\n", "x: [/data/raw] y", id="yaml-line-with-brackets"),
+            pytest.param("name: proj\ndatabase: [1, 2]\n", "[type=model_type", id="pydantic-type-detail"),
+        ],
+    )
+    def test_bracketed_cause_is_printed_verbatim(self, tmp_path, capsys, tycoon_yml, bracketed_cause):
+        (tmp_path / "tycoon.yml").write_text(tycoon_yml)
+
+        scaffold_from_template(tmp_path, "nyc-transit")
+
+        output = " ".join(capsys.readouterr().out.split())
+        assert "Could not read" in output
+        assert bracketed_cause in output
 
 
 def test_register_dbt_create_in_an_older_project_keeps_its_metadata(cli_runner, tmp_path, monkeypatch):

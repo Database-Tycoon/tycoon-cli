@@ -13,6 +13,7 @@ from pathlib import Path
 
 import typer
 import yaml
+from rich.markup import escape
 
 from tycoon.project import SCHEMA_VERSION, StackConfig, WarehouseType, load_project, migrate_project
 from tycoon.utils.console import info, success, warn
@@ -331,7 +332,7 @@ def _scaffold_dbt_project(
                 duckdb.connect(str(raw_abs)).close()
             except duckdb.Error as exc:
                 warn(
-                    f"Could not create the raw database at {raw_abs} ({exc}). "
+                    f"Could not create the raw database at {escape(str(raw_abs))} ({escape(str(exc))}). "
                     "The dbt profile attaches it read-only, so `tycoon data transform run` "
                     "fails until a source run creates it."
                 )
@@ -373,8 +374,9 @@ def _ensure_metadata_db(metadata_db: Path) -> None:
         ensure_schema(metadata_db)
     except (OSError, duckdb.Error) as exc:
         warn(
-            f"Could not create the metadata database at {metadata_db} ({exc}). "
-            "dbt cannot attach it until the file exists."
+            f"Could not create or open the metadata database at {escape(str(metadata_db))} "
+            f"({escape(str(exc))}). dbt cannot attach it until that is fixed; then run "
+            "`tycoon data observability scaffold` to create it."
         )
 
 
@@ -386,7 +388,8 @@ def _scaffold_tycoon_models(dbt_dir: Path) -> None:
         scaffold_observability_models(dbt_dir)
     except OSError as exc:
         warn(
-            f"Could not write the _tycoon staging models under {dbt_dir / 'models' / '_tycoon'} ({exc}). "
+            f"Could not write the _tycoon staging models under {escape(str(dbt_dir / 'models' / '_tycoon'))} "
+            f"({escape(str(exc))}). "
             "Run `tycoon data observability scaffold` once the cause is fixed."
         )
 
@@ -638,7 +641,10 @@ def scaffold_from_template(
     try:
         proj = load_project(target)
     except (OSError, yaml.YAMLError, ValueError) as exc:
-        warn(f"Could not read {target / 'tycoon.yml'} ({exc}), so no dbt project was scaffolded.")
+        warn(
+            f"Could not read {escape(str(target / 'tycoon.yml'))} ({escape(str(exc))}), "
+            "so no dbt project was scaffolded."
+        )
         proj = None
     if proj is not None:
         dbt_rel = Path(proj.dbt_project_dir)
@@ -655,10 +661,15 @@ def scaffold_from_template(
                 )
             # ValueError: os.path.relpath across two Windows drives.
             except (OSError, ValueError) as exc:
-                warn(
-                    f"Could not scaffold the dbt project at {dbt_abs} ({exc}). "
-                    f"Run `tycoon register dbt --create {dbt_abs}` once the cause is fixed."
-                )
+                dbt_dir = escape(str(dbt_abs))
+                # `register dbt --create` refuses a directory that already has a dbt_project.yml.
+                if (dbt_abs / "dbt_project.yml").exists():
+                    recovery = (
+                        f"Remove the partial project at {dbt_dir}, then run `tycoon register dbt --create {dbt_dir}`."
+                    )
+                else:
+                    recovery = f"Run `tycoon register dbt --create {dbt_dir}` once the cause is fixed."
+                warn(f"Could not scaffold the dbt project at {dbt_dir} ({escape(str(exc))}). {recovery}")
 
     # Generate _tycoon staging models if the template ships a dbt project
     # but didn't pre-include them. Idempotent — overwrites the
