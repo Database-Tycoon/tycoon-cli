@@ -568,8 +568,9 @@ def save_project(project: TycoonProject, project_root: Path) -> None:
     re-dumping the in-memory value would either corrupt the config or
     flatten an env-ref into its literal secret. tycoon never edits that
     block, so round-tripping the on-disk form is always correct. The same
-    reasoning keeps any other ``${ENV}`` reference whose expansion still
-    matches the model's value.
+    reasoning keeps any other ``${ENV}`` reference, in a field
+    ``load_project`` expands, whose expansion still matches the model's
+    value: the one on disk, or else the one the project was loaded with.
     """
     from tycoon.yaml_merge import merge_into, roundtrip_yaml
 
@@ -584,6 +585,7 @@ def save_project(project: TycoonProject, project_root: Path) -> None:
 
     loaded = _interpolate_allowed_fields(yaml.safe_load(text))
     _keep_written_values(project, data, loaded, existing)
+    _keep_env_references(data, existing)
     _keep_env_references(data, project._as_written)
 
     existing_meta = (existing.get("stack") or {}).get("ingestion_metadata")
@@ -670,15 +672,16 @@ def _as_yaml11_key(key: Any) -> Any:
         return key
 
 
-def _keep_env_references(data: Any, as_written: Any) -> Any:
+def _keep_env_references(data: Any, as_written: Any, path: tuple[str, ...] = ()) -> Any:
     """Put back each ``${VAR}`` reference from ``as_written`` whose expansion ``data`` holds.
 
-    ``as_written`` is the file as ``load_project`` parsed it, before
-    expansion. Values still on disk keep their reference in the merge, but a
-    value that is no longer there, such as a source restored after a failed
-    ``sources add --force``, would otherwise be written with the secret
-    filled in. Only an exact match is replaced, so a value changed in memory
-    is still written.
+    ``as_written`` is the file on disk, or the file as ``load_project``
+    parsed it, before expansion. The second covers a value that is no
+    longer on disk, such as a source restored after a failed
+    ``sources add --force``, which would otherwise be written with the
+    secret filled in. Only fields that ``load_project`` expands are considered;
+    elsewhere ``${...}`` is literal text and the model's value is written
+    as it is. Even there, a value changed in memory is still written.
     """
     if isinstance(data, dict) and isinstance(as_written, dict):
         pairs = [(key, item, as_written[key]) for key, item in data.items() if key in as_written]
@@ -687,13 +690,14 @@ def _keep_env_references(data: Any, as_written: Any) -> Any:
     else:
         pairs = []
     for key, item, item_as_written in pairs:
-        kept = _keep_env_references(item, item_as_written)
+        kept = _keep_env_references(item, item_as_written, (*path, str(key)))
         if kept is not item:
             data[key] = kept
     if (
         isinstance(as_written, str)
         and isinstance(data, str)
         and as_written != data
+        and _is_interpolated_field(path)
         and _interpolate_env(as_written) == data
     ):
         return as_written
@@ -704,9 +708,7 @@ def _same_scalar(old: Any, new: Any) -> bool:
     # bool is an int subclass, so `1 == True` would hide a real type change.
     if isinstance(old, bool) != isinstance(new, bool):
         return False
-    if old == new:
-        return True
-    return isinstance(old, str) and isinstance(new, str) and _interpolate_env(old) == new
+    return old == new
 
 
 def migrate_project(project_root: Path) -> bool:

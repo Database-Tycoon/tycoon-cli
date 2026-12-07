@@ -827,6 +827,49 @@ class TestForceRestoreKeepsEnvReferences:
         assert config == {"base_url": "https://example.com", "token": "${TYCOON_TEST_FAKE_SECRET}"}
 
 
+class TestSaveWritesValuesChangedInMemory:
+    """gh-563 review: keeping what is on disk never stops tycoon writing a value it changed."""
+
+    def test_changed_unknown_key_description_and_env_config_are_written(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TYCOON_TEST_FAKE_SECRET", "not-a-real-secret")
+        (tmp_path / "tycoon.yml").write_text(
+            "name: legacy\n"
+            "description: Old description\n"
+            "x-owner: data-platform\n"
+            "sources:\n"
+            "  api:\n"
+            "    type: rest_api\n"
+            "    schema: raw_api\n"
+            "    config:\n"
+            "      token: ${TYCOON_TEST_FAKE_SECRET}\n"
+        )
+        project = load_project(tmp_path)
+        assert project is not None
+        assert project.sources["api"].config["token"] == "not-a-real-secret"
+
+        project.description = "New description"
+        project.model_extra["x-owner"] = "analytics"
+        project.sources["api"].config["token"] = "replacement-token"
+        save_project(project, tmp_path)
+
+        saved = yaml.safe_load((tmp_path / "tycoon.yml").read_text())
+        assert saved["description"] == "New description"
+        assert saved["x-owner"] == "analytics"
+        assert saved["sources"]["api"]["config"]["token"] == "replacement-token"
+
+    def test_reference_is_kept_only_where_tycoon_expands_it(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TYCOON_TEST_FAKE_SECRET", "not-a-real-secret")
+        (tmp_path / "tycoon.yml").write_text("name: ${TYCOON_TEST_FAKE_SECRET}\n")
+        project = load_project(tmp_path)
+        assert project is not None
+        assert project.name == "${TYCOON_TEST_FAKE_SECRET}"
+
+        project.name = "not-a-real-secret"
+        save_project(project, tmp_path)
+
+        assert yaml.safe_load((tmp_path / "tycoon.yml").read_text())["name"] == "not-a-real-secret"
+
+
 class TestMigrateProject:
     """T2-2: migrate_project writes missing keys and is idempotent."""
 
