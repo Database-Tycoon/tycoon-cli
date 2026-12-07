@@ -347,12 +347,21 @@ class TestFivetranCli:
         assert "No snapshots yet" in result.output
 
     def test_older_project_without_schema_version_lists(self, cli_runner, tmp_path, monkeypatch):
-        """A tycoon.yml from before schema_version existed still resolves its Fivetran block."""
-        assert "schema_version" not in _FIVETRAN_YML
-        (tmp_path / "tycoon.yml").write_text(_FIVETRAN_YML)
+        """A v0.1-shaped tycoon.yml (no schema_version, legacy database block) still lists its snapshot."""
+        (tmp_path / "tycoon.yml").write_text(
+            "name: legacy\nversion: 0.1.0\n"
+            "database:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\n"
+            "sources: {}\n" + _FIVETRAN_YML.split("\n", 1)[1]
+        )
         monkeypatch.chdir(tmp_path)
+        client = _make_client({"/v1/groups/g1/connectors": _list_payload([_connector_body("c1", schema="raw_legacy")])})
+        meta_db = tmp_path / ".tycoon" / "metadata.duckdb"
+        meta_db.parent.mkdir()
+        sync_fivetran_metadata(client, meta_db)
+
         result = cli_runner.invoke(app, ["data", "fivetran", "list"])
         assert result.exit_code == 0, result.output
+        assert "raw_legacy" in result.output
 
 
 # --------------------------------------------------------------------------
