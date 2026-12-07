@@ -284,6 +284,18 @@ def test_check_passes_and_changes_nothing(project: Path) -> None:
     assert (project / "CHANGELOG.md").read_text() == before
 
 
+def test_check_fails_on_a_link_reference_that_contradicts_the_changelog_and_changes_nothing(project: Path) -> None:
+    before = (project / "CHANGELOG.md").read_text()
+    fragment = _fragment(project, "600.fixed.md", "- Fix ([#500][]).\n\n[#500]: https://example.com/elsewhere\n")
+
+    result = _run(project, "--check")
+
+    assert result.returncode == 1
+    assert "600.fixed.md: link reference [#500] has a different URL" in result.stderr
+    assert fragment.exists()
+    assert (project / "CHANGELOG.md").read_text() == before
+
+
 def test_check_passes_on_a_tree_with_no_fragments(project: Path) -> None:
     assert _run(project, "--check").returncode == 0
 

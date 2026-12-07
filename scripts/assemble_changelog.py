@@ -185,7 +185,9 @@ def _new_section_index(sections: list[tuple[str, list[str]]], section: str) -> i
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--check", action="store_true", help="validate fragment names and sections, change nothing")
+    parser.add_argument(
+        "--check", action="store_true", help="validate fragments and that they assemble, change nothing"
+    )
     parser.add_argument("--changelog", type=Path, default=REPO / "CHANGELOG.md")
     parser.add_argument("--fragments", type=Path, default=REPO / "changelog.d")
     args = parser.parse_args(argv)
@@ -202,18 +204,23 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {error}", file=sys.stderr)
         return 1
 
-    if args.check:
-        print(f"{len(fragments)} changelog fragment(s) OK")
-        return 0
     if not fragments:
-        print(f"No fragments in {args.fragments.name}/; {args.changelog.name} unchanged")
+        if args.check:
+            print("0 changelog fragment(s) OK")
+        else:
+            print(f"No fragments in {args.fragments.name}/; {args.changelog.name} unchanged")
         return 0
 
+    # --check assembles too, and discards the result, so a fragment that cannot be merged
+    # fails in CI instead of at release time.
     try:
         assembled = assemble(args.changelog.read_text(encoding="utf-8"), fragments)
     except FragmentError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+    if args.check:
+        print(f"{len(fragments)} changelog fragment(s) OK")
+        return 0
     args.changelog.write_text(assembled, encoding="utf-8")
     for fragment in fragments:
         fragment.path.unlink()
