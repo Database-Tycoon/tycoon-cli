@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Added
 
-- **The metadata schema has a `source_freshness_checked` event type** ([#570][], part of [#340][]). One event records one `dbt source freshness` run in the `events` table of `.tycoon/metadata.duckdb`: the target, the `--select` scope, dbt's invocation id, the duration, dbt's exit code, an invocation-level error, and dbt's verdict for each source with its `max_loaded_at`, age and error text. A new reader in `tycoon.observability` builds it from `target/sources.json` and dbt's JSON log, because dbt 1.12 leaves a source that hit a runtime error out of `sources.json`, and `data history`'s read model lists it as a `source freshness` run. Nothing writes the event yet, so nothing changes for users in this release. No table or column changes; tycoon 0.1.10 to 0.2.5 skip rows of this type and return every other event, so a project can still go back to an older version. For contributors.
+- **The metadata schema has a `source_freshness_checked` event type** ([#570][], part of [#340][]). One event records one `dbt source freshness` run in the `events` table of `.tycoon/metadata.duckdb`: the target, the `--select` scope, dbt's invocation id, the duration, dbt's exit code, an invocation-level error, and dbt's verdict for each source with its `max_loaded_at`, age and error text. A new reader in `tycoon.observability` builds it from `target/sources.json` and dbt's JSON log, because dbt 1.12 leaves a source that hit a runtime error out of `sources.json`, and `data history`'s read model lists it as a `source freshness` run. Nothing writes the event yet, so nothing changes for users in this release. No table or column changes; tycoon 0.1.10 to 0.2.5 skip rows of this type and return every other event, so a project can still go back to an older version. A source whose `loaded_at_field` holds only NULLs is recorded with no `max_loaded_at` and no age, because dbt 1.12 writes year 1 and a 2,000-year age for it ([#611][]). For contributors.
 - **A deprecation policy, and warning classes for code that imports tycoon** ([#189][]). The new [compatibility page](https://database-tycoon.github.io/tycoon-cli/reference/compatibility/) says how tycoon retires a command, option or `tycoon.yml` setting: the release that deprecates it keeps it working and warns, the changelog lists it under Deprecated, and it stays until at least the next minor release. `tycoon.deprecation` holds the warning classes (`TycoonWarning`, `TycoonDeprecationWarning`, `TycoonConfigWarning`), which Python code and pytest can filter or turn into errors by class. The page also covers hiding or escalating them with `PYTHONWARNINGS`. No command emits one yet, so command output is unchanged.
 
 ### Changed
@@ -39,6 +39,7 @@ All notable changes to this project will be documented in this file. The format 
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
 [#553]: https://github.com/Database-Tycoon/tycoon-cli/issues/553
 [#570]: https://github.com/Database-Tycoon/tycoon-cli/issues/570
+[#611]: https://github.com/Database-Tycoon/tycoon-cli/issues/611
 
 ## [0.2.5] - 2026-11-20
 
