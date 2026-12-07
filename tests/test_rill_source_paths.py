@@ -169,7 +169,10 @@ class TestUsageDashboardRefreshDuringGenerate:
         metadata.parent.mkdir()
         metadata.write_bytes(b"this is not a duckdb database file")
 
-        with activated(TycoonConfig(project_root=tmp_path)), pytest.warns(TycoonWarning, match="run history"):
+        with (
+            activated(TycoonConfig(project_root=tmp_path)),
+            pytest.warns(TycoonWarning, match="Could not refresh the Rill usage dashboards"),
+        ):
             generated = generate_rill_config(raw_db, "shop", "shop", rill_dir)
 
         assert any(path.endswith("stg_shop__orders.yaml") for path in generated)

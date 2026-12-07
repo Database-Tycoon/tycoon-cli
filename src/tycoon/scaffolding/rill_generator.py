@@ -389,8 +389,8 @@ def generate_rill_config(
         generated.extend(refresh_usage_dashboards(project_root=config.root, rill_dir=output_dir))
     except (duckdb.Error, OSError) as exc:
         warnings.warn(
-            f"Skipped the Rill usage dashboards: could not read run history ({type(exc).__name__}: {exc}). "
-            "The Rill files for your tables were still generated.",
+            f"Could not refresh the Rill usage dashboards ({type(exc).__name__}: {exc}); "
+            "the Rill table files were still generated.",
             TycoonWarning,
             stacklevel=2,
         )
