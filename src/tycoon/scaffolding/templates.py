@@ -664,9 +664,7 @@ def scaffold_from_template(
                 dbt_dir = escape(str(dbt_abs))
                 # `register dbt --create` refuses a directory that already has a dbt_project.yml.
                 if (dbt_abs / "dbt_project.yml").exists():
-                    recovery = (
-                        f"Remove the partial project at {dbt_dir}, then run `tycoon register dbt --create {dbt_dir}`."
-                    )
+                    recovery = f"Remove {dbt_dir}/dbt_project.yml, then run `tycoon register dbt --create {dbt_dir}`."
                 else:
                     recovery = f"Run `tycoon register dbt --create {dbt_dir}` once the cause is fixed."
                 warn(f"Could not scaffold the dbt project at {dbt_dir} ({escape(str(exc))}). {recovery}")

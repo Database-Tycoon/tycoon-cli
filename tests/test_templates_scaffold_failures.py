@@ -102,14 +102,14 @@ class TestTemplateFailures:
         assert (tmp_path / "tycoon.yml").exists()
         assert (tmp_path / "rill" / "rill.yaml").exists()
 
-    def test_partial_dbt_project_hint_says_to_remove_it_first(self, cli_runner, tmp_path, monkeypatch):
+    def test_partial_dbt_project_hint_names_the_file_to_remove(self, cli_runner, tmp_path, monkeypatch):
         (tmp_path / "dbt_project" / "profiles.yml").mkdir(parents=True)
 
         output = _init(cli_runner, tmp_path, monkeypatch, "--template", "nyc-transit")
 
         assert (tmp_path / "dbt_project" / "dbt_project.yml").exists()
         assert "Could not scaffold the dbt project" in output
-        assert "Remove the partial project at" in output
+        assert "dbt_project.yml, then run `tycoon register dbt --create" in output
         assert "tycoon register dbt --create" in output
 
     def test_tycoon_models_dir_taken_by_a_file(self, cli_runner, tmp_path, monkeypatch):
@@ -140,7 +140,7 @@ class TestTemplateFailures:
         ("tycoon_yml", "bracketed_cause"),
         [
             pytest.param("x: [/data/raw] y\n", "x: [/data/raw] y", id="yaml-line-with-brackets"),
-            pytest.param("name: proj\ndatabase: [1, 2]\n", "[type=model_type", id="pydantic-type-detail"),
+            pytest.param("name: 123\n", "[type=string_type", id="pydantic-type-detail"),
         ],
     )
     def test_bracketed_cause_is_printed_verbatim(self, tmp_path, capsys, tycoon_yml, bracketed_cause):
