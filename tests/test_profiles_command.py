@@ -93,6 +93,8 @@ class TestProfilesShow:
         result = cli_runner.invoke(app, ["profiles", "show", "nope"])
 
         assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "doesn't exist" in _flat(result.output)
 
 
 class TestProfilesDoctor:
@@ -118,6 +120,8 @@ class TestProfilesDoctor:
         result = cli_runner.invoke(app, ["profiles", "doctor", "--profile", "ghost"])
 
         assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "No profiles.yml resolved" in _flat(result.output)
 
     def test_older_shape_tycoon_yml_without_schema_version(self, cli_runner, tmp_path, monkeypatch):
         """A project created before `schema_version` existed still validates and resolves."""
@@ -134,4 +138,5 @@ class TestProfilesDoctor:
 
         result = cli_runner.invoke(app, ["doctor"])
 
+        assert result.exit_code == 0, result.output
         assert "Active profile: demo" in result.output
