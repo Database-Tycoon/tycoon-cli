@@ -386,8 +386,10 @@ hard way.
 - **Changelog entries don't conflict.** A PR that adds its entry as a
   `changelog.d/` fragment never conflicts with another. An older PR that still
   edits `CHANGELOG.md` directly can conflict under `[Unreleased]` after a
-  merge: rebase it keeping both sides, check that the rest of its diff is
-  still what was reviewed, and push with
+  merge: rebase it keeping both sides, then check that the rest of its diff is
+  still what was reviewed and that it adds exactly its own `CHANGELOG.md`
+  lines. If a later commit in the PR reworded its own entry, a keep-both rebase
+  leaves the old and new wording side by side; delete the stale one. Push with
   `git push --force-with-lease=<branch>:<sha-you-rebased-from>`.
 
 ## Questions?
