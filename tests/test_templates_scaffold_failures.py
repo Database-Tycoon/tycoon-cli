@@ -109,8 +109,9 @@ class TestTemplateFailures:
 
         assert (tmp_path / "dbt_project" / "dbt_project.yml").exists()
         assert "Could not scaffold the dbt project" in output
-        assert "dbt_project.yml, then run `tycoon register dbt --create" in output
-        assert "tycoon register dbt --create" in output
+        assert "then run `tycoon register dbt --create" in output
+        # Rich folds the long tmp path at an arbitrary character, so match it with all whitespace removed.
+        assert "/dbt_project/dbt_project.yml,thenrun" in "".join(output.split())
 
     def test_tycoon_models_dir_taken_by_a_file(self, cli_runner, tmp_path, monkeypatch):
         dbt_dir = tmp_path / "dbt_project"
