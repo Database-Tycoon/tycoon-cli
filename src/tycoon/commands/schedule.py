@@ -7,7 +7,7 @@ import shlex
 import typer
 
 from tycoon import schedule as sched
-from tycoon.config import config
+from tycoon.commands.context import project_config
 from tycoon.utils.console import console, error, header, info, success
 
 app = typer.Typer(help="Schedule tycoon commands to run via launchd / systemd.")
@@ -15,6 +15,7 @@ app = typer.Typer(help="Schedule tycoon commands to run via launchd / systemd.")
 
 @app.command("add")
 def add_schedule(
+    ctx: typer.Context,
     name: str = typer.Argument(help="Schedule name (lowercase, e.g. 'daily-refresh')."),
     command: str = typer.Option(
         "data run-all",
@@ -37,6 +38,7 @@ def add_schedule(
     macOS uses a launchd LaunchAgent; Linux uses a `systemd --user` timer.
     Output lands in `~/.local/share/tycoon/schedule/<name>/run.log`.
     """
+    config = project_config(ctx)
     if not config.has_project_file:
         error("No tycoon.yml found. Run [bold]tycoon init[/bold] first.")
         raise typer.Exit(1)
