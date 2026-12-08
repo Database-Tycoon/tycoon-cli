@@ -62,8 +62,10 @@ runtime requirement behind any of them.
 
 The schema is copied unmodified and is what `tycoon semantics doctor` validates
 against. The licence text ships beside it as
-`src/tycoon/scaffolding/schemas/LICENSE-APACHE-2.0.txt`. Upstream's `NOTICE`
-file reads:
+`src/tycoon/scaffolding/schemas/LICENSE-APACHE-2.0.txt`, and upstream's
+`NOTICE` file, copied unmodified, as
+`src/tycoon/scaffolding/schemas/NOTICE-OSSIE.txt`, so both reach wheel and
+sdist users. It reads:
 
 ```text
 Apache Ossie (incubating)
