@@ -98,6 +98,26 @@ class TestUpgradeDocument:
         with pytest.raises(OsiUpgradeError, match="JSON object"):
             upgrade_osi_document(body)
 
+    def test_refuses_both_extension_lists_on_one_node(self):
+        field = {
+            "name": "total",
+            "nonportable_extensions": [{"vendor_name": "A", "data": {}}],
+            "custom_extensions": [{"vendor_name": "B", "data": "{}"}],
+        }
+        body = {"version": "0.1.1", "semantic_model": [{"name": "a", "fields": [field]}]}
+        with pytest.raises(OsiUpgradeError, match="both custom_extensions and nonportable_extensions"):
+            upgrade_osi_document(body)
+
+    @pytest.mark.parametrize("value", [42, False, "OMNI", {"vendor_name": "X"}])
+    def test_refuses_custom_extensions_that_are_not_a_list(self, value):
+        body = {"version": "0.1.1", "semantic_model": [{"name": "a", "custom_extensions": value}]}
+        with pytest.raises(OsiUpgradeError, match="must be a list"):
+            upgrade_osi_document(body)
+
+    def test_empty_custom_extensions_become_an_empty_list(self):
+        body = {"version": "0.1.1", "semantic_model": [{"name": "a", "custom_extensions": None}]}
+        assert upgrade_osi_document(body)["nonportable_extensions"] == []
+
 
 class TestCommandHints:
     def test_legacy_message_names_the_file_it_checked(self, tmp_path):
@@ -160,6 +180,19 @@ class TestUpgradeFile:
             upgrade_osi_file(path)
         assert path.read_text() == before
         assert not (tmp_path / "osi.yaml.bak").exists()
+
+    def test_a_failed_write_leaves_the_original_whole_and_no_backup(self, tmp_path, monkeypatch):
+        path = _write(tmp_path / "osi.yaml", LEGACY)
+        before = path.read_text()
+
+        def disk_full(src, dst):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr("tycoon.scaffolding.osi_upgrade.os.replace", disk_full)
+        with pytest.raises(OSError, match="No space"):
+            upgrade_osi_file(path)
+        assert path.read_text() == before
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["osi.yaml"]
 
     def test_never_overwrites_an_existing_backup(self, tmp_path):
         path = _write(tmp_path / "osi.yaml", LEGACY)

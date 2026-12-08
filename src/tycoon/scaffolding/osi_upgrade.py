@@ -12,9 +12,11 @@ enumerations and have no Ossie counterpart, so they are dropped.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -128,13 +130,22 @@ def _convert_extensions(node: Any, where: str) -> Any:
         return [_convert_extensions(item, f"{where}/{i}") for i, item in enumerate(node)]
     if not isinstance(node, dict):
         return node
+    if "custom_extensions" in node and "nonportable_extensions" in node:
+        raise OsiUpgradeError(
+            f"{where} has both custom_extensions and nonportable_extensions. "
+            "Merge them into one nonportable_extensions list, then run the upgrade again."
+        )
     out: dict[str, Any] = {}
     for key, value in node.items():
         if key in _OPAQUE_KEYS:
             out[key] = value
         elif key == "custom_extensions":
+            if value is None:
+                value = []
+            if not isinstance(value, list):
+                raise OsiUpgradeError(f"{where}/custom_extensions must be a list of extensions.")
             out["nonportable_extensions"] = [
-                _nonportable(ext, f"{where}/custom_extensions/{i}") for i, ext in enumerate(value or [])
+                _nonportable(ext, f"{where}/custom_extensions/{i}") for i, ext in enumerate(value)
             ]
         else:
             out[key] = _convert_extensions(value, f"{where}/{key}")
@@ -188,7 +199,9 @@ def upgrade_osi_file(path: Path) -> UpgradePlan | None:
     """Rewrite a v0.1.1 file at ``path`` in the Ossie format, or return ``None`` when it isn't v0.1.1.
 
     The original is copied to ``<name>.bak`` first, and an existing backup
-    is never overwritten. Nothing is written when an error is raised. YAML
+    is never overwritten. When an error is raised, the original is unchanged
+    and no backup is left behind: the new text goes to a temporary file next
+    to it, which replaces the original only once it is fully written. YAML
     comments, the sentinel line included, can't survive the rewrite; the
     plan counts them.
     """
@@ -197,7 +210,25 @@ def upgrade_osi_file(path: Path) -> UpgradePlan | None:
         return None
     if plan.backup_path.exists():
         raise OsiUpgradeError(f"{plan.backup_path} already exists. Move it away, then run the upgrade again.")
-    shutil.copy2(path, plan.backup_path)
     rewritten = yaml.dump(plan.document, default_flow_style=False, sort_keys=False, allow_unicode=True)
-    path.write_text(rewritten, encoding="utf-8")
+    shutil.copy2(path, plan.backup_path)
+    try:
+        _replace_text(path, rewritten)
+    except BaseException:
+        plan.backup_path.unlink(missing_ok=True)
+        raise
     return plan
+
+
+def _replace_text(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` so that a failure leaves the old file whole."""
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
