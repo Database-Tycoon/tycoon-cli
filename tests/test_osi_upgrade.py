@@ -91,6 +91,16 @@ class TestUpgradeDocument:
         doc = upgrade_osi_document(body)
         assert doc["nonportable_extensions"] == extensions
 
+    def test_refuses_root_keys_v011_does_not_allow(self):
+        body = {"version": "0.1.1", "semantic_model": [{"name": "a"}], "metrics": [{"name": "m"}]}
+        with pytest.raises(OsiUpgradeError, match="metrics at the top level"):
+            upgrade_osi_document(body)
+
+    def test_keeps_accepting_dialects_and_vendors(self):
+        body = {"version": "0.1.1", "dialects": ["ANSI_SQL"], "vendors": ["OMNI"], "semantic_model": [{"name": "a"}]}
+        doc = upgrade_osi_document(body)
+        assert "dialects" not in doc and "vendors" not in doc
+
     @pytest.mark.parametrize("models", [[], [{"name": "a"}, {"name": "b"}]])
     def test_refuses_anything_but_one_model(self, models):
         with pytest.raises(OsiUpgradeError, match="exactly one"):
@@ -204,15 +214,30 @@ class TestUpgradeFile:
         path = _write(tmp_path / "osi.yaml", LEGACY)
         before = path.read_text()
 
-        def disk_full(src, dst):
-            Path(dst).write_text("partial")
+        def disk_full(source, handle):
+            handle.write(b"partial")
             raise OSError(28, "No space left on device")
 
-        monkeypatch.setattr("tycoon.scaffolding.osi_upgrade.shutil.copy2", disk_full)
+        monkeypatch.setattr("tycoon.scaffolding.osi_upgrade.shutil.copyfileobj", disk_full)
         with pytest.raises(OSError, match="No space"):
             upgrade_osi_file(path)
         assert path.read_text() == before
         assert sorted(p.name for p in tmp_path.iterdir()) == ["osi.yaml"]
+
+    def test_a_backup_made_meanwhile_is_not_overwritten(self, tmp_path, monkeypatch):
+        path = _write(tmp_path / "osi.yaml", LEGACY)
+        before = path.read_text()
+        real_dump = yaml.dump
+
+        def another_upgrade_backs_up_first(*args, **kwargs):
+            (tmp_path / "osi.yaml.bak").write_text("the other run's backup\n")
+            return real_dump(*args, **kwargs)
+
+        monkeypatch.setattr("tycoon.scaffolding.osi_upgrade.yaml.dump", another_upgrade_backs_up_first)
+        with pytest.raises(OsiUpgradeError, match="already exists"):
+            upgrade_osi_file(path)
+        assert path.read_text() == before
+        assert (tmp_path / "osi.yaml.bak").read_text() == "the other run's backup\n"
 
     def test_never_overwrites_an_existing_backup(self, tmp_path):
         path = _write(tmp_path / "osi.yaml", LEGACY)

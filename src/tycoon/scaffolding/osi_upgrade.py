@@ -35,6 +35,10 @@ DOCTOR_COMMAND = "tycoon semantics doctor"
 # ``custom_extensions`` key inside either is user data, not an OSI extension.
 _OPAQUE_KEYS = {"ai_context", "nonportable_extensions"}
 
+# The top-level keys the v0.1.1 schema allows. Anything else next to
+# ``semantic_model`` would be dropped by the rewrite, so the upgrade refuses it.
+_LEGACY_ROOT_KEYS = {"version", "dialects", "vendors", "semantic_model"}
+
 # A `#` starts a comment only at the start of a line or after whitespace.
 _COMMENT_START = re.compile(r"(?<!\S)#")
 
@@ -121,6 +125,12 @@ def upgrade_osi_document(body: dict[str, Any]) -> dict[str, Any]:
         raise OsiUpgradeError(
             f"the file holds {count} semantic models and an Ossie document holds exactly one. "
             "Split it into one file per model, then run the upgrade on each."
+        )
+    extra = sorted(str(key) for key in body if key not in _LEGACY_ROOT_KEYS)
+    if extra:
+        raise OsiUpgradeError(
+            f"the file has {', '.join(extra)} at the top level next to semantic_model, which v0.1.1 doesn't allow. "
+            "Move them into the semantic model or remove them, then run the upgrade again."
         )
     model = {key: value for key, value in models[0].items() if key != "version"}
     return _convert_extensions({"version": OSI_VERSION, **model}, "<root>")
@@ -209,16 +219,34 @@ def upgrade_osi_file(path: Path) -> UpgradePlan | None:
     plan = plan_upgrade(path)
     if plan is None:
         return None
-    if plan.backup_path.exists():
-        raise OsiUpgradeError(f"{plan.backup_path} already exists. Move it away, then run the upgrade again.")
     rewritten = yaml.dump(plan.document, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    _copy_to_new_file(path, plan.backup_path)
     try:
-        shutil.copy2(path, plan.backup_path)
         _replace_text(path, rewritten)
     except BaseException:
         plan.backup_path.unlink(missing_ok=True)
         raise
     return plan
+
+
+def _copy_to_new_file(src: Path, dst: Path) -> None:
+    """Copy ``src`` to ``dst``, which must not exist yet. A failed copy removes what it wrote.
+
+    Creating ``dst`` exclusively means two upgrades running at once can't
+    both write the backup, so the second can't replace the original's copy
+    with the first one's upgraded text.
+    """
+    try:
+        handle = open(dst, "xb")
+    except FileExistsError:
+        raise OsiUpgradeError(f"{dst} already exists. Move it away, then run the upgrade again.") from None
+    try:
+        with handle, open(src, "rb") as source:
+            shutil.copyfileobj(source, handle)
+        shutil.copystat(src, dst)
+    except BaseException:
+        dst.unlink(missing_ok=True)
+        raise
 
 
 def _replace_text(path: Path, text: str) -> None:
