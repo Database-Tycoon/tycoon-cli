@@ -9,13 +9,16 @@ of their licences asks for.
 
 **Why `THIRD-PARTY.md` and not `NOTICE`.** `NOTICE` is a term of art: Apache-2.0
 §4(d) defines it as a file whose contents every downstream redistributor must
-reproduce. Nothing here is Apache-2.0 and this project is MIT, so no such
-obligation exists to propagate, and naming the file `NOTICE` would imply one
-that does not. This is an attribution inventory, plainly named.
+reproduce. No dependency listed here is Apache-2.0 and this project is MIT, so
+naming the file `NOTICE` would imply an obligation that covers the whole
+project. This is an attribution inventory, plainly named. The one Apache-2.0
+file the wheel carries, and the notice that travels with it, are under
+[Vendored files](#vendored-files).
 
 ## Verdict
 
-**Every runtime dependency is MIT.** No copyleft, no source-availability
+**Every runtime dependency is MIT, and one vendored schema file is
+Apache-2.0.** No copyleft, no source-availability
 obligation, no field-of-use restriction, nothing that constrains a public MIT
 release or a commercial deployment. There is no licence blocker for launch.
 
@@ -50,6 +53,31 @@ system copy; the engine is under the same Stichting DuckDB Foundation MIT
 licence as the Python bindings, and the wheel carries the one licence file for
 both. These three are also leaf dependencies — `uv.lock` lists no transitive
 runtime requirement behind any of them.
+
+## Vendored files
+
+| File | Source | Licence |
+|---|---|---|
+| `src/tycoon/scaffolding/schemas/ossie-schema.json` | [`core-spec/ossie-schema.json`](https://github.com/apache/ossie/blob/1b1ebb620c6a47a85ae126ad21001b7013708ebf/core-spec/ossie-schema.json) in apache/ossie, at commit `1b1ebb6` (2026-11-20) | Apache-2.0 |
+
+The schema is copied unmodified and is what `tycoon semantics doctor` validates
+against. The licence text ships beside it as
+`src/tycoon/scaffolding/schemas/LICENSE-APACHE-2.0.txt`, and upstream's
+`NOTICE` file, copied unmodified, as
+`src/tycoon/scaffolding/schemas/NOTICE-OSSIE.txt`, so both reach wheel and
+sdist users. It reads:
+
+```text
+Apache Ossie (incubating)
+Copyright 2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+```
+
+Apache Ossie is an incubating project, and `0.3.0.dev0` is an unreleased
+version of its specification. When the schema is refreshed, update the commit
+above and `OSI_VERSION` in `src/tycoon/scaffolding/osi_generator.py` with it.
 
 ## Not covered here
 

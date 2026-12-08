@@ -1,4 +1,4 @@
-"""Tests for the OSI v0.1.1 scaffold generator + validator."""
+"""Tests for the Apache Ossie scaffold generator + validator."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import yaml
 from tycoon.scaffolding.osi_generator import (
     GENERATED_DESCRIPTION,
     OSI_VERSION,
+    SENTINEL_LINE,
     SENTINEL_PREFIX,
     osi_schema_path,
     scaffold_osi,
@@ -66,7 +67,7 @@ class TestScaffoldFromMart:
         out = tmp_path / "osi.yaml"
         scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
         body = yaml.safe_load(out.read_text())
-        mart = next(d for d in body["semantic_model"][0]["datasets"] if d["name"] == "mart_orders")
+        mart = next(d for d in body["datasets"] if d["name"] == "mart_orders")
         total = next(f for f in mart["fields"] if f["name"] == "total_amount")
         assert "dimension" not in total
 
@@ -74,7 +75,7 @@ class TestScaffoldFromMart:
         out = tmp_path / "osi.yaml"
         scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
         body = yaml.safe_load(out.read_text())
-        mart = next(d for d in body["semantic_model"][0]["datasets"] if d["name"] == "mart_orders")
+        mart = next(d for d in body["datasets"] if d["name"] == "mart_orders")
         cust_id = next(f for f in mart["fields"] if f["name"] == "customer_id")
         # FK shape (column ends in `_id`) → dimension, despite INTEGER type.
         assert cust_id["dimension"] == {}
@@ -86,7 +87,7 @@ class TestScaffoldFromMart:
         out = tmp_path / "osi.yaml"
         scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
         body = yaml.safe_load(out.read_text())
-        mart = next(d for d in body["semantic_model"][0]["datasets"] if d["name"] == "mart_orders")
+        mart = next(d for d in body["datasets"] if d["name"] == "mart_orders")
         order_date = next(f for f in mart["fields"] if f["name"] == "order_date")
         assert order_date["dimension"] == {"is_time": True}
 
@@ -95,22 +96,21 @@ class TestScaffoldFromMart:
         out = tmp_path / "osi.yaml"
         scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
         body = yaml.safe_load(out.read_text())
-        sm = body["semantic_model"][0]
-        assert sm["metrics"] == []
-        assert sm["relationships"] == []
+        assert body["metrics"] == []
+        assert body["relationships"] == []
 
     def test_primary_key_inferred_from_id_column(self, warehouse, tmp_path):
         out = tmp_path / "osi.yaml"
         scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
         body = yaml.safe_load(out.read_text())
-        for ds in body["semantic_model"][0]["datasets"]:
+        for ds in body["datasets"]:
             assert ds["primary_key"] == ["id"]
 
     def test_source_uses_database_schema_table(self, warehouse, tmp_path):
         out = tmp_path / "osi.yaml"
         scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
         body = yaml.safe_load(out.read_text())
-        sources = sorted(d["source"] for d in body["semantic_model"][0]["datasets"])
+        sources = sorted(d["source"] for d in body["datasets"])
         # DuckDB names the file's catalog after the file stem (`wh.duckdb` → `wh`).
         assert sources == ["wh.main.dim_customer", "wh.main.mart_orders"]
 
@@ -131,13 +131,13 @@ class TestSentinelGuard:
         out = tmp_path / "osi.yaml"
         scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
         body = yaml.safe_load(out.read_text())
-        model = body["semantic_model"][0]
+        model = body
         assert model["description"] == GENERATED_DESCRIPTION
         # Follow the old advice: add a metric and keep the sentinel.
         model["metrics"] = [{"name": "revenue"}]
         out.write_text(out.read_text().splitlines()[0] + "\n" + yaml.dump(body, sort_keys=False))
         scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
-        assert yaml.safe_load(out.read_text())["semantic_model"][0]["metrics"] == []
+        assert yaml.safe_load(out.read_text())["metrics"] == []
         # So the description must send the reader to the sentinel, not promise to keep the edit.
         assert "Remove the first-line sentinel" in GENERATED_DESCRIPTION
         assert "preserve" not in GENERATED_DESCRIPTION
@@ -152,6 +152,26 @@ class TestSentinelGuard:
         assert result.skipped_due_to_sentinel is True
         # Hand-edited content survives.
         assert SENTINEL_PREFIX not in out.read_text()
+
+    def test_re_run_rewrites_a_sentineled_v011_file_in_the_new_format(self, warehouse, tmp_path):
+        out = tmp_path / "osi.yaml"
+        legacy = {
+            "version": "0.1.1",
+            "semantic_model": [
+                {"name": "demo", "datasets": [{"name": "mart_orders", "source": "wh.main.mart_orders"}]}
+            ],
+        }
+        out.write_text(SENTINEL_LINE + "\n" + yaml.dump(legacy, sort_keys=False))
+        assert validate_osi_yaml(out) != []
+
+        result = scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
+
+        assert result.skipped_due_to_sentinel is False
+        assert out.read_text().startswith(SENTINEL_LINE + "\n")
+        body = yaml.safe_load(out.read_text())
+        assert "semantic_model" not in body
+        assert body["version"] == OSI_VERSION
+        assert validate_osi_yaml(out) == []
 
     def test_force_overwrites_unsentineled(self, warehouse, tmp_path):
         out = tmp_path / "osi.yaml"
@@ -177,7 +197,7 @@ class TestValidation:
 
     def test_validator_rejects_missing_version(self, tmp_path):
         out = tmp_path / "broken.yaml"
-        out.write_text(yaml.dump({"semantic_model": [{"name": "x", "datasets": [{"name": "d", "source": "a.b.c"}]}]}))
+        out.write_text(yaml.dump({"name": "x", "datasets": [{"name": "d", "source": "a.b.c"}]}))
         errors = validate_osi_yaml(out)
         assert any("version" in e for e in errors)
 
@@ -187,21 +207,32 @@ class TestValidation:
             yaml.dump(
                 {
                     "version": "9.9.9",
-                    "semantic_model": [
-                        {
-                            "name": "x",
-                            "datasets": [{"name": "d", "source": "a.b.c"}],
-                        }
-                    ],
+                    "name": "x",
+                    "datasets": [{"name": "d", "source": "a.b.c"}],
                 }
             )
         )
         errors = validate_osi_yaml(out)
-        # The schema's `const: "0.1.1"` rejects any other string.
-        assert any("0.1.1" in e for e in errors)
+        assert any(OSI_VERSION in e for e in errors)
 
     def test_vendored_schema_is_present(self):
         assert osi_schema_path().exists()
+
+    def test_validator_rejects_the_v011_wrapper(self, tmp_path):
+        out = tmp_path / "old.yaml"
+        model = {"name": "x", "datasets": [{"name": "d", "source": "a.b.c"}]}
+        out.write_text(yaml.dump({"version": "0.1.1", "semantic_model": [model]}))
+        errors = validate_osi_yaml(out)
+        assert len(errors) == 1
+        assert "OSI 0.1.1 format" in errors[0]
+
+    def test_generated_document_puts_the_model_at_the_root(self, warehouse, tmp_path):
+        out = tmp_path / "osi.yaml"
+        scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
+        body = yaml.safe_load(out.read_text())
+        assert body["version"] == OSI_VERSION == "0.3.0.dev0"
+        assert body["name"] == "demo"
+        assert "semantic_model" not in body
 
 
 class TestEdgeCases:
@@ -215,7 +246,7 @@ class TestEdgeCases:
         # File still emitted, schema-valid (uses placeholder dataset).
         assert validate_osi_yaml(out) == []
         body = yaml.safe_load(out.read_text())
-        assert body["semantic_model"][0]["datasets"][0]["name"] == "_placeholder"
+        assert body["datasets"][0]["name"] == "_placeholder"
 
     def test_nonexistent_warehouse_warns_no_file_written(self, tmp_path):
         out = tmp_path / "osi.yaml"
@@ -545,7 +576,7 @@ def test_scaffold_reads_only_the_named_motherduck_catalog(tmp_path: Path) -> Non
         result = scaffold_osi(warehouse_db=f"md:{main_db}", out_path=out, project_name="demo")
         assert result.error is None
         assert sorted(result.datasets_emitted) == ["dim_customer", "mart_orders"]
-        sources = {d["source"] for d in yaml.safe_load(out.read_text())["semantic_model"][0]["datasets"]}
+        sources = {d["source"] for d in yaml.safe_load(out.read_text())["datasets"]}
         assert sources == {f"{main_db}.main.mart_orders", f"{main_db}.marts.dim_customer"}
         assert validate_osi_yaml(out) == []
     finally:
