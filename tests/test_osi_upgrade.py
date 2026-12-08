@@ -85,6 +85,12 @@ class TestUpgradeDocument:
         doc = upgrade_osi_document(body)
         assert doc["ai_context"] == context
 
+    def test_existing_nonportable_extensions_are_kept_as_written(self):
+        extensions = [{"vendor_name": "X", "data": {"custom_extensions": "vendor data", "n": 1}}]
+        body = {"version": "0.1.1", "semantic_model": [{"name": "a", "nonportable_extensions": extensions}]}
+        doc = upgrade_osi_document(body)
+        assert doc["nonportable_extensions"] == extensions
+
     @pytest.mark.parametrize("models", [[], [{"name": "a"}, {"name": "b"}]])
     def test_refuses_anything_but_one_model(self, models):
         with pytest.raises(OsiUpgradeError, match="exactly one"):
@@ -189,6 +195,20 @@ class TestUpgradeFile:
             raise OSError(28, "No space left on device")
 
         monkeypatch.setattr("tycoon.scaffolding.osi_upgrade.os.replace", disk_full)
+        with pytest.raises(OSError, match="No space"):
+            upgrade_osi_file(path)
+        assert path.read_text() == before
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["osi.yaml"]
+
+    def test_a_failed_backup_leaves_no_partial_backup(self, tmp_path, monkeypatch):
+        path = _write(tmp_path / "osi.yaml", LEGACY)
+        before = path.read_text()
+
+        def disk_full(src, dst):
+            Path(dst).write_text("partial")
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr("tycoon.scaffolding.osi_upgrade.shutil.copy2", disk_full)
         with pytest.raises(OSError, match="No space"):
             upgrade_osi_file(path)
         assert path.read_text() == before

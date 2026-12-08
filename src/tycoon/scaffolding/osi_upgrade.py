@@ -31,8 +31,9 @@ UPGRADE_COMMAND = "tycoon semantics upgrade --force"
 DOCTOR_COMMAND = "tycoon semantics doctor"
 
 # Keys whose value is opaque to the upgrade: AI context allows any properties,
-# so a ``custom_extensions`` key inside it is user data, not an OSI extension.
-_OPAQUE_KEYS = {"ai_context"}
+# and an existing nonportable extension's data belongs to its vendor, so a
+# ``custom_extensions`` key inside either is user data, not an OSI extension.
+_OPAQUE_KEYS = {"ai_context", "nonportable_extensions"}
 
 # A `#` starts a comment only at the start of a line or after whitespace.
 _COMMENT_START = re.compile(r"(?<!\S)#")
@@ -211,8 +212,8 @@ def upgrade_osi_file(path: Path) -> UpgradePlan | None:
     if plan.backup_path.exists():
         raise OsiUpgradeError(f"{plan.backup_path} already exists. Move it away, then run the upgrade again.")
     rewritten = yaml.dump(plan.document, default_flow_style=False, sort_keys=False, allow_unicode=True)
-    shutil.copy2(path, plan.backup_path)
     try:
+        shutil.copy2(path, plan.backup_path)
         _replace_text(path, rewritten)
     except BaseException:
         plan.backup_path.unlink(missing_ok=True)
