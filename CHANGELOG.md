@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file. The format 
 ### Changed
 
 - **`tycoon doctor` no longer reports a cached MotherDuck sign-in as working auth** ([#490][]). Since v0.1.2, a non-empty `~/.duckdb/stored_tokens`, `~/.duckdb/motherduck_token`, `~/.config/motherduck/token` or `~/Library/Application Support/motherduck/token` was shown as `OK MotherDuck auth: OAuth (cached session)`, but DuckDB still opens a browser sign-in with only that file present, so `tycoon data query` and the other commands that open MotherDuck refuse to run. Doctor now applies the same rule as those commands: a token counts when `MOTHERDUCK_TOKEN` or `motherduck_token` is set to a non-blank value, or when the `database.warehouse` connection string carries `motherduck_token=<value>`. The lower-case variable and the connection string were not recognised by doctor before. With only a cached file, doctor prints an error that names the file and says to export `MOTHERDUCK_TOKEN`; with nothing at all, it says to export `MOTHERDUCK_TOKEN` and no longer suggests the browser sign-in. If you relied on the cached sign-in, export `MOTHERDUCK_TOKEN` (get one at [app.motherduck.com/token](https://app.motherduck.com/token)).
+- **The city opens framed on the whole city** ([#386][]). The opening camera used to size itself from the flat footprint of the catalog, so a real catalog could open as a thin strip of buildings in a frame of grass with its tallest towers cut off at the top. The opening view is now fitted to the city in three dimensions, rooftop spires and usage beacons included, with a small margin. It refits when the window is resized until you move the camera, and `H` or `Home` returns to it. It follows an `R` refresh to a changed catalog, and `H` pressed in the second after a drag lands on it rather than drifting with the drag's inertia. The fit frames the full canvas, so the always-on legend can still cover part of the city at some window sizes; that is a follow-up.
 
 ### Fixed
 
@@ -34,6 +35,7 @@ All notable changes to this project will be documented in this file. The format 
 [#322]: https://github.com/Database-Tycoon/tycoon-cli/issues/322
 [#327]: https://github.com/Database-Tycoon/tycoon-cli/issues/327
 [#340]: https://github.com/Database-Tycoon/tycoon-cli/issues/340
+[#386]: https://github.com/Database-Tycoon/tycoon-cli/issues/386
 [#460]: https://github.com/Database-Tycoon/tycoon-cli/issues/460
 [#490]: https://github.com/Database-Tycoon/tycoon-cli/issues/490
 [#492]: https://github.com/Database-Tycoon/tycoon-cli/issues/492
