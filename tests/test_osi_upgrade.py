@@ -91,6 +91,12 @@ class TestUpgradeDocument:
         doc = upgrade_osi_document(body)
         assert doc["nonportable_extensions"] == extensions
 
+    def test_refuses_extension_keys_v011_does_not_allow(self):
+        ext = {"vendor_name": "X", "data": "{}", "note": "kept by hand"}
+        body = {"version": "0.1.1", "semantic_model": [{"name": "a", "custom_extensions": [ext]}]}
+        with pytest.raises(OsiUpgradeError, match="note, which a v0.1.1 extension"):
+            upgrade_osi_document(body)
+
     def test_refuses_root_keys_v011_does_not_allow(self):
         body = {"version": "0.1.1", "semantic_model": [{"name": "a"}], "metrics": [{"name": "m"}]}
         with pytest.raises(OsiUpgradeError, match="metrics at the top level"):
@@ -223,6 +229,21 @@ class TestUpgradeFile:
             upgrade_osi_file(path)
         assert path.read_text() == before
         assert sorted(p.name for p in tmp_path.iterdir()) == ["osi.yaml"]
+
+    def test_the_backup_is_never_more_readable_than_the_original(self, tmp_path, monkeypatch):
+        path = _write(tmp_path / "osi.yaml", LEGACY)
+        path.chmod(0o600)
+        modes = []
+        real_copy = shutil.copyfileobj
+
+        def copy_and_record(source, handle):
+            modes.append(os.fstat(handle.fileno()).st_mode & 0o777)
+            real_copy(source, handle)
+
+        monkeypatch.setattr("tycoon.scaffolding.osi_upgrade.shutil.copyfileobj", copy_and_record)
+        upgrade_osi_file(path)
+        assert modes == [0o600]
+        assert (tmp_path / "osi.yaml.bak").stat().st_mode & 0o777 == 0o600
 
     def test_a_backup_made_meanwhile_is_not_overwritten(self, tmp_path, monkeypatch):
         path = _write(tmp_path / "osi.yaml", LEGACY)

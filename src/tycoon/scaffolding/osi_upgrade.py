@@ -166,6 +166,12 @@ def _convert_extensions(node: Any, where: str) -> Any:
 def _nonportable(ext: Any, where: str) -> dict[str, Any]:
     if not isinstance(ext, dict) or "vendor_name" not in ext:
         raise OsiUpgradeError(f"{where} has no vendor_name, so it can't become a nonportable extension.")
+    extra = sorted(str(key) for key in ext if key not in ("vendor_name", "data"))
+    if extra:
+        raise OsiUpgradeError(
+            f"{where} has {', '.join(extra)}, which a v0.1.1 extension doesn't allow and the rewrite would drop. "
+            "Move them into its data, then run the upgrade again."
+        )
     data = ext.get("data")
     if isinstance(data, str):
         try:
@@ -237,7 +243,8 @@ def _copy_to_new_file(src: Path, dst: Path) -> None:
     with the first one's upgraded text.
     """
     try:
-        handle = open(dst, "xb")
+        # Created with the original's permissions, so a private file is never readable through its backup.
+        handle = os.fdopen(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, src.stat().st_mode & 0o777), "wb")
     except FileExistsError:
         raise OsiUpgradeError(f"{dst} already exists. Move it away, then run the upgrade again.") from None
     try:
