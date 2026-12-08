@@ -31,13 +31,13 @@ All notable changes to this project will be documented in this file. The format 
 [#189]: https://github.com/Database-Tycoon/tycoon-cli/issues/189
 [#327]: https://github.com/Database-Tycoon/tycoon-cli/issues/327
 [#340]: https://github.com/Database-Tycoon/tycoon-cli/issues/340
+[#386]: https://github.com/Database-Tycoon/tycoon-cli/issues/386
 [#460]: https://github.com/Database-Tycoon/tycoon-cli/issues/460
 [#490]: https://github.com/Database-Tycoon/tycoon-cli/issues/490
 [#492]: https://github.com/Database-Tycoon/tycoon-cli/issues/492
 [#494]: https://github.com/Database-Tycoon/tycoon-cli/issues/494
 [#511]: https://github.com/Database-Tycoon/tycoon-cli/issues/511
 [#523]: https://github.com/Database-Tycoon/tycoon-cli/issues/523
-[#386]: https://github.com/Database-Tycoon/tycoon-cli/issues/386
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
 [#553]: https://github.com/Database-Tycoon/tycoon-cli/issues/553
 [#570]: https://github.com/Database-Tycoon/tycoon-cli/issues/570
