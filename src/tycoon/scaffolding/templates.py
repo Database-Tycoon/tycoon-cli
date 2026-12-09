@@ -14,7 +14,7 @@ from pathlib import Path
 import typer
 import yaml
 
-from tycoon.project import SCHEMA_VERSION, StackConfig, migrate_project
+from tycoon.project import SCHEMA_VERSION, StackConfig, migrate_project, set_project_name
 from tycoon.utils.console import info, success, warn
 
 
@@ -531,6 +531,7 @@ def scaffold_from_template(
     target: Path,
     template_name: str,
     parameters: dict[str, str] | None = None,
+    project_name: str | None = None,
 ) -> None:
     """Copy a template into the target directory.
 
@@ -545,6 +546,9 @@ def scaffold_from_template(
     interactively. ``{{ name }}`` placeholders in text files with
     allowlisted suffixes (``.yml/.yaml/.sql/.md/.txt``) are then replaced
     with the resolved values.
+
+    ``project_name``, when given, replaces the template's ``name:`` in the
+    copied ``tycoon.yml``. When omitted, the template's own name is kept.
     """
     template_path = get_template_path(template_name)
 
@@ -555,10 +559,12 @@ def scaffold_from_template(
     # Copy tycoon.yml
     src_yml = template_path / "tycoon.yml"
     dst_yml = target / "tycoon.yml"
+    created_yml = False
     if dst_yml.exists():
         warn("tycoon.yml already exists, skipping")
     else:
         shutil.copy2(src_yml, dst_yml)
+        created_yml = True
         # Stamp schema_version (and metadata: defaults) via migrate_project,
         # which round-trips through ruamel.yaml — the template's comments and
         # blank-line separators survive, unlike a yaml.safe_load/dump pass.
@@ -587,6 +593,12 @@ def scaffold_from_template(
 
     # Substitute parameters across everything we just copied.
     _substitute_tree(target, resolved_params)
+
+    # --name overrides the template's own name (#441); without it the
+    # template's name stands. Applied after substitution so the user's
+    # name is written literally, never expanded as a {{ placeholder }}.
+    if created_yml and project_name:
+        set_project_name(target, project_name)
 
     # data/
     (target / "data").mkdir(parents=True, exist_ok=True)

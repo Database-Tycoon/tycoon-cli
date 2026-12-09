@@ -684,7 +684,7 @@ def init_cmd(
     if template:
         parameters = _parse_param_pairs(param or [])
         try:
-            scaffold_from_template(target, template, parameters=parameters)
+            scaffold_from_template(target, template, parameters=parameters, project_name=name)
         except FileNotFoundError as exc:
             error(str(exc))
             raise typer.Exit(1)
