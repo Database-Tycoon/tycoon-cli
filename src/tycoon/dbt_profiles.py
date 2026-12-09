@@ -33,8 +33,7 @@ from urllib.parse import parse_qs, urlparse
 
 import yaml
 
-from tycoon.core.motherduck import is_token_value
-from tycoon.motherduck import has_motherduck_token
+from tycoon.core.motherduck import has_motherduck_token, is_token_value
 from tycoon.project import is_motherduck
 
 # --------------------------------------------------------------------------
