@@ -435,5 +435,22 @@ class TestMotherDuckLocationsWithoutToken:
         target = {"path": "local.duckdb", "attach": self.MD_ATTACH, "settings": {"token": value}}
         assert motherduck_locations_without_token(target) == ["md:raw"]
 
+    # #554: dbt renders only Jinja, so a ${VAR} in the profile reaches DuckDB as literal text.
+
+    @pytest.mark.parametrize("value", ["${MOTHERDUCK_TOKEN}", "${MD:-}", "prefix-${MD}"])
+    def test_unexpanded_reference_in_settings_or_plugin_config_is_not_a_token(self, value):
+        settings = {"path": "local.duckdb", "attach": self.MD_ATTACH, "settings": {"token": value}}
+        plugin = {"path": "md:warehouse", "plugins": [{"module": "motherduck", "config": {"token": value}}]}
+        assert motherduck_locations_without_token(settings) == ["md:raw"]
+        assert motherduck_locations_without_token(plugin) == ["md:warehouse"]
+
+    def test_unexpanded_reference_in_config_options_is_not_a_token(self):
+        target = {"path": "md:warehouse", "config_options": {"motherduck_token": "${MOTHERDUCK_TOKEN}"}}
+        assert motherduck_locations_without_token(target) == ["md:warehouse"]
+
+    def test_unexpanded_reference_in_an_attach_query_is_not_a_token(self):
+        target = {"path": "local.duckdb", "attach": [{"path": "md:raw?motherduck_token=${MD_PROD_TOKEN}"}]}
+        assert motherduck_locations_without_token(target) == ["md:raw?motherduck_token=${MD_PROD_TOKEN}"]
+
     def test_malformed_attach_is_ignored(self):
         assert motherduck_locations_without_token({"path": "local.duckdb", "attach": "md:raw"}) == []

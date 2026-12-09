@@ -118,6 +118,27 @@ class TestUnexpandedReferenceMessage:
             "export MOTHERDUCK_TOKEN and run again."
         )
 
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "md:x?motherduck_token=${MD:-fake-default-token}",
+            "md:x?motherduck_token=${MD:fake-default-token}",
+        ],
+    )
+    def test_message_names_only_the_variable_never_the_default(self, home, target):
+        # A default can be the token itself, so only ${MD} is printed.
+        message = missing_token_message(target)
+        assert "fake-default-token" not in message
+        assert message == (
+            "No MotherDuck token for md:x: motherduck_token holds ${MD}, which was not expanded; "
+            "export MOTHERDUCK_TOKEN and run again."
+        )
+
+    def test_reference_with_no_variable_name_is_shown_without_its_text(self, home):
+        message = missing_token_message("md:x?motherduck_token=${:-fake-default-token}")
+        assert "fake-default-token" not in message
+        assert "motherduck_token holds ${...}, which was not expanded" in message
+
     def test_error_fix_is_motherduck_token(self, home):
         exc = MotherDuckTokenMissing("md:x?motherduck_token=${MD_PROD_TOKEN}")
         assert exc.fix == "export MOTHERDUCK_TOKEN and run again"
@@ -130,6 +151,8 @@ class TestUnexpandedReferenceMessage:
             "md:x?motherduck_token=",
             "md:x?motherduck_token=${MOTHERDUCK_TOKEN}",
             "md:x?attach_mode=single&motherduck_token=${MD:x}",
+            "md:x?motherduck_token=${MD:-fake-default-token}",
+            "md:x?motherduck_token=${:-fake-default-token}",
         ],
     )
     def test_city_copy_gives_the_same_message(self, home, source):

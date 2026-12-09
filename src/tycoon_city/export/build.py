@@ -34,7 +34,8 @@ _QUERY_TOKEN_RE = re.compile(r"[?&]motherduck_token=([^&\s]*)", re.IGNORECASE)
 # `${VAR}` whose variable is unset and any `${VAR:-default}` (which the CLI
 # expands and the city does not). Either would go to DuckDB as literal text and
 # start the sign-in (#554), so it does not count.
-_ENV_REFERENCE_RE = re.compile(r"\$\{[^}]*\}")
+_ENV_REFERENCE_RE = re.compile(r"\$\{([^}]*)\}")
+_VARIABLE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _query_token_values(source: str) -> list[str]:
@@ -42,11 +43,15 @@ def _query_token_values(source: str) -> list[str]:
 
 
 def _unexpanded_token_reference(source: str) -> str | None:
-    """The `${...}` text a `motherduck_token=` value still holds, or None."""
+    """The `${VAR}` a `motherduck_token=` value still refers to, or None.
+
+    Only the variable name is kept: a `${VAR:-default}` default can be the token itself.
+    """
     for value in _query_token_values(source):
         reference = _ENV_REFERENCE_RE.search(value)
         if reference:
-            return reference.group(0)
+            name = _VARIABLE_NAME_RE.match(reference.group(1))
+            return "${" + (name.group(0) if name else "...") + "}"
     return None
 
 

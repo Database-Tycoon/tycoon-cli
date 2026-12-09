@@ -111,7 +111,9 @@ class TestUnexpandedTokenReference:
         [
             ("md:my_db?motherduck_token=${MOTHERDUCK_TOKEN}", "${MOTHERDUCK_TOKEN}"),
             ("md:my_db?attach_mode=single&motherduck_token=${MD_PROD_TOKEN}", "${MD_PROD_TOKEN}"),
-            ("md:my_db?motherduck_token=${MD:x}", "${MD:x}"),
+            ("md:my_db?motherduck_token=${MD:x}", "${MD}"),
+            ("md:my_db?motherduck_token=${MD:-fake-default-token}", "${MD}"),
+            ("md:my_db?motherduck_token=${:-fake-default-token}", "${...}"),
         ],
     )
     def test_unset_variable_is_refused_naming_the_reference(self, home, source, reference):
@@ -121,6 +123,12 @@ class TestUnexpandedTokenReference:
             f"No MotherDuck token for md:my_db: motherduck_token holds {reference}, which was not expanded; "
             "export MOTHERDUCK_TOKEN and run again."
         )
+
+    def test_default_value_is_never_printed(self, home):
+        # A `${VAR:-default}` default can be the token itself.
+        with pytest.raises(CatalogError) as exc:
+            require_motherduck_token("md:my_db?motherduck_token=${MD:-fake-default-token}")
+        assert "fake-default-token" not in str(exc.value)
 
     def test_set_variable_is_still_refused(self, home, monkeypatch):
         # The city does not expand a source given on the command line, so DuckDB would get the literal text.

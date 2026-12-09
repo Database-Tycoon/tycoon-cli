@@ -39,7 +39,8 @@ MISSING_TOKEN_FIX = f"export {TOKEN_ENV} and run again"
 
 _QUERY_TOKEN_RE = re.compile(r"[?&]motherduck_token=([^&\s]*)", re.IGNORECASE)
 # Any ``${...}``: ``${VAR}``, ``${VAR:-default}``, or text no interpolation would expand.
-_ENV_REFERENCE_RE = re.compile(r"\$\{[^}]*\}")
+_ENV_REFERENCE_RE = re.compile(r"\$\{([^}]*)\}")
+_VARIABLE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _MD_QUERY_RE = re.compile(r"((?:md|motherduck):[^\s'\"?]*)\?[^\s'\"]*", re.IGNORECASE)
 # The key, any spaces around "=", and an opening quote stay; the value is masked
 # and stops at a quote, so a closing quote survives too (SET motherduck_token = '...').
@@ -79,12 +80,23 @@ def _query_token_values(target: str) -> list[str]:
     return [match.group(1) for match in _QUERY_TOKEN_RE.finditer(target)]
 
 
+def is_token_value(value: str) -> bool:
+    """True when ``value`` could be a token: not blank, and no ``${...}`` left unexpanded in it."""
+    return bool(value.strip()) and not _ENV_REFERENCE_RE.search(value)
+
+
 def unexpanded_token_reference(target: str) -> str | None:
-    """The ``${...}`` text a ``motherduck_token=`` value in ``target`` still holds, or None."""
+    """The ``${VAR}`` a ``motherduck_token=`` value in ``target`` still refers to, or None.
+
+    Only the variable name is kept, as ``${VAR}``: the rest of the reference, such as
+    the default in ``${VAR:-default}``, can be the token itself and must not be printed.
+    A reference that starts with no variable name is shown as ``${...}``.
+    """
     for value in _query_token_values(target):
         reference = _ENV_REFERENCE_RE.search(value)
         if reference:
-            return reference.group(0)
+            name = _VARIABLE_NAME_RE.match(reference.group(1))
+            return "${" + (name.group(0) if name else "...") + "}"
     return None
 
 
@@ -92,7 +104,7 @@ def has_motherduck_token(target: str) -> bool:
     """True when a token is available from the environment or from ``target`` itself."""
     if any(os.environ.get(name, "").strip() for name in TOKEN_ENV_NAMES):
         return True
-    return any(value and not _ENV_REFERENCE_RE.search(value) for value in _query_token_values(target))
+    return any(is_token_value(value) for value in _query_token_values(target))
 
 
 def missing_token_message(target: str) -> str:
