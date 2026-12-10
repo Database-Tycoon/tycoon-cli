@@ -159,6 +159,11 @@ Reviewed at retros; not scheduled, not promised.
 
 The last three releases, with their release notes.
 
+- [v0.2.6](releases/v0.2.6.md), 2026-12-11: improved reliability, security,
+  configuration handling and developer workflows. MotherDuck authentication
+  checks, semantics migration, city visualization, dlt state handling and
+  schema validation are improved. Changelog fragments and a deprecation policy
+  are introduced.
 - [v0.2.5](releases/v0.2.5.md), 2026-11-20: MotherDuck as a load target and
   the layer-aware data CLI. `data sources run`, `run-all` and `data run-all`
   load into a MotherDuck raw database, with a `motherduck` extra ([#447],
@@ -178,12 +183,6 @@ The last three releases, with their release notes.
   `run-all` builds, and `data status` finds each layer's last build ([#341],
   [#377], [#326], [#390]). City labels stop overlapping ([#385]), and staging
   models name the dbt sources that live outside the warehouse ([#387]).
-- [v0.2.3](releases/v0.2.3.md), 2026-10-24: the documentation site publishes
-  to GitHub Pages, with internal pages withheld by a check that fails the
-  build ([#348], PR [#415]). The city renderer is tested and gated in CI
-  (PRs [#248], [#249], [#256]) and its vehicles and guests drive (PR
-  [#250]). Agent skills install as Claude Code plugins ([#307]). The
-  MotherDuck roadmap is agreed ([#429]).
 
 [#14]: https://github.com/Database-Tycoon/tycoon-cli/issues/14
 [#43]: https://github.com/Database-Tycoon/tycoon-cli/issues/43
