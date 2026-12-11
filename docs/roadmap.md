@@ -35,42 +35,39 @@ Two supported ways in:
 - A hosted product. tycoon is local-first. The one cloud target we are
   building is MotherDuck, because it is DuckDB.
 
-## Now: v0.2.6
+## Now: v0.2.7
 
-The cycle after v0.2.5. This section names the themes; the
-[v0.2.6 milestone](https://github.com/Database-Tycoon/tycoon-cli/milestone/19)
+The cycle after v0.2.6, shortened for the holidays. This section names the
+themes; the
+[v0.2.7 milestone](https://github.com/Database-Tycoon/tycoon-cli/milestone/20)
 is the current list of issues.
 
-- Rewrite foundation. Move the remaining commands off the config singleton
-  ([#175]) and enforce `schema_version` in every command module ([#189]).
-  These moved from v0.2.5, where no work had started on them.
-- MotherDuck Phase 1 ([#429]). A Destination protocol and a MotherDuck
-  destination ([#110], [#118]), so the commands that read a warehouse stop
-  assuming a local file. Also moved from v0.2.5.
-- MotherDuck fixes. `tycoon city` can't yet render a project whose warehouse
-  is on MotherDuck ([#511]). Five token checks disagree ([#491]), which lets
-  `data transform` open a browser sign-in ([#492]) and `doctor` report a
-  working sign-in when only a cached file exists ([#490]).
-- Follow-ups from the v0.2.5 reviews ([#494], [#523], [#524]) and the city's
-  opening camera ([#386]).
+- MotherDuck step 1 ([#429]). The Destination protocol ([#110]), so the
+  commands that read a warehouse stop assuming a local file, and the first
+  part of the MotherDuck destination ([#118]). Both were planned for v0.2.6,
+  which shipped MotherDuck token checks and fixes instead; the rest of
+  [#118] follows in v0.2.8.
 
-## Next: v0.3.0 and v0.3.1
+## Next: v0.3.0 to v0.3.2
 
-Both are due in the first quarter of 2027; the GitHub milestones carry the
+All three are due in the first quarter of 2027; the GitHub milestones carry the
 exact dates. Until v0.3.0, releases continue on the two-week v0.2.x cycle,
 and each one carries one step of the MotherDuck work, in this order:
 
-1. The Destination protocol and a MotherDuck destination ([#110], [#118]),
-   in v0.2.6.
-2. The legacy run-history capture goes through the metadata backend
-   ([#434]), in v0.2.7.
-3. Run history in MotherDuck, opt in ([#120], [#129]), in v0.2.8.
+1. The Destination protocol ([#110]) and the first part of the MotherDuck
+   destination ([#118]), in v0.2.7.
+2. The rest of the MotherDuck destination ([#118]) and the MotherDuck
+   metadata backend ([#120]), in v0.2.8.
+3. Run history in MotherDuck: status and history work across backends
+   ([#129]), and the legacy run-history capture goes through the metadata
+   backend ([#434]), in v0.2.9.
 4. Scaffolding for new MotherDuck projects ([#128]) and a recipe for the
-   local-to-MotherDuck path ([#431]), in v0.2.9.
+   local-to-MotherDuck path ([#431]), in v0.2.10.
 
 A step ships in its release even if bug fixes have to wait for the next
-one. v0.2.10 leaves room for a step that slips. There is no release over
-the last two weeks of 2026.
+one. The steps moved back one release when the Destination protocol missed
+v0.2.6, so no release is left as a buffer before v0.3.0. There is no
+release over the last two weeks of 2026.
 
 - v0.3.0: full support for running tycoon on MotherDuck. This is where the
   MotherDuck work in the v0.2.x releases comes together: raw loads and
@@ -80,13 +77,14 @@ the last two weeks of 2026.
   `tycoon data sources add rest_api`, `tycoon data sources run`, the rows
   landing in the `md:` catalog, and `tycoon data status` and
   `tycoon data history` reading from that same catalog.
-- v0.3.1: one run path, and bring your own dlt project. The Runtime
-  protocol and `DltManagedRuntime` replace `runner.py` ([#85], with [#109],
-  [#111], [#112], [#113], [#115], [#116]), which is what lets tycoon run an
-  existing dlt project ([#343], [#75], [#117], [#121]), with a check that a
-  dlt-project runtime names its path ([#176]). The source catalog gets a
-  JSON manifest and loader ([#98], [#100]), and the catalog factory drives
-  `sources add` from it ([#102] through [#108]).
+- v0.3.1: one run path. The Runtime protocol and `DltManagedRuntime`
+  replace `runner.py` ([#85], with [#109], [#111], [#112], [#113], [#115],
+  [#116]).
+- v0.3.2: bring your own dlt project. The v0.3.1 run path is what lets
+  tycoon run an existing dlt project ([#343], [#75], [#117], [#121]), with a
+  check that a dlt-project runtime names its path ([#176]). The source
+  catalog gets a JSON manifest and loader ([#98], [#100]), and the catalog
+  factory drives `sources add` from it ([#102] through [#108]).
 
 The MotherDuck phases are laid out in
 [`docs/proposals/motherduck-support.md`](https://github.com/Database-Tycoon/tycoon-cli/blob/main/docs/proposals/motherduck-support.md),
