@@ -159,11 +159,14 @@ Reviewed at retros; not scheduled, not promised.
 
 The last three releases, with their release notes.
 
-- [v0.2.6](releases/v0.2.6.md), 2026-12-11: improved reliability, security,
-  configuration handling and developer workflows. MotherDuck authentication
-  checks, semantics migration, city visualization, dlt state handling and
-  schema validation are improved. Changelog fragments and a deprecation policy
-  are introduced.
+- [v0.2.6](releases/v0.2.6.md), 2026-12-11: MotherDuck token checks and
+  Apache Ossie semantics. Every command that opens MotherDuck checks for a
+  token the same way and exits instead of opening a browser sign-in ([#490],
+  [#492], [#553], [#554]), and `tycoon city` renders a MotherDuck warehouse
+  ([#511]). `semantics scaffold` writes the Ossie format, and
+  `semantics upgrade` converts a hand-edited file ([#535]). `tycoon.yml`
+  rewrites keep unknown keys ([#563]), and the city opens framed on the whole
+  city ([#386]).
 - [v0.2.5](releases/v0.2.5.md), 2026-11-20: MotherDuck as a load target and
   the layer-aware data CLI. `data sources run`, `run-all` and `data run-all`
   load into a MotherDuck raw database, with a `motherduck` extra ([#447],
@@ -283,3 +286,7 @@ The last three releases, with their release notes.
 [#511]: https://github.com/Database-Tycoon/tycoon-cli/issues/511
 [#523]: https://github.com/Database-Tycoon/tycoon-cli/issues/523
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
+[#535]: https://github.com/Database-Tycoon/tycoon-cli/issues/535
+[#553]: https://github.com/Database-Tycoon/tycoon-cli/issues/553
+[#554]: https://github.com/Database-Tycoon/tycoon-cli/issues/554
+[#563]: https://github.com/Database-Tycoon/tycoon-cli/issues/563
