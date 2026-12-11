@@ -21,7 +21,7 @@ _ENV_VAR = re.compile(r"\$\{(\w+)\}")
 
 # DuckDB reads "motherduck:" as the same scheme as "md:" and matches both
 # case-insensitively. This package does not import `tycoon`, so the rule is
-# restated here rather than shared with `tycoon.project.is_motherduck`.
+# restated here rather than shared with `tycoon.core.motherduck.is_motherduck`.
 _MD_PREFIXES = ("md:", "motherduck:")
 
 

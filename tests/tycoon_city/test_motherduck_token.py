@@ -28,6 +28,7 @@ def home(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
     monkeypatch.delenv("motherduck_token", raising=False)
+    monkeypatch.delenv("MD_PROD_TOKEN", raising=False)
     return home
 
 
@@ -96,6 +97,54 @@ class TestRequireMotherDuckToken:
         monkeypatch.setattr(build, "_has_motherduck_token", forbidden)
         require_motherduck_token(source)
         require_motherduck_token(Path(source))
+
+
+class TestUnexpandedTokenReference:
+    """#554: a `${...}` the city never expands is not a token, and the error names it."""
+
+    @pytest.fixture(autouse=True)
+    def _no_prod_token(self, monkeypatch):
+        monkeypatch.delenv("MD_PROD_TOKEN", raising=False)
+
+    @pytest.mark.parametrize(
+        ("source", "reference"),
+        [
+            ("md:my_db?motherduck_token=${MOTHERDUCK_TOKEN}", "${MOTHERDUCK_TOKEN}"),
+            ("md:my_db?attach_mode=single&motherduck_token=${MD_PROD_TOKEN}", "${MD_PROD_TOKEN}"),
+            ("md:my_db?motherduck_token=${MD:x}", "${MD}"),
+            ("md:my_db?motherduck_token=${MD:-fake-default-token}", "${MD}"),
+            ("md:my_db?motherduck_token=${:-fake-default-token}", "${...}"),
+        ],
+    )
+    def test_unset_variable_is_refused_naming_the_reference(self, home, source, reference):
+        with pytest.raises(CatalogError) as exc:
+            require_motherduck_token(source)
+        assert str(exc.value) == (
+            f"No MotherDuck token for md:my_db: motherduck_token holds {reference}, which was not expanded; "
+            "export MOTHERDUCK_TOKEN and run again."
+        )
+
+    def test_default_value_is_never_printed(self, home):
+        # A `${VAR:-default}` default can be the token itself.
+        with pytest.raises(CatalogError) as exc:
+            require_motherduck_token("md:my_db?motherduck_token=${MD:-fake-default-token}")
+        assert "fake-default-token" not in str(exc.value)
+
+    def test_set_variable_is_still_refused(self, home, monkeypatch):
+        # The city does not expand a source given on the command line, so DuckDB would get the literal text.
+        monkeypatch.setenv("MD_PROD_TOKEN", "prod-token")
+        with pytest.raises(CatalogError, match="which was not expanded; export MOTHERDUCK_TOKEN and run again"):
+            require_motherduck_token("md:my_db?motherduck_token=${MD_PROD_TOKEN}")
+
+    def test_set_environment_token_passes(self, home, monkeypatch):
+        monkeypatch.setenv("MOTHERDUCK_TOKEN", "env-token")
+        require_motherduck_token("md:my_db?motherduck_token=${MOTHERDUCK_TOKEN}")
+
+    def test_export_exits_1_naming_the_reference_before_connecting(self, home, no_connect, tmp_path, capsys):
+        source = "md:my_db?motherduck_token=${MD_PROD_TOKEN}"
+        assert export_main([source, str(tmp_path / "out")]) == 1
+        assert "${MD_PROD_TOKEN}, which was not expanded" in capsys.readouterr().err
+        assert no_connect == []
 
 
 def test_build_city_refuses_before_connecting(home, no_connect):
@@ -239,6 +288,20 @@ class TestProjectWarehouseToken:
 
     def test_local_warehouse_needs_no_token(self, home, tmp_path):
         require_motherduck_token(make_tycoon_project(tmp_path / "fx"))
+
+    def test_unset_reference_in_the_warehouse_is_refused_naming_it(self, home, monkeypatch, tmp_path):
+        monkeypatch.delenv("MD_PROD_TOKEN", raising=False)
+        with pytest.raises(CatalogError) as exc:
+            require_motherduck_token(_md_project(tmp_path, "md:analytics?motherduck_token=${MD_PROD_TOKEN}"))
+        assert str(exc.value) == (
+            "No MotherDuck token for md:analytics: motherduck_token holds ${MD_PROD_TOKEN}, which was not expanded; "
+            "export MOTHERDUCK_TOKEN and run again."
+        )
+
+    def test_set_reference_in_the_warehouse_is_expanded_into_a_token(self, home, monkeypatch, tmp_path):
+        # Unlike a source on the command line, tycoon.yml has `${VAR}` expanded (but not `${VAR:-default}`).
+        monkeypatch.setenv("MD_PROD_TOKEN", "prod-token")
+        require_motherduck_token(_md_project(tmp_path, "md:analytics?motherduck_token=${MD_PROD_TOKEN}"))
 
     def test_a_broken_tycoon_yml_is_left_for_the_loader_to_report(self, home, no_connect, tmp_path):
         (tmp_path / "tycoon.yml").write_text("database: [unclosed\n")

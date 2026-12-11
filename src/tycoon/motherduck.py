@@ -6,47 +6,22 @@ job or a coding agent it is a hang. Commands that open an ``md:`` or
 ``motherduck:`` target call :func:`require_motherduck_token` first and exit
 with one line instead.
 
-A token counts as available when any of these holds:
-
-* ``MOTHERDUCK_TOKEN`` or ``motherduck_token`` is set in the environment.
-  MotherDuck documents both spellings, and #450 and #477 accept both.
-* The connection string carries ``motherduck_token=<value>`` in its query part.
-
-The file ``~/.duckdb/motherduck_token`` is deliberately not a token source. On
-DuckDB 1.5.4 with both variables unset, a valid token written to that file
-still started the browser sign-in, so a guard that accepted the file would let
-through exactly the case this module exists to stop.
-
-The duplicate of this check in ``tycoon_city.export.build`` must stay in step:
-the renderer does not import ``tycoon``.
+The rule for what counts as a token lives in :mod:`tycoon.core.motherduck`,
+which imports only the standard library. This module is the command-line
+edge of that rule: it prints the message and exits.
 """
 
 from __future__ import annotations
 
-import os
-import re
-
 import typer
 
-from tycoon.project import is_motherduck
+from tycoon.core.motherduck import (
+    TOKEN_ENV as TOKEN_ENV,
+    has_motherduck_token as has_motherduck_token,
+    is_motherduck,
+    missing_token_message as missing_token_message,
+)
 from tycoon.utils.console import error
-
-TOKEN_ENV = "MOTHERDUCK_TOKEN"
-_TOKEN_ENV_NAMES = (TOKEN_ENV, "motherduck_token")
-_QUERY_TOKEN_RE = re.compile(r"[?&]motherduck_token=[^&\s]", re.IGNORECASE)
-
-
-def has_motherduck_token(target: str) -> bool:
-    """True when a token is available from the environment or from ``target`` itself."""
-    if any(os.environ.get(name, "").strip() for name in _TOKEN_ENV_NAMES):
-        return True
-    return bool(_QUERY_TOKEN_RE.search(target))
-
-
-def missing_token_message(target: str) -> str:
-    """The one line printed when ``target`` has no token. The query part is dropped, as ``display_target`` does."""
-    name = target.split("?", 1)[0]
-    return f"No MotherDuck token for {name}: export {TOKEN_ENV} and run again."
 
 
 def require_motherduck_token(target: str) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -849,3 +850,76 @@ def _show_dbt_run(cli_runner, row: str) -> str:
     result = cli_runner.invoke(app, ["data", "history", "show", run_id])
     assert result.exit_code == 0, result.output
     return " ".join(result.stdout.split())
+
+
+needs_tzset = pytest.mark.skipif(
+    not hasattr(time, "tzset"), reason="pinning the local zone needs time.tzset, which Windows lacks"
+)
+
+
+class TestLocalTimeAcrossCommands:
+    """`data status` and `data history` print the same run at the same local time (#322)."""
+
+    @needs_tzset
+    def test_status_and_history_show_the_same_local_clock_time(self, history_project, cli_runner, monkeypatch):
+        from tycoon.utils.console import console
+
+        monkeypatch.setattr(console, "width", 200)
+        _write_tycoon_yml(history_project, with_sources=True)
+        _seed_events(
+            history_project,
+            [
+                RunCompleted(
+                    source_id="src_a",
+                    runtime_id="dlt-managed",
+                    load_id="load-tz-1",
+                    rows_loaded={"items": 7},
+                    timestamp=datetime(2026, 12, 3, 19, 5, tzinfo=UTC),
+                ),
+            ],
+        )
+        with monkeypatch.context() as tz:
+            tz.setenv("TZ", "America/New_York")
+            time.tzset()
+            try:
+                status = cli_runner.invoke(app, ["data", "status"])
+                listing = cli_runner.invoke(app, ["data", "history"])
+                shown = cli_runner.invoke(app, ["data", "history", "show", "load-tz"])
+            finally:
+                tz.undo()
+                time.tzset()
+
+        local = "2026-12-03 14:05 -0500"
+        for result in (status, listing, shown):
+            assert result.exit_code == 0, result.output
+            assert local in result.output
+            assert "19:05" not in result.output
+
+
+class TestLocalTimestamp:
+    @pytest.fixture
+    def _new_york(self, monkeypatch):
+        with monkeypatch.context() as tz:
+            tz.setenv("TZ", "America/New_York")
+            time.tzset()
+            yield
+        time.tzset()
+
+    def test_none_is_a_dash(self):
+        from tycoon.utils.timefmt import local_timestamp
+
+        assert local_timestamp(None) == "—"
+
+    @needs_tzset
+    @pytest.mark.usefixtures("_new_york")
+    def test_aware_value_is_converted_to_local_time(self):
+        from tycoon.utils.timefmt import local_timestamp
+
+        assert local_timestamp(datetime(2026, 12, 3, 19, 5, tzinfo=UTC)) == "2026-12-03 14:05 -0500"
+
+    @needs_tzset
+    @pytest.mark.usefixtures("_new_york")
+    def test_naive_value_is_treated_as_utc(self):
+        from tycoon.utils.timefmt import local_timestamp
+
+        assert local_timestamp(datetime(2026, 12, 3, 19, 5)) == "2026-12-03 14:05 -0500"
