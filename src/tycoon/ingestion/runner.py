@@ -20,6 +20,7 @@ from typing import Any
 import dlt
 
 from tycoon.config import is_motherduck, redact_secrets
+from tycoon.core.errors import IngestionError
 from tycoon.core.events import RunCompleted, RunFailed, RunStarted
 from tycoon.ingestion import pipeline_state
 from tycoon.ingestion.catalog import CATALOG
@@ -57,10 +58,6 @@ def _check_unexpanded_env_vars(source_config: SourceConfig) -> list[tuple[str, s
             if match is not None:
                 out.append((f"resources[{i}].{field}", match.group()))
     return out
-
-
-class IngestionError(RuntimeError):
-    """Raised by the runner with a user-friendly message already set."""
 
 
 def _classify_error(exc: Exception, source_type: str) -> IngestionError:
