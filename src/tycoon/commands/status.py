@@ -27,7 +27,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from tycoon.config import config
+from tycoon.commands.context import project_config
 from tycoon.layers import (
     Layer,
     LayerClassification,
@@ -41,6 +41,7 @@ from tycoon.layers import (
 from tycoon.observability import metadata_db_path
 from tycoon.project import TransformationTool
 from tycoon.utils.console import console, error, header, info, warn
+from tycoon.utils.timefmt import freshness_label, local_timestamp
 
 # -- Freshness helpers ---------------------------------------------------------
 
@@ -105,28 +106,6 @@ def _query_run_counts(metadata_db: Path) -> dict[str, int]:
         return {}
 
 
-def _freshness_label(last_sync: datetime.datetime | None) -> tuple[str, str]:
-    """Return (label, style) describing how fresh a sync is."""
-    if last_sync is None:
-        return "never", "red"
-
-    now = datetime.datetime.now(tz=datetime.UTC)
-    if last_sync.tzinfo is None:
-        last_sync = last_sync.replace(tzinfo=datetime.UTC)
-
-    age = now - last_sync
-    hours = age.total_seconds() / 3600
-
-    if hours < 24:
-        if hours < 1:
-            mins = int(age.total_seconds() / 60)
-            return f"{mins}m ago", "green"
-        return f"{int(hours)}h ago", "green"
-    if hours < 24 * 7:
-        return f"{int(hours / 24)}d ago", "yellow"
-    return f"{int(hours / 24)}d ago", "red"
-
-
 # -- Layer-build freshness ------------------------------------------------------
 
 
@@ -185,7 +164,7 @@ def _render_sources_panel(
     table.add_column("Source", style="bold cyan")
     table.add_column("Vendor", style="dim")
     table.add_column("Schema")
-    table.add_column("Last Sync")
+    table.add_column("Last Sync", no_wrap=True)
     table.add_column("Freshness")
     table.add_column("Runs", justify="right")
     table.add_column("Tables", justify="right")
@@ -200,8 +179,8 @@ def _render_sources_panel(
             last_sync = data.get("last_sync")
             row_counts = data.get("rows", {})
             runs = data.get("runs", 0)
-            sync_str = last_sync.strftime("%Y-%m-%d %H:%M") if last_sync else "—"
-            fresh_label, fresh_style = _freshness_label(last_sync)
+            sync_str = local_timestamp(last_sync)
+            fresh_label, fresh_style = freshness_label(last_sync)
             runs_str = f"{runs:,}" if runs else "—"
             tables_str = str(len(row_counts)) if row_counts else "—"
             total_rows = f"{sum(row_counts.values()):,}" if row_counts else "—"
@@ -261,7 +240,7 @@ def _live_refresh_fivetran(client, metadata_db: Path) -> tuple[bool, str | None]
         return False, f"Fivetran live read failed ({exc})"
 
 
-def _refresh_fivetran_cache(project) -> None:
+def _refresh_fivetran_cache(project, metadata_db: Path) -> None:
     """Live-read Fivetran on every ``data status`` and write through to cache.
 
     The Sources panel and Fivetran detail both render from the cached
@@ -280,7 +259,6 @@ def _refresh_fivetran_cache(project) -> None:
 
     from tycoon.ingestion.fivetran_client import build_client_from_config
 
-    metadata_db = metadata_db_path(config.root)
     try:
         with build_client_from_config(meta) as client:
             _refreshed, warning = _live_refresh_fivetran(client, metadata_db)
@@ -290,7 +268,7 @@ def _refresh_fivetran_cache(project) -> None:
         warn(f"{warning} — showing last cached snapshot.")
 
 
-def _render_fivetran_detail() -> None:
+def _render_fivetran_detail(metadata_db: Path) -> None:
     """Service / sync-state detail on top of the unified Sources panel."""
     from tycoon.ingestion.fivetran_sync import (
         freshness_label as fv_freshness_label,
@@ -299,7 +277,7 @@ def _render_fivetran_detail() -> None:
         latest_connector_snapshot,
     )
 
-    rows = latest_connector_snapshot(metadata_db_path(config.root))
+    rows = latest_connector_snapshot(metadata_db)
     if not rows:
         info("Fivetran detail: no metadata captured yet. Run [bold]tycoon data fivetran sync[/bold] to populate.")
         return
@@ -342,7 +320,7 @@ def _render_layer_panel(
         return
 
     last_build = _query_layer_last_build(metadata_db, [m.identifier.removeprefix("dbt:") for m in listed])
-    fresh_label, fresh_style = _freshness_label(last_build)
+    fresh_label, fresh_style = freshness_label(last_build)
 
     table = Table(show_header=True, header_style="bold cyan")
     table.add_column("Model", style="bold")
@@ -359,8 +337,9 @@ def _render_layer_panel(
 # -- Top-level command ---------------------------------------------------------
 
 
-def status_cmd() -> None:
+def status_cmd(ctx: typer.Context) -> None:
     """Show the layered architecture: sources -> staging -> intermediate -> marts."""
+    config = project_config(ctx)
     if not config.has_project_file:
         error("No tycoon.yml found. Run [bold]tycoon init[/bold] first.")
         raise typer.Exit(1)
@@ -371,6 +350,7 @@ def status_cmd() -> None:
     header("Data Status")
 
     # ---- Sources panel (dlt + Fivetran unified) ----
+    metadata_db = metadata_db_path(config.root)
     dlt_sources = classify_dlt_sources(project.sources)
     fivetran_sources: list[LayerClassification] = []
     fivetran_managed = project.stack.ingestion.value == "fivetran"
@@ -379,16 +359,15 @@ def status_cmd() -> None:
 
         # Live API read with write-through to the cache; falls back to the
         # last snapshot (with a warning) on auth/network failure.
-        _refresh_fivetran_cache(project)
-        fivetran_sources = classify_fivetran_sources(latest_connector_snapshot(metadata_db_path(config.root)))
+        _refresh_fivetran_cache(project, metadata_db)
+        fivetran_sources = classify_fivetran_sources(latest_connector_snapshot(metadata_db))
 
     all_sources = [*dlt_sources, *fivetran_sources]
-    _meta_db = metadata_db_path(config.root)
-    _render_sources_panel(all_sources, metadata_db=_meta_db)
+    _render_sources_panel(all_sources, metadata_db=metadata_db)
     if fivetran_managed:
-        _render_fivetran_detail()
+        _render_fivetran_detail(metadata_db)
 
-    if _meta_db.exists():
+    if metadata_db.exists():
         console.print()
         info("Drill in with [bold]tycoon data history[/bold] for per-run detail.")
 
@@ -413,7 +392,6 @@ def status_cmd() -> None:
         return
 
     models = classify_dbt_models(manifest)
-    metadata_db = metadata_db_path(config.root)
 
     _render_layer_panel(
         "Staging",

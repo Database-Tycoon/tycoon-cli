@@ -8,8 +8,9 @@ from typing import Annotated
 import duckdb
 import typer
 
+from tycoon.commands.context import project_config
 from tycoon.commands.schema_listing import SchemaRow, _local_schema_rows, _motherduck_schema_rows
-from tycoon.config import config, display_target, redact_secrets
+from tycoon.config import TycoonConfig, display_target, redact_secrets
 from tycoon.motherduck import require_motherduck_token
 from tycoon.utils.console import console, error, header, info, status_table, success, warn
 from tycoon.utils.duckdb_utils import db_file_size_mb
@@ -17,7 +18,7 @@ from tycoon.utils.query_output import OutputFormat, emit_rows, print_table
 from tycoon.utils.sql_guard import refused_statement
 
 
-def _resolve_source_db(source_name: str) -> Path | None:
+def _resolve_source_db(config: TycoonConfig, source_name: str) -> Path | None:
     """Find the raw DuckDB file for a named source, or None if not found.
 
     Priority:
@@ -73,6 +74,7 @@ def _has_schema(db_path: Path, schema_name: str) -> bool:
 
 
 def schema(
+    ctx: typer.Context,
     schema_pattern: Annotated[
         str | None,
         typer.Option(
@@ -110,6 +112,7 @@ def schema(
     read from the catalog unless --exact is passed; the estimate does not
     drop after deletes. Local DuckDB files always show exact counts.
     """
+    config = project_config(ctx)
     raw_db = None if config.raw_is_motherduck else config.raw_db
     local_db = config.local_db
     every_database = not (raw or warehouse)
@@ -126,14 +129,15 @@ def schema(
     header("Database Schema")
 
     rows: list[SchemaRow] = []
-    shown = 0
+    shown: list[int] = []
     for db_path, label, target in databases:
         if db_path is None:
             md_rows, count = _motherduck_schema_rows(target, label, schema_pattern, include_dlt, exact)
         else:
             md_rows, count = _local_schema_rows(db_path, f"{label} database", schema_pattern, include_dlt)
         rows.extend(md_rows)
-        shown += count
+        if count is not None:
+            shown.append(count)
 
     data_dir = config.data_dir
     seen = {p.resolve() for p in (raw_db, local_db) if p is not None}
@@ -146,10 +150,11 @@ def schema(
                 continue
             file_rows, count = _local_schema_rows(db_file, db_file.name, schema_pattern, include_dlt)
             rows.extend(file_rows)
-            shown += count
+            if count is not None:
+                shown.append(count)
 
     console.print(status_table(rows, title="Database Schema"))
-    if schema_pattern is not None and shown == 0:
+    if schema_pattern is not None and shown and not any(shown):
         warn(f"No tables in a schema matching '{schema_pattern}'.")
 
 
@@ -159,6 +164,7 @@ def schema(
 
 
 def query(
+    ctx: typer.Context,
     sql: Annotated[str, typer.Argument(help="SQL query to execute.")],
     raw: Annotated[
         bool,
@@ -205,13 +211,14 @@ def query(
     result too wide for the terminal prints one block per record instead of
     squashing columns.
     """
+    config = project_config(ctx)
     is_warehouse = False
     db_path: Path | None
     if db:
         db_path = db
         label = db_path.name
     elif source:
-        resolved = _resolve_source_db(source)
+        resolved = _resolve_source_db(config, source)
         if resolved is None:
             error(f"No raw database found for source '{source}'.")
             info(f"Run 'tycoon data sources run {source}' to ingest data first.")
@@ -299,6 +306,7 @@ def query(
 
 
 def clean(
+    ctx: typer.Context,
     raw: Annotated[
         bool,
         typer.Option("--raw", help="Remove the raw database and its WAL file."),
@@ -335,6 +343,7 @@ def clean(
     """
     from tycoon.observability import metadata_db_path
 
+    config = project_config(ctx)
     if not (raw or local or all_ or metadata):
         error("Specify at least one of --raw, --local, --metadata, or --all.")
         raise typer.Exit(1)

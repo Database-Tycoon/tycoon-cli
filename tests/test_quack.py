@@ -190,10 +190,8 @@ class TestQueryViaQuack:
             "sources: {}\n"
         )
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "t"\n')
-        from tycoon.commands import db as db_mod
-        from tycoon.config import TycoonConfig
 
-        monkeypatch.setattr(db_mod, "config", TycoonConfig(project_root=tmp_path))
+        monkeypatch.chdir(tmp_path)
 
     def test_warehouse_query_routes_through_quack(self, cli_runner, tmp_path, monkeypatch):
         self._bind(tmp_path, monkeypatch)

@@ -20,6 +20,7 @@ from tycoon.project import (
     migrate_project,
 )
 from tycoon.scaffolding.templates import (
+    ensure_gitignore_secret_rules,
     list_templates,
     scaffold_blank_project,
     scaffold_from_template,
@@ -616,7 +617,7 @@ def init_cmd(
         bool,
         typer.Option(
             "--upgrade",
-            help="Migrate tycoon.yml to the current schema version and exit.",
+            help="Migrate tycoon.yml to the current schema version, add missing secret rules to .gitignore, and exit.",
         ),
     ] = False,
     no_venv: Annotated[
@@ -642,6 +643,9 @@ def init_cmd(
             success("tycoon.yml migrated to the current schema version.")
         else:
             info("tycoon.yml is already up to date.")
+        added = ensure_gitignore_secret_rules(target)
+        if added:
+            success(f"Added {', '.join(added)} to .gitignore.")
         raise typer.Exit(0)
 
     if list_templates_flag:

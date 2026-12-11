@@ -36,6 +36,7 @@ from tycoon.observability import metadata_db_path
 from tycoon.observability.dbt_builds import model_builds
 from tycoon.project import TransformationTool
 from tycoon.utils.console import console, error, header, info
+from tycoon.utils.timefmt import freshness_label, local_timestamp
 
 # ---------------------------------------------------------------------------
 # Helpers: data loading
@@ -70,35 +71,6 @@ def _sources_from_backend(metadata_db: Path) -> dict[str, dict]:
         return result
     except Exception:
         return {}
-
-
-def _freshness_label(last_sync: datetime.datetime | None) -> tuple[str, str]:
-    """Return (label, style) describing how fresh a sync is."""
-    if last_sync is None:
-        return "never", "red"
-
-    now = datetime.datetime.now(tz=datetime.UTC)
-    if last_sync.tzinfo is None:
-        last_sync = last_sync.replace(tzinfo=datetime.UTC)
-
-    age = now - last_sync
-    hours = age.total_seconds() / 3600
-
-    if hours < 24:
-        if hours < 1:
-            mins = int(age.total_seconds() / 60)
-            return f"{mins}m ago", "green"
-        return f"{int(hours)}h ago", "green"
-    if hours < 24 * 7:
-        return f"{int(hours / 24)}d ago", "yellow"
-    return f"{int(hours / 24)}d ago", "red"
-
-
-def _local_time(ts: datetime.datetime) -> str:
-    """A timestamp in local time, as `tycoon data history` prints it."""
-    if ts.tzinfo is not None:
-        ts = ts.astimezone().replace(tzinfo=None)
-    return ts.strftime("%Y-%m-%d %H:%M")
 
 
 _STATUS_STYLES = {"success": "green", "error": "red", "skipped": "yellow"}
@@ -234,8 +206,8 @@ def _render_sources_panel(
             last_sync = data.get("last_sync")
             row_counts = data.get("rows", {})
             runs = data.get("runs", 0)
-            sync_str = _local_time(last_sync) if last_sync else "—"
-            fresh_label, fresh_style = _freshness_label(last_sync)
+            sync_str = local_timestamp(last_sync)
+            fresh_label, fresh_style = freshness_label(last_sync)
             runs_str = f"{runs:,}" if runs else "—"
             tables_str = str(len(row_counts)) if row_counts else "—"
             total_rows = f"{sum(row_counts.values()):,}" if row_counts else "—"
@@ -295,7 +267,7 @@ def _render_layer_panel(
         else:
             style = _STATUS_STYLES.get(build.latest_status, "yellow")
             status_cell = f"[{style}]{build.latest_status or 'unknown'}[/{style}]"
-            label, label_style = _freshness_label(build.last_success)
+            label, label_style = freshness_label(build.last_success)
             built_cell = f"[{label_style}]{label}[/{label_style}]"
             failed += build.latest_status == "error"
             if build.last_success is not None:
@@ -304,7 +276,7 @@ def _render_layer_panel(
 
     # The summary names what it measures: the newest success of ANY model in
     # the layer, so a failure next to it is counted out loud, not hidden.
-    fresh_label, fresh_style = _freshness_label(max(successes) if successes else None)
+    fresh_label, fresh_style = freshness_label(max(successes) if successes else None)
     summary = f"{len(models)} model(s), newest successful build [{fresh_style}]{fresh_label}[/{fresh_style}]"
     if failed:
         summary += f", [red]{failed} failed in their latest run[/red]"

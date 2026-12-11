@@ -32,8 +32,9 @@ tycoon data layers
 
 ## Sources
 
-Each dlt source shows its last sync in local time (as `tycoon data history`
-does), how fresh that is, how many loads were captured, and the tables and
+Each dlt source shows its last sync in local time with its UTC offset, for
+example `2026-12-03 14:05 -0500`, the same format `tycoon data status` and
+`tycoon data history` print. It also shows how fresh that is, how many loads were captured, and the tables and
 rows of the last load.
 
 ## Staging, intermediate and marts
