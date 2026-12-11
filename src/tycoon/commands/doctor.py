@@ -361,9 +361,6 @@ def _check_dlt_state() -> None:
             "state for same-named sources. Set DLT_DATA_DIR to a writable directory to keep it per project."
         )
         return
-    if config.raw_is_motherduck:
-        info("dlt state: skipped, the raw database is on MotherDuck.")
-        return
 
     CarryOver = ps.CarryOver
     next_run = {
@@ -377,7 +374,11 @@ def _check_dlt_state() -> None:
     for name, source_config in config.sources.items():
         pipeline_name, dataset_name = ps.pipeline_identity(name, source_config.schema_name)
         try:
-            plan = ps.plan_carry_over(pipeline_name, dataset_name, config.raw_db, project_dir, shared)
+            if config.raw_is_motherduck:
+                # Never connects: the plan rests on dlt's restore setting alone.
+                plan = ps.plan_motherduck_carry_over(pipeline_name, project_dir, shared)
+            else:
+                plan = ps.plan_carry_over(pipeline_name, dataset_name, config.raw_db, project_dir, shared)
         except ps.StateCarryOverError as exc:
             pending = True
             warn(f"dlt state for '{name}': {exc}")

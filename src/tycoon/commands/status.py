@@ -41,6 +41,7 @@ from tycoon.layers import (
 from tycoon.observability import metadata_db_path
 from tycoon.project import TransformationTool
 from tycoon.utils.console import console, error, header, info, warn
+from tycoon.utils.timefmt import freshness_label, local_timestamp
 
 # -- Freshness helpers ---------------------------------------------------------
 
@@ -105,28 +106,6 @@ def _query_run_counts(metadata_db: Path) -> dict[str, int]:
         return {}
 
 
-def _freshness_label(last_sync: datetime.datetime | None) -> tuple[str, str]:
-    """Return (label, style) describing how fresh a sync is."""
-    if last_sync is None:
-        return "never", "red"
-
-    now = datetime.datetime.now(tz=datetime.UTC)
-    if last_sync.tzinfo is None:
-        last_sync = last_sync.replace(tzinfo=datetime.UTC)
-
-    age = now - last_sync
-    hours = age.total_seconds() / 3600
-
-    if hours < 24:
-        if hours < 1:
-            mins = int(age.total_seconds() / 60)
-            return f"{mins}m ago", "green"
-        return f"{int(hours)}h ago", "green"
-    if hours < 24 * 7:
-        return f"{int(hours / 24)}d ago", "yellow"
-    return f"{int(hours / 24)}d ago", "red"
-
-
 # -- Layer-build freshness ------------------------------------------------------
 
 
@@ -185,7 +164,7 @@ def _render_sources_panel(
     table.add_column("Source", style="bold cyan")
     table.add_column("Vendor", style="dim")
     table.add_column("Schema")
-    table.add_column("Last Sync")
+    table.add_column("Last Sync", no_wrap=True)
     table.add_column("Freshness")
     table.add_column("Runs", justify="right")
     table.add_column("Tables", justify="right")
@@ -200,8 +179,8 @@ def _render_sources_panel(
             last_sync = data.get("last_sync")
             row_counts = data.get("rows", {})
             runs = data.get("runs", 0)
-            sync_str = last_sync.strftime("%Y-%m-%d %H:%M") if last_sync else "—"
-            fresh_label, fresh_style = _freshness_label(last_sync)
+            sync_str = local_timestamp(last_sync)
+            fresh_label, fresh_style = freshness_label(last_sync)
             runs_str = f"{runs:,}" if runs else "—"
             tables_str = str(len(row_counts)) if row_counts else "—"
             total_rows = f"{sum(row_counts.values()):,}" if row_counts else "—"
@@ -341,7 +320,7 @@ def _render_layer_panel(
         return
 
     last_build = _query_layer_last_build(metadata_db, [m.identifier.removeprefix("dbt:") for m in listed])
-    fresh_label, fresh_style = _freshness_label(last_build)
+    fresh_label, fresh_style = freshness_label(last_build)
 
     table = Table(show_header=True, header_style="bold cyan")
     table.add_column("Model", style="bold")

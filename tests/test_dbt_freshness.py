@@ -171,6 +171,25 @@ def test_sources_json_rows_are_read_with_dbt_verdicts(project: Path) -> None:
     assert artifacts.problem is None
 
 
+def test_an_empty_source_is_recorded_with_no_last_load_time_or_age(project: Path) -> None:
+    started_at = time.time() - 5
+    empty = _sources_row("empty_tbl", "error", 63113904000.0)
+    empty["max_loaded_at"] = "0001-01-01T00:00:00+00:00"
+    _write_sources_json(project, _sources_json([empty, _sources_row("ok_tbl", "pass", 5.7)]))
+
+    artifacts = _read(project, started_at)
+
+    by_id = {r.unique_id: r for r in artifacts.results}
+    empty_result = by_id["source.fresh.raw.empty_tbl"]
+    assert empty_result.status == "error"
+    assert empty_result.max_loaded_at is None
+    assert empty_result.age_seconds is None
+    assert empty_result.snapshotted_at == datetime(2026, 12, 3, 4, 43, 50, 981649, tzinfo=UTC)
+    ok = by_id["source.fresh.raw.ok_tbl"]
+    assert ok.max_loaded_at == datetime(2026, 12, 3, 1, 43, 45, 301251, tzinfo=UTC)
+    assert ok.age_seconds == pytest.approx(5.7)
+
+
 def test_runtime_error_missing_from_sources_json_is_taken_from_the_log(project: Path) -> None:
     started_at = _cast_failure_run(project)
 

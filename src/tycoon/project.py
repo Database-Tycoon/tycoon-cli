@@ -9,7 +9,21 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
+
+from tycoon.core.motherduck import (
+    MOTHERDUCK_PREFIX as MOTHERDUCK_PREFIX,
+    is_motherduck as is_motherduck,
+)
 
 
 class IngestionTool(str, Enum):
@@ -43,7 +57,33 @@ class TransformationTool(str, Enum):
     none = "none"
 
 
-class FivetranIngestionMetadata(BaseModel):
+class YmlModel(BaseModel):
+    """Base for tycoon.yml models.
+
+    Keys a model does not declare are kept in ``model_extra`` instead of being
+    dropped, so ``save_project`` writes them back unchanged (gh-563). Projects
+    from older tycoons carry keys that were later retired, templates and users
+    add their own, and a rewrite must not delete any of them.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    # Keys YAML 1.1 reads as something other than a string, such as a plain
+    # `on`, `yes` or `1`. Pydantic rejects them as extra keys, so they are
+    # held here instead and written back by save_project.
+    _non_string_keys: dict[Any, Any] = PrivateAttr(default_factory=dict)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _set_aside_non_string_keys(cls, data: Any, handler: ModelWrapValidatorHandler[YmlModel]) -> YmlModel:
+        if not isinstance(data, dict) or all(isinstance(key, str) for key in data):
+            return handler(data)
+        model = handler({key: item for key, item in data.items() if isinstance(key, str)})
+        model._non_string_keys = {key: item for key, item in data.items() if not isinstance(key, str)}
+        return model
+
+
+class FivetranIngestionMetadata(YmlModel):
     """Credentials + group_id for the Fivetran Metadata API.
 
     Fivetran auth is HTTP Basic with ``api_key:api_secret``. The
@@ -72,7 +112,7 @@ class FivetranIngestionMetadata(BaseModel):
     group_id: str = Field(description="Fivetran group identifier.")
 
 
-class StackConfig(BaseModel):
+class StackConfig(YmlModel):
     ingestion: IngestionTool = IngestionTool.dlt
     ingestion_managed: bool = True
     ingestion_metadata: FivetranIngestionMetadata | None = Field(
@@ -186,7 +226,7 @@ def _validate_identifier(kind: str, value: str) -> str:
     return value
 
 
-class ResourceConfig(BaseModel):
+class ResourceConfig(YmlModel):
     """One named resource within a multi-resource filesystem source.
 
     Each resource is self-contained: its own table name, its own location,
@@ -207,7 +247,7 @@ class ResourceConfig(BaseModel):
         return _validate_identifier("table_name", v)
 
 
-class SourceConfig(BaseModel):
+class SourceConfig(YmlModel):
     """Configuration for a registered data source."""
 
     type: str = Field(description="dlt source type (e.g. rest_api, sql_database, filesystem)")
@@ -283,14 +323,14 @@ class SourceConfig(BaseModel):
         return self
 
 
-class DatabaseConfig(BaseModel):
+class DatabaseConfig(YmlModel):
     """Database file paths (relative to project root)."""
 
     raw: str = Field(default="data/raw.duckdb", description="Raw ingestion database")
     warehouse: str = Field(default="data/warehouse.duckdb", description="Transformed warehouse database")
 
 
-class SyncSourceSpec(BaseModel):
+class SyncSourceSpec(YmlModel):
     """One source-of-data for `tycoon data sync`.
 
     The ``from`` field accepts any DuckDB-attachable URL: ``md:<catalog>`` for
@@ -314,7 +354,7 @@ class SyncSourceSpec(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-class SyncConfig(BaseModel):
+class SyncConfig(YmlModel):
     """Top-level ``sync:`` block — defaults for ``tycoon data sync``."""
 
     to: str = Field(
@@ -328,7 +368,7 @@ class SyncConfig(BaseModel):
     )
 
 
-class TransformConfig(BaseModel):
+class TransformConfig(YmlModel):
     """Top-level ``transform:`` block — defaults for transform-side commands."""
 
     auto_scaffold: bool = Field(
@@ -353,7 +393,7 @@ class TransformConfig(BaseModel):
     )
 
 
-class RuntimeEntry(BaseModel):
+class RuntimeEntry(YmlModel):
     """One named ingestion runtime declared under ``runtimes:``."""
 
     type: Literal["dlt-managed", "dlt-project", "fivetran", "airbyte", "estuary"]
@@ -361,7 +401,7 @@ class RuntimeEntry(BaseModel):
     path: str | None = None
 
 
-class MetadataConfig(BaseModel):
+class MetadataConfig(YmlModel):
     """Where tycoon stores its internal state (run history, source records).
 
     ``backend: duckdb_file`` is the only supported backend in v0.1.x.
@@ -372,7 +412,7 @@ class MetadataConfig(BaseModel):
     path: str = ".tycoon/metadata.duckdb"
 
 
-class NotifyConfig(BaseModel):
+class NotifyConfig(YmlModel):
     """Optional ``notify:`` block — non-secret notification prefs (#46).
 
     The webhook URL itself comes from ``$TYCOON_NOTIFY_WEBHOOK_URL`` and never
@@ -392,11 +432,21 @@ class NotifyConfig(BaseModel):
     )
 
 
-class TycoonProject(BaseModel):
+class TycoonProject(YmlModel):
     """Top-level tycoon.yml schema."""
+
+    # The file as load_project parsed it, before ${VAR} expansion.
+    _as_written: Any = PrivateAttr(default=None)
 
     name: str = Field(default="my-project", description="Project name")
     version: str = Field(default="0.1.0", description="Project version")
+    description: Any = Field(
+        default=None,
+        description=(
+            "Free-form project description, usually a string. Written by bundled templates; "
+            "tycoon does not act on it, so any value loads."
+        ),
+    )
     schema_version: int | None = Field(default=None, description="Tycoon schema version (managed by tycoon)")
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     sources: dict[str, SourceConfig] = Field(default_factory=dict, description="Registered data sources")
@@ -426,6 +476,14 @@ class TycoonProject(BaseModel):
         description="Defaults for transform-side commands (`data analyze`, `data sources run`).",
     )
     stack: StackConfig = Field(default_factory=StackConfig)
+    warehouse_connection: Any = Field(
+        default=None,
+        description=(
+            "Optional record of the warehouse account, usually a mapping with an `account` key. "
+            "`tycoon register warehouse` reads it to flag a mismatch with the dbt profile and "
+            "ignores any other shape, so any value loads."
+        ),
+    )
     runtimes: dict[str, RuntimeEntry] = Field(
         default_factory=dict,
         description=(
@@ -468,22 +526,6 @@ class TycoonProject(BaseModel):
 
 PROJECT_FILENAME = "tycoon.yml"
 
-# DuckDB and dbt-duckdb treat both schemes as the same MotherDuck connection.
-MOTHERDUCK_PREFIX = "md:"
-MOTHERDUCK_PREFIXES = (MOTHERDUCK_PREFIX, "motherduck:")
-
-
-def is_motherduck(target: str) -> bool:
-    """True when ``target`` is a MotherDuck connection string (``md:`` or ``motherduck:``).
-
-    Only the start of the string counts, so a path that contains ``md:`` further in is a file.
-    The scheme is matched case-insensitively, as DuckDB and dbt-duckdb do; callers keep the string as written.
-    Lives here, not in ``tycoon.config``, so callers that must not import that module's
-    cwd-bound singleton (``tycoon city``) can use it.
-    """
-    return target.lower().startswith(MOTHERDUCK_PREFIXES)
-
-
 SCHEMA_VERSION = 2
 
 
@@ -495,8 +537,9 @@ def load_project(project_root: Path) -> TycoonProject | None:
     raw = yaml.safe_load(path.read_text())
     if raw is None:
         return TycoonProject()
-    raw = _interpolate_allowed_fields(raw)
-    return TycoonProject.model_validate(raw)
+    project = TycoonProject.model_validate(_interpolate_allowed_fields(raw))
+    project._as_written = raw
+    return project
 
 
 def save_project(project: TycoonProject, project_root: Path) -> None:
@@ -514,8 +557,9 @@ def save_project(project: TycoonProject, project_root: Path) -> None:
     re-dumping the in-memory value would either corrupt the config or
     flatten an env-ref into its literal secret. tycoon never edits that
     block, so round-tripping the on-disk form is always correct. The same
-    reasoning keeps any other ``${ENV}`` reference whose expansion still
-    matches the model's value.
+    reasoning keeps any other ``${ENV}`` reference, in a field
+    ``load_project`` expands, whose expansion still matches the model's
+    value: the one on disk, or else the one the project was loaded with.
     """
     from tycoon.yaml_merge import merge_into, roundtrip_yaml
 
@@ -528,6 +572,11 @@ def save_project(project: TycoonProject, project_root: Path) -> None:
         path.write_text(yaml.dump(data, default_flow_style=False, sort_keys=False))
         return
 
+    loaded = _interpolate_allowed_fields(yaml.safe_load(text))
+    _keep_written_values(project, data, loaded, existing)
+    _keep_env_references(data, existing)
+    _keep_env_references(data, project._as_written)
+
     existing_meta = (existing.get("stack") or {}).get("ingestion_metadata")
     if existing_meta is not None and isinstance(data.get("stack"), dict):
         data["stack"]["ingestion_metadata"] = existing_meta
@@ -538,13 +587,117 @@ def save_project(project: TycoonProject, project_root: Path) -> None:
             ryaml.dump(existing, f)
 
 
+# Top-level fields tycoon reads but never writes. Like unknown keys, they are
+# written back exactly as the user wrote them.
+_FREE_FORM_FIELDS = frozenset({"description", "warehouse_connection"})
+
+
+def _keep_written_values(value: Any, data: Any, loaded: Any, written: Any) -> None:
+    """Put the on-disk node of every key tycoon doesn't own into ``data``, the dump of ``value``.
+
+    Unknown keys and free-form fields can hold any YAML, and the dump changes
+    some of it: the file was parsed as YAML 1.1 for the model, the dump is
+    JSON-typed, and the merge compares it with a YAML 1.2 parse. A date would
+    come back quoted, ``yes`` as ``true``, ``12:30:00`` as ``45000``, and a
+    key written with no value would be left out and deleted. ``loaded`` is the
+    file as ``load_project`` parsed it and ``written`` its round-trip
+    document. A key is copied only while the model still holds the value it
+    was loaded with, so a value changed in memory is still written.
+    """
+    if isinstance(value, list) and isinstance(data, list):
+        loaded = loaded if isinstance(loaded, list) else []
+        written = written if isinstance(written, list) else []
+        for i, (item, item_data) in enumerate(zip(value, data)):
+            _keep_written_values(item, item_data, _item_at(loaded, i), _item_at(written, i))
+        return
+    if not isinstance(data, dict):
+        return
+    # A node that is not on disk, such as a source restored after a failed
+    # `sources add --force`, still gets its non-string keys back.
+    loaded = loaded if isinstance(loaded, dict) else {}
+    written = written if isinstance(written, dict) else {}
+    if isinstance(value, BaseModel):
+        fields = type(value).model_fields
+        unowned = dict(value.model_extra or {})
+        if isinstance(value, TycoonProject):
+            unowned.update({name: getattr(value, name) for name in _FREE_FORM_FIELDS})
+        for key, item in unowned.items():
+            if key in loaded and key in written and loaded[key] == item:
+                data[key] = written[key]
+        non_string_keys = value._non_string_keys if isinstance(value, YmlModel) else {}
+        for key, item in non_string_keys.items():
+            written_keys = [k for k in written if _as_yaml11_key(k) == key]
+            if written_keys and key in loaded and loaded[key] == item:
+                for written_key in written_keys:
+                    data[written_key] = written[written_key]
+            else:
+                data[key] = item
+        for name, field in fields.items():
+            if name not in unowned:
+                key = field.alias or name
+                _keep_written_values(getattr(value, name), data.get(key), loaded.get(key), written.get(key))
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _keep_written_values(item, data.get(key), loaded.get(key), written.get(key))
+
+
+def _item_at(items: list[Any], index: int) -> Any:
+    return items[index] if index < len(items) else None
+
+
+def _as_yaml11_key(key: Any) -> Any:
+    """Return the key ``yaml.safe_load`` reads for ``key``, a key of the round-trip document.
+
+    The round-trip parser reads YAML 1.2, where a plain ``on``, ``yes`` or
+    ``off`` is a string; ``load_project`` reads YAML 1.1, where it is a
+    boolean. A quoted key is a string in both, and the round-trip parser
+    gives it a ``str`` subclass that keeps the quotes.
+    """
+    if type(key) is not str:
+        return key
+    try:
+        return yaml.safe_load(key)
+    except yaml.YAMLError:
+        return key
+
+
+def _keep_env_references(data: Any, as_written: Any, path: tuple[str, ...] = ()) -> Any:
+    """Put back each ``${VAR}`` reference from ``as_written`` whose expansion ``data`` holds.
+
+    ``as_written`` is the file on disk, or the file as ``load_project``
+    parsed it, before expansion. The second covers a value that is no
+    longer on disk, such as a source restored after a failed
+    ``sources add --force``, which would otherwise be written with the
+    secret filled in. Only fields that ``load_project`` expands are considered;
+    elsewhere ``${...}`` is literal text and the model's value is written
+    as it is. Even there, a value changed in memory is still written.
+    """
+    if isinstance(data, dict) and isinstance(as_written, dict):
+        pairs = [(key, item, as_written[key]) for key, item in data.items() if key in as_written]
+    elif isinstance(data, list) and isinstance(as_written, list):
+        pairs = list(zip(range(len(data)), data, as_written))
+    else:
+        pairs = []
+    for key, item, item_as_written in pairs:
+        kept = _keep_env_references(item, item_as_written, (*path, str(key)))
+        if kept is not item:
+            data[key] = kept
+    if (
+        isinstance(as_written, str)
+        and isinstance(data, str)
+        and as_written != data
+        and _is_interpolated_field(path)
+        and _interpolate_env(as_written) == data
+    ):
+        return as_written
+    return data
+
+
 def _same_scalar(old: Any, new: Any) -> bool:
     # bool is an int subclass, so `1 == True` would hide a real type change.
     if isinstance(old, bool) != isinstance(new, bool):
         return False
-    if old == new:
-        return True
-    return isinstance(old, str) and isinstance(new, str) and _interpolate_env(old) == new
+    return old == new
 
 
 def migrate_project(project_root: Path) -> bool:
