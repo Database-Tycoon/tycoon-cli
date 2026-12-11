@@ -48,9 +48,9 @@ is the current list of issues.
   which shipped MotherDuck token checks and fixes instead; the rest of
   [#118] follows in v0.2.8.
 
-## Next: v0.3.0 and v0.3.1
+## Next: v0.3.0 to v0.3.2
 
-Both are due in the first quarter of 2027; the GitHub milestones carry the
+All three are due in the first quarter of 2027; the GitHub milestones carry the
 exact dates. Until v0.3.0, releases continue on the two-week v0.2.x cycle,
 and each one carries one step of the MotherDuck work, in this order:
 
@@ -77,13 +77,14 @@ release over the last two weeks of 2026.
   `tycoon data sources add rest_api`, `tycoon data sources run`, the rows
   landing in the `md:` catalog, and `tycoon data status` and
   `tycoon data history` reading from that same catalog.
-- v0.3.1: one run path, and bring your own dlt project. The Runtime
-  protocol and `DltManagedRuntime` replace `runner.py` ([#85], with [#109],
-  [#111], [#112], [#113], [#115], [#116]), which is what lets tycoon run an
-  existing dlt project ([#343], [#75], [#117], [#121]), with a check that a
-  dlt-project runtime names its path ([#176]). The source catalog gets a
-  JSON manifest and loader ([#98], [#100]), and the catalog factory drives
-  `sources add` from it ([#102] through [#108]).
+- v0.3.1: one run path. The Runtime protocol and `DltManagedRuntime`
+  replace `runner.py` ([#85], with [#109], [#111], [#112], [#113], [#115],
+  [#116]).
+- v0.3.2: bring your own dlt project. The v0.3.1 run path is what lets
+  tycoon run an existing dlt project ([#343], [#75], [#117], [#121]), with a
+  check that a dlt-project runtime names its path ([#176]). The source
+  catalog gets a JSON manifest and loader ([#98], [#100]), and the catalog
+  factory drives `sources add` from it ([#102] through [#108]).
 
 The MotherDuck phases are laid out in
 [`docs/proposals/motherduck-support.md`](https://github.com/Database-Tycoon/tycoon-cli/blob/main/docs/proposals/motherduck-support.md),
