@@ -9,6 +9,8 @@ from typing import Any
 import dlt
 import httpx
 
+from tycoon.ingestion.destination import raw_destination
+
 # MTA Bus Speeds dataset constants (NY State Socrata)
 MTA_BUS_SPEEDS_DOMAIN = "data.ny.gov"
 MTA_BUS_SPEEDS_DATASETS = {
@@ -94,7 +96,7 @@ def run_pipeline(
 
     pipeline = dlt.pipeline(
         pipeline_name="mta_bus_speeds",
-        destination=dlt.destinations.duckdb(str(raw_db_path)),
+        destination=raw_destination(raw_db_path),
         dataset_name="raw_mta_bus_speeds",
     )
 

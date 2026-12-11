@@ -73,8 +73,9 @@ them separately if you want their integrations:
   ```
 
 - **MotherDuck** (optional, for cloud DuckDB):
-  set `MOTHERDUCK_TOKEN` in your environment, or run `motherduck connect`
-  to use OAuth.
+  set `MOTHERDUCK_TOKEN` in your environment. Without a token,
+  `tycoon data query`, `data schema` and `data sync` exit with a one-line
+  message instead of starting a browser sign-in.
 
 None of these are required for `tycoon` itself to work — tycoon will
 detect what you have installed and skip integrations you don't.

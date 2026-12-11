@@ -1,6 +1,7 @@
 # `tycoon semantics`
 
-Emit and validate Open Semantic Interchange (OSI) YAML from your dbt
+Emit and validate [Apache Ossie](https://ossie.apache.org/) YAML, the
+format formerly called Open Semantic Interchange (OSI), from your dbt
 marts. dbt MetricFlow stays the source of truth — the OSI file is a
 *portable view* downstream consumers (Snowflake Cortex, ThoughtSpot,
 RelationalAI, ...) can ingest directly without per-tool integration.
@@ -9,7 +10,8 @@ RelationalAI, ...) can ingest directly without per-tool integration.
 tycoon semantics --help
 ```
 
-Two subcommands: [`scaffold`](#scaffold), [`doctor`](#doctor).
+Three subcommands: [`scaffold`](#scaffold), [`doctor`](#doctor),
+[`upgrade`](#upgrade).
 
 ## Conservative dial
 
@@ -62,7 +64,8 @@ On re-run, tycoon checks for this line. If it's still there, the file
 is regenerated (any hand edits below are lost — you're meant to keep
 them in metrics/relationships, see below). If you removed the line,
 tycoon skips the file with a warning. `--force` overrides the sentinel
-check.
+check. When the skipped file is in the old OSI 0.1.1 format, the warning
+names [`tycoon semantics upgrade --force`](#upgrade).
 
 ### What re-runs preserve
 
@@ -98,8 +101,10 @@ For v0.1.6, the rule is simple: sentinel = regenerable, no sentinel = yours.
 tycoon semantics doctor [--path PATH]
 ```
 
-Validates an OSI YAML against the vendored OSI v0.1.1 JSON Schema.
-Exits 0 on schema-valid, 1 on any validation error.
+Validates an OSI YAML against the vendored Apache Ossie `0.3.0.dev0`
+JSON Schema. Exits 0 on schema-valid, 1 on any validation error. A file
+in the old OSI 0.1.1 format gets one error naming the command that
+upgrades it, instead of a list of schema errors.
 
 The schema is bundled with tycoon — no network access needed.
 
@@ -108,10 +113,9 @@ The schema is bundled with tycoon — no network access needed.
 ```text
 ─── OSI semantic-layer doctor ───
 ✗ /Users/me/proj/dbt_project/semantic/osi.yaml has 2 validation error(s):
-  • semantic_model/0/datasets/0/fields/2/dimension: Additional
-    properties are not allowed ('is_categorical' was unexpected)
-  • semantic_model/0/metrics/0/expression: 'dialects' is a required
-    property
+  • datasets/0/fields/2/dimension: Additional properties are not
+    allowed ('is_categorical' was unexpected)
+  • metrics/0/expression: 'dialects' is a required property
 ```
 
 ### Integration with `tycoon doctor`
@@ -122,6 +126,29 @@ so the rest of the environment audit still surfaces.
 
 Use `tycoon semantics doctor` when you need a hard exit code (e.g. in
 CI) or when you're iterating on the OSI file specifically.
+
+## `upgrade`
+
+```bash
+tycoon semantics upgrade [--path PATH] [--force]
+```
+
+Rewrites a hand-edited OSI 0.1.1 file, one whose sentinel line was
+removed, in the Ossie format. Without `--force` it only reports what the
+rewrite would keep and drop. With `--force` it copies the file to
+`<file>.bak` first and refuses to run if that backup already exists.
+
+Datasets, metrics and relationships are kept, and `custom_extensions`
+become `nonportable_extensions`. YAML comments, inline ones included,
+can't be kept; the command says how many lines had them. A file that
+still has the sentinel is left to `tycoon semantics scaffold`, which
+regenerates it. `upgrade` never opens the warehouse. See
+[Upgrading a file from OSI 0.1.1](../recipes/osi-export.md#upgrading-a-file-from-osi-011).
+
+| Flag | Default | Notes |
+|---|---|---|
+| `--path` | `<dbt_project_dir>/semantic/osi.yaml` | The file to upgrade. |
+| `--force` / `-f` | `false` | Rewrite the file after copying it to `<file>.bak`. |
 
 ## Auto-trigger after `dbt build`
 

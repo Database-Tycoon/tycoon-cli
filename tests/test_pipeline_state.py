@@ -165,6 +165,54 @@ class TestPlan:
         assert not project.exists()
 
 
+class TestMotherDuckPlan:
+    """#524: an md: raw can't be checked without connecting, so the plan rests on dlt's restore setting."""
+
+    def _dirs(self, tmp_path: Path) -> tuple[Path, Path]:
+        shared = tmp_path / "shared"
+        (shared / "github").mkdir(parents=True)
+        (shared / "github" / "state.json").write_text('{"_version_hash": "abc"}')
+        return tmp_path / "project", shared
+
+    def test_restore_on_leaves_it_to_dlt(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "true")
+        project, shared = self._dirs(tmp_path)
+        plan = ps.plan_motherduck_carry_over("github", project, shared)
+        assert plan.action is ps.CarryOver.RESTORE_FROM_DESTINATION
+
+    def test_restore_off_copies_with_a_warning(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
+        project, shared = self._dirs(tmp_path)
+        plan = ps.plan_motherduck_carry_over("github", project, shared)
+        assert plan.action is ps.CarryOver.COPY_UNVERIFIED
+        assert "restore_from_destination is off" in plan.reason
+
+    def test_unreadable_restore_setting_copies_with_a_warning(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def unreadable(_name: str) -> bool:
+            raise ValueError("bad config.toml")
+
+        monkeypatch.setattr(ps, "restores_from_destination", unreadable)
+        project, shared = self._dirs(tmp_path)
+        plan = ps.plan_motherduck_carry_over("github", project, shared)
+        assert plan.action is ps.CarryOver.COPY_UNVERIFIED
+
+    def test_existing_project_state_is_kept(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
+        project, shared = self._dirs(tmp_path)
+        (project / "github").mkdir(parents=True)
+        plan = ps.plan_motherduck_carry_over("github", project, shared)
+        assert plan.action is ps.CarryOver.NOT_NEEDED
+        assert "already has its own" in plan.reason
+
+    def test_nothing_to_do_without_shared_state(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
+        plan = ps.plan_motherduck_carry_over("github", tmp_path / "project", tmp_path / "shared")
+        assert plan.action is ps.CarryOver.NOT_NEEDED
+        assert "no shared dlt state" in plan.reason
+
+
 class TestCarryOver:
     def test_copies_and_leaves_the_shared_dir_alone(self, tmp_path: Path) -> None:
         raw_db = tmp_path / "a.duckdb"

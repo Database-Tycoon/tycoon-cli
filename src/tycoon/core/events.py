@@ -67,7 +67,59 @@ class DbtRunCompleted(BaseEvent):
         return self.models_errored > 0 or self.exit_code not in (None, 0)
 
 
+# The source freshness statuses that fail ``dbt source freshness`` (exit 1).
+# Like DBT_ERROR_STATUSES, failures are listed so that a status dbt adds later
+# reads as not failed rather than invalidating the event.
+FRESHNESS_ERROR_STATUSES = frozenset({"error", "runtime error"})
+
+
+class SourceFreshnessResult(BaseModel):
+    unique_id: str
+    # dbt's verdict as written, not a Literal: a status a later dbt adds must
+    # not make the whole event fail validation and drop out of history.
+    status: str
+    max_loaded_at: datetime | None = None
+    snapshotted_at: datetime | None = None
+    age_seconds: float | None = None
+    error: str | None = None
+
+    @property
+    def errored(self) -> bool:
+        return self.status.lower() in FRESHNESS_ERROR_STATUSES
+
+    @property
+    def warned(self) -> bool:
+        return self.status.lower() == "warn"
+
+
+class SourceFreshnessChecked(BaseEvent):
+    """One ``dbt source freshness`` invocation and dbt's verdict per source.
+
+    ``error`` is for failures that are not about one source (dbt stopped
+    before checking, or its artifacts could not be read); a source's own
+    error stays on its result. Every field added later needs a default, so
+    rows written before it still validate.
+    """
+
+    event_type: Literal["source_freshness_checked"] = "source_freshness_checked"
+    target: str
+    select: str | None = None
+    dbt_invocation_id: str | None = None
+    duration_seconds: float = 0.0
+    exit_code: int
+    error: str | None = None
+    sources: list[SourceFreshnessResult] = Field(default_factory=list)
+
+    @property
+    def failed(self) -> bool:
+        return self.exit_code != 0 or any(s.errored for s in self.sources)
+
+    @property
+    def warned(self) -> bool:
+        return not self.failed and any(s.warned for s in self.sources)
+
+
 Event = Annotated[
-    RunStarted | RunCompleted | RunFailed | SchemaSnapshot | DbtRunCompleted,
+    RunStarted | RunCompleted | RunFailed | SchemaSnapshot | DbtRunCompleted | SourceFreshnessChecked,
     Field(discriminator="event_type"),
 ]

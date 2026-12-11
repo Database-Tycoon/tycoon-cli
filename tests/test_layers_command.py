@@ -211,28 +211,43 @@ class TestLayers:
         assert "error" in rows["stg_widgets"] and "never" in rows["stg_widgets"]
         assert "success" in rows["stg_orders"] and "5m ago" in rows["stg_orders"]
 
-    def test_sync_time_is_local_like_data_history(self, project, cli_runner, monkeypatch):
+    def test_sync_time_matches_data_history_with_its_offset(self, project, cli_runner, monkeypatch):
         import time
 
+        from tycoon.commands import history as history_mod
+        from tycoon.config import TycoonConfig
         from tycoon.core.events import RunCompleted
         from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+        from tycoon.utils.console import console
 
         _write_manifest(project, _MANIFEST_NODES)
-        at = datetime(2026, 9, 1, 22, 5, tzinfo=UTC)
         with DuckDBFileBackend(metadata_db_path(project)) as backend:
             backend.append_event(
-                RunCompleted(source_id="shop", runtime_id="dlt", timestamp=at, rows_loaded={"orders": 3})
+                RunCompleted(
+                    source_id="shop",
+                    runtime_id="dlt-managed",
+                    timestamp=datetime(2026, 12, 3, 19, 5, tzinfo=UTC),
+                    rows_loaded={"orders": 3},
+                )
             )
-        monkeypatch.setenv("TZ", "America/New_York")
-        time.tzset()
-        try:
-            result = cli_runner.invoke(app, ["data", "layers"])
-        finally:
-            monkeypatch.undo()
+        # `data history` reads the module-level config, as in test_history.py.
+        monkeypatch.setattr(history_mod, "config", TycoonConfig(project_root=project))
+        monkeypatch.setattr(console, "width", 200)
+        with monkeypatch.context() as tz:
+            tz.setenv("TZ", "America/New_York")
             time.tzset()
-        # The table is narrow, so the date can wrap; the local clock time cannot.
-        assert "18:05" in result.output
-        assert "22:05" not in result.output
+            try:
+                layers = cli_runner.invoke(app, ["data", "layers"])
+                history = cli_runner.invoke(app, ["data", "history"])
+            finally:
+                tz.undo()
+                time.tzset()
+
+        local = "2026-12-03 14:05 -0500"
+        for result in (layers, history):
+            assert result.exit_code == 0, result.output
+            assert local in result.output
+            assert "19:05" not in result.output
 
 
 class TestModelBuilds:
