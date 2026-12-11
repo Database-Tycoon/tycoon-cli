@@ -269,6 +269,63 @@ def test_a_motherduck_raw_skips_the_local_state_check(tmp_path: Path, monkeypatc
     assert "DLT_DATA_DIR" not in os.environ
 
 
+class TestMotherDuckCarryOver:
+    """#524: an md: raw can't be checked, so the plan rests on dlt's restore setting."""
+
+    def _shared_state(self) -> Path:
+        shared = ps.shared_pipelines_dir() / "github"
+        shared.mkdir(parents=True)
+        (shared / "state.json").write_text('{"_version_hash": "abc"}')
+        return shared
+
+    def _forbid_local_check(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def no_check(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("plan_carry_over must not read an md: raw target")
+
+        monkeypatch.setattr(ps, "plan_carry_over", no_check)
+
+    def test_runner_copies_shared_state_for_an_md_raw_with_restore_off(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated: Path
+    ) -> None:
+        import tycoon.utils.console as console
+
+        warnings: list[str] = []
+        monkeypatch.setattr(console, "warn", warnings.append)
+        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
+        a = _project(tmp_path, "project_a", monkeypatch)
+        shared = self._shared_state()
+        self._forbid_local_check(monkeypatch)
+
+        with runner._project_dlt_state("github", "raw_github", "md:raw"):
+            pass
+
+        assert (ps.project_pipelines_dir(a.root) / "github" / "state.json").is_file()
+        assert (shared / "state.json").is_file()
+        assert any("restore_from_destination is off" in w for w in warnings)
+
+    def test_runner_leaves_it_to_dlt_for_an_md_raw_with_restore_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated: Path
+    ) -> None:
+        import tycoon.utils.console as console
+
+        infos: list[str] = []
+        monkeypatch.setattr(console, "info", infos.append)
+        monkeypatch.setattr(console, "warn", lambda msg: pytest.fail(f"unexpected warning: {msg}"))
+        a = _project(tmp_path, "project_a", monkeypatch)
+        shared = self._shared_state()
+        self._forbid_local_check(monkeypatch)
+
+        with runner._project_dlt_state("github", "raw_github", "md:raw"):
+            pass
+
+        assert not (ps.project_pipelines_dir(a.root) / "github").exists()
+        assert infos == [
+            f"'github' now keeps its dlt state in {ps.project_pipelines_dir(a.root) / 'github'}. "
+            f"Not copying {shared}: the raw database is on MotherDuck, so dlt restores this project's own "
+            "state from it instead."
+        ]
+
+
 class TestDoctor:
     def _messages(self, monkeypatch: pytest.MonkeyPatch, cfg: TycoonConfig) -> list[tuple[str, str]]:
         from tycoon.commands import doctor
@@ -319,6 +376,85 @@ class TestDoctor:
 
         assert [level for level, _ in messages] == ["warn"]
         assert "DLT_DATA_DIR is set" in messages[0][1]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores permissions")
+    @pytest.mark.parametrize("raw", ["raw.duckdb", "md:raw"])
+    def test_warns_when_the_project_dir_cannot_be_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated: Path, raw: str
+    ) -> None:
+        """gh-524: a run falls back to the shared dir here, so doctor must not say "kept per project"."""
+        a = _project(tmp_path, "project_a", monkeypatch)
+        cfg = self._with_source(a)
+        (cfg.root / "tycoon.yml").write_text((cfg.root / "tycoon.yml").read_text().replace("raw.duckdb", raw))
+        cfg = TycoonConfig(project_root=cfg.root)
+        tycoon_dir = a.root / ".tycoon"
+        tycoon_dir.mkdir(exist_ok=True)
+        tycoon_dir.chmod(0o555)
+        try:
+            messages = self._messages(monkeypatch, cfg)
+        finally:
+            tycoon_dir.chmod(0o755)
+
+        assert [level for level, _ in messages] == ["warn"]
+        msg = messages[0][1]
+        assert msg.startswith(f"dlt state: couldn't write {ps.project_dlt_data_dir(a.root)}")
+        assert str(isolated / ".dlt" / "pipelines") in msg
+        assert "Set DLT_DATA_DIR to a writable directory" in msg
+        assert not ps.project_dlt_data_dir(a.root).exists()
+
+    def test_doctor_and_the_run_share_one_writability_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Both ask ``project_pipelines_write_error``, so they can't disagree about the fallback."""
+        import tycoon.utils.console as console
+
+        a = _project(tmp_path, "project_a", monkeypatch)
+        monkeypatch.setattr(ps, "project_pipelines_write_error", lambda _root: PermissionError(13, "Permission denied"))
+        run_warnings: list[str] = []
+        monkeypatch.setattr(console, "warn", run_warnings.append)
+
+        with runner._project_dlt_state("github", "raw_github", str(a.root / "raw.duckdb")):
+            assert "DLT_DATA_DIR" not in os.environ
+        messages = self._messages(monkeypatch, self._with_source(a))
+
+        assert len(run_warnings) == 1 and "Permission denied" in run_warnings[0]
+        assert [level for level, _ in messages] == ["warn"]
+        assert "Permission denied" in messages[0][1]
+
+    @pytest.mark.parametrize(
+        ("restore", "level", "next_run"),
+        [
+            ("false", "warn", "copy its state, unverified, from"),
+            ("true", "info", "restore its state from the raw database instead of copying"),
+        ],
+    )
+    def test_reports_the_next_run_for_a_motherduck_raw(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated: Path, restore: str, level: str, next_run: str
+    ) -> None:
+        """#524: doctor reports what the run will do for an md: raw, without connecting."""
+        monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
+        monkeypatch.setenv("RESTORE_FROM_DESTINATION", restore)
+        a = _project(tmp_path, "project_a", monkeypatch)
+        cfg = self._with_source(a)
+        (cfg.root / "tycoon.yml").write_text((cfg.root / "tycoon.yml").read_text().replace("raw.duckdb", "md:raw"))
+        cfg = TycoonConfig(project_root=cfg.root)
+        shared = isolated / ".dlt" / "pipelines" / "github"
+        shared.mkdir(parents=True)
+        (shared / "state.json").write_text('{"_version_hash": "abc"}')
+
+        def no_check(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("plan_carry_over must not read an md: raw target")
+
+        monkeypatch.setattr(ps, "plan_carry_over", no_check)
+        monkeypatch.setattr(duckdb, "connect", lambda *_a, **_k: pytest.fail("doctor must not connect"))
+
+        messages = self._messages(monkeypatch, cfg)
+
+        assert len(messages) == 1
+        assert messages[0][0] == level
+        assert f"dlt state for 'github': the next run will {next_run}" in messages[0][1]
+        assert "MotherDuck" in messages[0][1]
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")

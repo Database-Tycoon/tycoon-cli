@@ -10,6 +10,13 @@ Three rules, each verified against the real database (dogfood, 2026-08-04):
   `models_error == 0 and tests_failed == 0`.
 - **Tolerate NULL `rows_affected`** (NULL on all 244 real node rows — the
   duckdb adapter does not report it).
+- **Read every timestamp through `_utc`.** The CLI hands DuckDB UTC-aware
+  datetimes, but the columns are naive `TIMESTAMP`, so DuckDB stores the
+  writer's local wall clock. Casting back to `TIMESTAMPTZ` in a session with
+  the same time zone recovers the instant; reading the raw value as UTC skews
+  every age by the local UTC offset (gh-327). This is exact only when the file
+  is read in the zone it was written in, and the repeated hour at a DST change
+  is ambiguous.
 
 Every table is read behind its own try/except: a metadata database written by
 an older CLI missing one table costs that table's signals, nothing else.
@@ -157,6 +164,12 @@ def daily_load_s(history: tuple[tuple[datetime, float], ...]) -> float | None:
     return cadence * mean_cost
 
 
+def _utc(column: str) -> str:
+    """SQL for one stored timestamp as naive UTC, the form `sim.channels`
+    and `run.json` expect."""
+    return f"timezone('UTC', {column}::timestamptz)"
+
+
 def _rows(con: duckdb.DuckDBPyConnection, sql: str) -> list[tuple]:
     """One table's rows, or none: a missing table costs its signals only."""
     try:
@@ -178,21 +191,21 @@ def read_run_history(path: Path | str, prefer_target: str | None = None) -> RunH
     try:
         run_rows = _rows(
             con,
-            "select invocation_id, command, started_at, target_name, "
+            f"select invocation_id, command, {_utc('started_at')}, target_name, "
             "models_error, tests_failed, elapsed_s from dbt_runs",
         )
         node_rows = _rows(
             con,
             "select node_name, status, execution_time_s, invocation_id from dbt_nodes",
         )
-        dlt_run_rows = _rows(con, "select source_schema, max(inserted_at) from dlt_runs group by 1")
+        dlt_run_rows = _rows(con, f"select source_schema, max({_utc('inserted_at')}) from dlt_runs group by 1")
         dlt_table_rows = _rows(
             con,
             "select source_schema, table_name, rows_loaded from dlt_rows_by_table "
             "qualify row_number() over (partition by source_schema, table_name "
             "order by captured_at desc) = 1",
         )
-        drift_rows = _rows(con, "select unique_id, max(captured_at) from dbt_schema_changes group by 1")
+        drift_rows = _rows(con, f"select unique_id, max({_utc('captured_at')}) from dbt_schema_changes group by 1")
     finally:
         con.close()
 

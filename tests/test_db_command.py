@@ -28,12 +28,13 @@ class TestSchema:
 class TestQuery:
     def test_query_no_database_gives_error(self, cli_runner, tmp_config, monkeypatch):
         """query should fail gracefully when the database file does not exist."""
-        monkeypatch.setattr("tycoon.commands.db.config", tmp_config)
+        monkeypatch.chdir(tmp_config.root)
         if tmp_config.local_db.exists():
             tmp_config.local_db.unlink()
 
         result = cli_runner.invoke(app, ["data", "query", "SELECT 1"])
         assert result.exit_code != 0
+        assert "Database not found" in result.output
 
     def test_query_with_db_flag(self, cli_runner, tmp_path):
         """--db flag should query a specific DuckDB file."""
@@ -50,7 +51,6 @@ class TestQuery:
 
     def test_query_with_source_flag(self, cli_runner, tmp_path, monkeypatch):
         """--source flag should find the right raw DB by schema introspection."""
-        from tycoon.config import TycoonConfig
 
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "test"\n')
         (tmp_path / "tycoon.yml").write_text("name: test\nsources: {}\n")
@@ -64,8 +64,7 @@ class TestQuery:
         con.execute("INSERT INTO raw_myapi.items VALUES (1, 'hello')")
         con.close()
 
-        cfg = TycoonConfig(project_root=tmp_path)
-        monkeypatch.setattr("tycoon.commands.db.config", cfg)
+        monkeypatch.chdir(tmp_path)
 
         result = cli_runner.invoke(app, ["data", "query", "SELECT * FROM raw_myapi.items", "--source", "myapi"])
         assert result.exit_code == 0
@@ -91,8 +90,6 @@ class TestCleanMetadataPreservation:
     """tycoon data clean must preserve .tycoon/metadata.duckdb unless --metadata."""
 
     def _setup(self, tmp_path: Path, monkeypatch):
-        from tycoon.config import TycoonConfig
-
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "test"\n')
         (tmp_path / "tycoon.yml").write_text("name: test\nsources: {}\n")
         data_dir = tmp_path / "data"
@@ -107,8 +104,7 @@ class TestCleanMetadataPreservation:
         for p in (raw, local, meta):
             duckdb.connect(str(p)).close()
 
-        cfg = TycoonConfig(project_root=tmp_path)
-        monkeypatch.setattr("tycoon.commands.db.config", cfg)
+        monkeypatch.chdir(tmp_path)
         return raw, local, meta
 
     def test_clean_all_preserves_metadata_by_default(self, tmp_path, monkeypatch, cli_runner):
@@ -148,14 +144,12 @@ class TestMotherDuckWarehouse:
     def _setup(
         self, tmp_path: Path, monkeypatch, warehouse: str = "md:x", raw: str = "data/raw.duckdb"
     ) -> list[tuple[str, dict]]:
-        from tycoon.config import TycoonConfig
 
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "test"\n')
         (tmp_path / "tycoon.yml").write_text(
             f"name: test\nsources: {{}}\ndatabase:\n  warehouse: '{warehouse}'\n  raw: '{raw}'\n"
         )
-        cfg = TycoonConfig(project_root=tmp_path)
-        monkeypatch.setattr("tycoon.commands.db.config", cfg)
+        monkeypatch.chdir(tmp_path)
         # The connect is faked, but the token check before it (#460) still looks.
         monkeypatch.setenv("MOTHERDUCK_TOKEN", "not-a-real-token")
 
@@ -424,8 +418,6 @@ class TestSchemaFilters:
     """gh-393: narrow `data schema` to one database, one schema, and no dlt bookkeeping."""
 
     def _setup(self, tmp_path: Path, monkeypatch) -> None:
-        from tycoon.config import TycoonConfig
-
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "test"\n')
         (tmp_path / "tycoon.yml").write_text("name: test\nsources: {}\n")
         data_dir = tmp_path / "data"
@@ -448,7 +440,7 @@ class TestSchemaFilters:
         extra.execute("CREATE TABLE snapshot_table AS SELECT 1 AS id")
         extra.close()
 
-        monkeypatch.setattr("tycoon.commands.db.config", TycoonConfig(project_root=tmp_path))
+        monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("COLUMNS", "200")
 
     def test_hides_dlt_tables_by_default(self, tmp_path, monkeypatch, cli_runner):
@@ -487,6 +479,41 @@ class TestSchemaFilters:
         self._setup(tmp_path, monkeypatch)
         result = cli_runner.invoke(app, ["data", "schema", "--schema", "nope"])
         assert result.exit_code == 0, result.stdout
+        assert "No tables in a schema matching 'nope'" in result.stdout
+
+    def test_missing_database_does_not_blame_the_pattern(self, tmp_path, monkeypatch, cli_runner):
+        """gh-524: nothing was read, so "no match" would point at the wrong cause."""
+        self._setup(tmp_path, monkeypatch)
+        (tmp_path / "data" / "raw.duckdb").unlink()
+        result = cli_runner.invoke(app, ["data", "schema", "--raw", "--schema", "raw_*"])
+        assert result.exit_code == 0, result.stdout
+        assert "WARN" in result.stdout
+        assert "not found" in result.stdout
+        assert "No tables in a schema matching" not in result.stdout
+
+    def test_failed_motherduck_connection_does_not_blame_the_pattern(self, tmp_path, monkeypatch, cli_runner):
+        self._setup(tmp_path, monkeypatch)
+        (tmp_path / "tycoon.yml").write_text("name: test\nsources: {}\ndatabase:\n  warehouse: 'md:x'\n")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("MOTHERDUCK_TOKEN", "not-a-real-token")
+
+        def failing_connect(database: str = ":memory:", **kwargs):
+            raise duckdb.IOException("connection refused")
+
+        monkeypatch.setattr(duckdb, "connect", failing_connect)
+        result = cli_runner.invoke(app, ["data", "schema", "--warehouse", "--schema", "main_marts"])
+        assert result.exit_code == 0, result.stdout
+        assert "WARN" in result.stdout
+        assert "connection refused" in result.stdout
+        assert "No tables in a schema matching" not in result.stdout
+
+    def test_no_match_still_warns_when_another_database_is_missing(self, tmp_path, monkeypatch, cli_runner):
+        """The raw database was read and has no such schema, so the line still applies."""
+        self._setup(tmp_path, monkeypatch)
+        (tmp_path / "data" / "warehouse.duckdb").unlink()
+        result = cli_runner.invoke(app, ["data", "schema", "--schema", "nope"])
+        assert result.exit_code == 0, result.stdout
+        assert "not found" in result.stdout
         assert "No tables in a schema matching 'nope'" in result.stdout
 
     def test_raw_shows_only_the_raw_database(self, tmp_path, monkeypatch, cli_runner):
@@ -557,7 +584,6 @@ class TestSchemaFilters:
 
     def test_cli_passes_exact_and_filters_through(self, tmp_path, monkeypatch, cli_runner):
         from tycoon.commands import db
-        from tycoon.config import TycoonConfig
 
         self._setup(tmp_path, monkeypatch)
         seen: list[tuple] = []
@@ -568,7 +594,7 @@ class TestSchemaFilters:
 
         monkeypatch.setattr(db, "_motherduck_schema_rows", fake_rows)
         (tmp_path / "tycoon.yml").write_text("name: test\nsources: {}\ndatabase:\n  raw: 'md:x_raw'\n")
-        monkeypatch.setattr("tycoon.commands.db.config", TycoonConfig(project_root=tmp_path))
+        monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("MOTHERDUCK_TOKEN", "not-a-real-token")
 
         result = cli_runner.invoke(app, ["data", "schema", "--raw", "--schema", "raw_*", "--include-dlt", "--exact"])
@@ -577,13 +603,12 @@ class TestSchemaFilters:
 
     def test_token_check_covers_only_the_selected_database(self, tmp_path, monkeypatch, cli_runner):
         """A MotherDuck warehouse with no token must not block `data schema --raw` on a local raw file."""
-        from tycoon.config import TycoonConfig
 
         self._setup(tmp_path, monkeypatch)
         (tmp_path / "tycoon.yml").write_text(
             "name: test\nsources: {}\ndatabase:\n  warehouse: 'md:x'\n  raw: 'data/raw.duckdb'\n"
         )
-        monkeypatch.setattr("tycoon.commands.db.config", TycoonConfig(project_root=tmp_path))
+        monkeypatch.chdir(tmp_path)
         for name in ("MOTHERDUCK_TOKEN", "motherduck_token"):
             monkeypatch.delenv(name, raising=False)
 
@@ -619,13 +644,11 @@ class TestMotherDuckSchemaRowCounts:
     """``data schema`` estimates MotherDuck row counts unless ``--exact`` (#310)."""
 
     def _setup(self, tmp_path: Path, monkeypatch) -> list[str]:
-        from tycoon.config import TycoonConfig
-
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "test"\n')
         (tmp_path / "tycoon.yml").write_text(
             "name: test\nsources: {}\ndatabase:\n  warehouse: 'md:x'\n  raw: 'data/raw.duckdb'\n"
         )
-        monkeypatch.setattr("tycoon.commands.db.config", TycoonConfig(project_root=tmp_path))
+        monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("MOTHERDUCK_TOKEN", "not-a-real-token")
 
         con = duckdb.connect(":memory:")
@@ -716,15 +739,13 @@ class TestMotherDuckSchemaRowCounts:
         assert "estimate" not in result.stdout
 
     def test_local_project_output_is_unchanged_by_exact(self, tmp_path, monkeypatch, cli_runner):
-        from tycoon.config import TycoonConfig
-
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "test"\n')
         (tmp_path / "tycoon.yml").write_text("name: test\nsources: {}\n")
         (tmp_path / "data").mkdir()
         con = duckdb.connect(str(tmp_path / "data" / "warehouse.duckdb"))
         con.execute("CREATE TABLE t AS SELECT range AS i FROM range(5)")
         con.close()
-        monkeypatch.setattr("tycoon.commands.db.config", TycoonConfig(project_root=tmp_path))
+        monkeypatch.chdir(tmp_path)
 
         default = cli_runner.invoke(app, ["data", "schema"])
         with_flag = cli_runner.invoke(app, ["data", "schema", "--exact"])
@@ -738,7 +759,6 @@ class TestMotherDuckSchemaRowCounts:
 @pytest.mark.skipif(not os.environ.get("MOTHERDUCK_TOKEN"), reason="MOTHERDUCK_TOKEN not set")
 def test_schema_estimates_against_real_motherduck(tmp_path, monkeypatch, cli_runner):
     """Unmocked: estimated_size on a real database, then --exact on the same one."""
-    from tycoon.config import TycoonConfig
 
     name = f"tycoon_e2e_scratch_b{secrets.token_hex(3)}"
     assert name.startswith("tycoon_e2e_scratch_")
@@ -752,7 +772,7 @@ def test_schema_estimates_against_real_motherduck(tmp_path, monkeypatch, cli_run
         (tmp_path / "tycoon.yml").write_text(
             f"name: test\nsources: {{}}\ndatabase:\n  warehouse: 'md:{name}'\n  raw: 'data/raw.duckdb'\n"
         )
-        monkeypatch.setattr("tycoon.commands.db.config", TycoonConfig(project_root=tmp_path))
+        monkeypatch.chdir(tmp_path)
 
         estimate = cli_runner.invoke(app, ["data", "schema"])
         assert estimate.exit_code == 0, estimate.stdout
@@ -874,7 +894,6 @@ class TestMotherDuckQueryWriteGuard:
 @pytest.mark.skipif(not os.environ.get("MOTHERDUCK_TOKEN"), reason="MOTHERDUCK_TOKEN not set")
 def test_query_write_guard_against_real_motherduck(tmp_path, monkeypatch, cli_runner):
     """Unmocked: a refused statement changes nothing, and --allow-writes does write."""
-    from tycoon.config import TycoonConfig
 
     name = f"tycoon_e2e_scratch_b{secrets.token_hex(3)}"
     assert name.startswith("tycoon_e2e_scratch_")
@@ -887,7 +906,7 @@ def test_query_write_guard_against_real_motherduck(tmp_path, monkeypatch, cli_ru
         (tmp_path / "tycoon.yml").write_text(
             f"name: test\nsources: {{}}\ndatabase:\n  warehouse: 'md:{name}'\n  raw: 'data/raw.duckdb'\n"
         )
-        monkeypatch.setattr("tycoon.commands.db.config", TycoonConfig(project_root=tmp_path))
+        monkeypatch.chdir(tmp_path)
 
         def row_count() -> int:
             return admin.execute(f"SELECT count(*) FROM {name}.main.t").fetchone()[0]

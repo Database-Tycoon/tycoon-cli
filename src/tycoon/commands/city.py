@@ -11,12 +11,9 @@ package, which is why the message reports the underlying error instead of
 offering an install command that would not fix anything.
 
 The project-root walk-up is duplicated here rather than imported from
-``tycoon.config``. That module builds a cwd-bound singleton at import
-(``config = TycoonConfig()``), which reads and validates ``tycoon.yml`` as a
-side effect of the import itself, and its public ``load_config()`` helper
-raises ``SystemExit`` on a newer ``schema_version``. Serving a directory
-should not be able to fail either way, and the singleton's ``root`` is fixed
-at import time, so it goes stale the moment anything changes directory.
+``tycoon.config``, whose public ``load_config()`` helper raises ``SystemExit``
+on an invalid file or a newer ``schema_version``. Serving a directory should
+not be able to fail that way.
 """
 
 from __future__ import annotations

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 from datetime import UTC
+from pathlib import Path
 
 import pytest
 
@@ -22,60 +26,82 @@ class TestDoctorCommand:
         assert result.exit_code == 0
 
 
-class TestMotherDuckAuthProbe:
-    """Regression coverage for issue #3: doctor must recognize OAuth, not
-    only the MOTHERDUCK_TOKEN env var."""
+class TestMotherDuckAuth:
+    """`tycoon doctor` accepts a MotherDuck token only where the commands do (#490).
 
-    def test_env_token_wins(self, monkeypatch, capsys):
-        from tycoon.commands import doctor
+    Doctor reads the project from the working directory when it starts, so each
+    test runs the installed `tycoon` binary in a real project directory, with
+    `HOME` pointed at a temporary directory and both token variables cleared.
+    Doctor never connects to MotherDuck, so no test here reaches it.
+    """
 
-        monkeypatch.setenv("MOTHERDUCK_TOKEN", "fake-token")
-        doctor._check_motherduck_auth()
-        out = capsys.readouterr().out
-        assert "token (env" in out
+    @pytest.fixture
+    def run_doctor(self, tmp_path: Path):
+        binary = shutil.which("tycoon")
+        if not binary:
+            pytest.skip("`tycoon` binary not on PATH. Run via `uv run pytest`.")
+        home = tmp_path / "home"
+        home.mkdir()
+        project = tmp_path / "project"
+        project.mkdir()
 
-    def test_oauth_cache_detected(self, monkeypatch, tmp_path, capsys):
-        from tycoon.commands import doctor
+        def run(warehouse: str = "md:analytics", **token_env: str) -> str:
+            (project / "tycoon.yml").write_text(
+                "name: cloud-demo\n"
+                "stack:\n"
+                "  warehouse: motherduck\n"
+                "  transformation: none\n"
+                "  bi: none\n"
+                "database:\n"
+                f"  warehouse: {warehouse}\n"
+            )
+            env = {k: v for k, v in os.environ.items() if k.lower() != "motherduck_token"}
+            env.update(HOME=str(home), COLUMNS="400", **token_env)
+            result = subprocess.run(
+                [binary, "doctor"], cwd=project, env=env, capture_output=True, text=True, timeout=120, check=False
+            )
+            assert "Traceback" not in result.stdout + result.stderr
+            return " ".join((result.stdout + result.stderr).split())
 
-        fake_cache = tmp_path / "stored_tokens"
-        fake_cache.write_text("not-empty")
-        monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
-        monkeypatch.setattr(
-            doctor,
-            "_MOTHERDUCK_CACHE_CANDIDATES",
-            (fake_cache,),
-        )
-        doctor._check_motherduck_auth()
-        out = capsys.readouterr().out
-        assert "OAuth" in out
+        run.home = home
+        return run
 
-    def test_no_auth_errors_out(self, monkeypatch, tmp_path, capsys):
-        from tycoon.commands import doctor
+    def cache_sign_in(self, home: Path, relative: str, content: str = "stored-token\n") -> None:
+        path = home / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
 
-        monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
-        monkeypatch.setattr(
-            doctor,
-            "_MOTHERDUCK_CACHE_CANDIDATES",
-            (tmp_path / "does_not_exist",),
-        )
-        doctor._check_motherduck_auth()
-        captured = capsys.readouterr()
-        assert "not configured" in (captured.out + captured.err)
+    @pytest.mark.parametrize("name", ["MOTHERDUCK_TOKEN", "motherduck_token"])
+    def test_token_in_either_environment_variable(self, run_doctor, name):
+        self.cache_sign_in(run_doctor.home, ".duckdb/motherduck_token")
+        out = run_doctor(**{name: "env-token"})
+        assert "MotherDuck auth: token (env)." in out
+        assert "no token" not in out
 
-    def test_empty_cache_file_not_counted(self, monkeypatch, tmp_path, capsys):
-        from tycoon.commands import doctor
+    def test_token_in_the_connection_string(self, run_doctor):
+        out = run_doctor(warehouse="md:analytics?motherduck_token=abc")
+        assert "MotherDuck auth: token (connection string)." in out
 
-        empty = tmp_path / "stored_tokens"
-        empty.touch()
-        monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
-        monkeypatch.setattr(
-            doctor,
-            "_MOTHERDUCK_CACHE_CANDIDATES",
-            (empty,),
-        )
-        doctor._check_motherduck_auth()
-        captured = capsys.readouterr()
-        assert "not configured" in (captured.out + captured.err)
+    def test_blank_environment_variable_is_not_a_token(self, run_doctor):
+        out = run_doctor(MOTHERDUCK_TOKEN="   ")
+        assert "MotherDuck auth: not configured. Export MOTHERDUCK_TOKEN" in out
+
+    def test_nothing_configured_points_at_the_token_not_the_browser(self, run_doctor):
+        self.cache_sign_in(run_doctor.home, ".duckdb/motherduck_token", content="")
+        out = run_doctor()
+        assert "MotherDuck auth: not configured. Export MOTHERDUCK_TOKEN" in out
+        assert "browser OAuth" not in out
+        assert "ATTACH" not in out
+
+    @pytest.mark.parametrize("cached", [".duckdb/motherduck_token", ".duckdb/stored_tokens"])
+    def test_upgrade_cached_sign_in_alone_is_reported_as_not_enough(self, run_doctor, cached):
+        # Before #490 doctor reported these files as "OAuth (cached session)",
+        # and the docs since v0.1.2 sent MotherDuck users to sign in that way.
+        self.cache_sign_in(run_doctor.home, cached)
+        out = run_doctor()
+        assert "OAuth (cached session)" not in out
+        assert f"MotherDuck auth: no token. The sign-in cached at ~/{cached} is not enough" in out
+        assert "Export MOTHERDUCK_TOKEN and run again." in out
 
 
 class TestPythonVersionCheck:
@@ -290,6 +316,65 @@ class TestProjectVenvCheck:
         combined = " ".join((captured.out + captured.err).split())
         assert "empty or broken" not in combined
         assert f"uv pip install --python {venv} database-tycoon" in combined
+
+    def _venv_on(self, tmp_path, cfg_line):
+        """A venv whose interpreter is present and whose pyvenv.cfg holds ``cfg_line``."""
+        venv = tmp_path / ".venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "bin" / "python").touch()
+        (venv / "pyvenv.cfg").write_text(f"home = /usr/bin\n{cfg_line}\n")
+        return venv
+
+    @pytest.mark.parametrize(
+        ("cfg_line", "label"),
+        [
+            ("version_info = 3.11.13", "3.11"),
+            ("version_info = 3.14.6", "3.14"),
+            ("version = 3.11.9", "3.11"),
+        ],
+    )
+    def test_venv_on_unsupported_python_points_at_setup(self, monkeypatch, tmp_path, capsys, cfg_line, label):
+        """gh-524: `uv add database-tycoon` can't resolve in a .venv on 3.11
+        or 3.14, so the advice has to be a rebuild on a supported Python. uv
+        writes `version_info` to pyvenv.cfg, the stdlib venv writes `version`."""
+        import sys
+
+        from tycoon.commands import doctor
+
+        self._patch_config(monkeypatch, tmp_path)
+        venv = self._venv_on(tmp_path, cfg_line)
+        monkeypatch.setattr(sys, "prefix", str((tmp_path / "uv-tool-env").resolve()))
+        monkeypatch.setenv("COLUMNS", "500")
+
+        doctor._check_project_venv()
+        captured = capsys.readouterr()
+        combined = " ".join((captured.out + captured.err).split())
+        assert f"{venv} is on Python {label}, outside tycoon's supported range (>=3.12,<3.14)" in combined
+        assert "tycoon setup --python 3.13 --force" in combined
+        assert "uv add database-tycoon" not in combined
+        assert "uv pip install" not in combined
+        assert "empty or broken" not in combined
+
+    @pytest.mark.parametrize("cfg_line", ["version_info = 3.12.0", "version_info = 3.13.4", "version_info = soon", ""])
+    def test_venv_on_supported_or_unknown_python_keeps_the_install_advice(
+        self, monkeypatch, tmp_path, capsys, cfg_line
+    ):
+        """A pyvenv.cfg that names a supported Python, or none doctor can read, changes nothing."""
+        import sys
+
+        from tycoon.commands import doctor
+
+        self._patch_config(monkeypatch, tmp_path)
+        self._venv_on(tmp_path, cfg_line)
+        monkeypatch.setattr(sys, "prefix", str((tmp_path / "uv-tool-env").resolve()))
+        monkeypatch.setenv("COLUMNS", "500")
+
+        doctor._check_project_venv()
+        captured = capsys.readouterr()
+        combined = " ".join((captured.out + captured.err).split())
+        assert "uv add database-tycoon" in combined
+        assert "outside tycoon's supported range" not in combined
+        assert "tycoon setup" not in combined
 
     @pytest.mark.parametrize("shape", ["plain_file", "dangling_symlink", "no_interpreter"])
     def test_unusable_venv_is_still_broken(self, monkeypatch, tmp_path, capsys, shape):

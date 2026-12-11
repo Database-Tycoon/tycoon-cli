@@ -19,12 +19,22 @@ import yaml
 TYCOON_FILE = "tycoon.yml"
 _ENV_VAR = re.compile(r"\$\{(\w+)\}")
 
+# DuckDB reads "motherduck:" as the same scheme as "md:" and matches both
+# case-insensitively. This package does not import `tycoon`, so the rule is
+# restated here rather than shared with `tycoon.core.motherduck.is_motherduck`.
+_MD_PREFIXES = ("md:", "motherduck:")
+
+
+def is_motherduck(source: str) -> bool:
+    """A MotherDuck catalog, e.g. `md:my_db` or a share URL `md:_share/name/uuid`."""
+    return source.lower().startswith(_MD_PREFIXES)
+
 
 @dataclass(frozen=True)
 class TycoonProjectInfo:
     root: Path
     name: str
-    warehouse_path: Path
+    warehouse_path: Path | str  # a file under root, or an `md:`/`motherduck:` catalog string
     manifest_path: Path | None  # dbt/target/manifest.json, when it exists
     sources_json_path: Path | None  # dbt/target/sources.json (source freshness)
     metadata_db_path: Path | None  # .tycoon/metadata.duckdb, when it exists
@@ -59,7 +69,8 @@ def read_project_info(root: Path | str) -> TycoonProjectInfo | None:
     warehouse = database.get("warehouse")
     if not warehouse:
         raise ValueError(f"{config_path} has no database.warehouse")
-    warehouse_path = root / _interpolate(str(warehouse))
+    warehouse_value = _interpolate(str(warehouse))
+    warehouse_path: Path | str = warehouse_value if is_motherduck(warehouse_value) else root / warehouse_value
 
     manifest_path: Path | None = None
     sources_json_path: Path | None = None

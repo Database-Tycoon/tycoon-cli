@@ -83,6 +83,27 @@ For each invocation, tycoon resolves the dbt CLI args in this order:
 
 `tycoon register dbt --profiles-dir / --profile / --target` writes those keys into `tycoon.yml` so you don't pass them every invocation.
 
+## MotherDuck targets need a token
+
+When the resolved dbt target opens MotherDuck, through its `path` or any `attach:` entry starting with `md:` or `motherduck:`, every subcommand checks for a token before starting dbt. With none, it exits 1 with one line:
+
+```
+ERROR No MotherDuck token for md:analytics: export MOTHERDUCK_TOKEN and run again.
+```
+
+Without the check, dbt-duckdb would open a browser sign-in and wait for it. The check looks where dbt-duckdb looks, and when.
+
+If the target's `path` is MotherDuck, the token has to be available when dbt-duckdb connects to it:
+
+- `MOTHERDUCK_TOKEN` or `motherduck_token` is set in the environment.
+- The path carries `?motherduck_token=<value>`.
+- `config_options` sets `motherduck_token`.
+- `settings` or the `motherduck` plugin's `config` sets the token, and no `attach:` entry is MotherDuck. With a MotherDuck attachment, dbt-duckdb applies `settings` and the plugin config only after connecting, so they don't count for the `path`.
+
+If the `path` is a local file and only `attach:` entries are MotherDuck, any of the above counts, and so does a token in the query of any MotherDuck attachment. In `settings`, the plugin config and attach queries, dbt-duckdb reads `motherduck_token`, `token`, `MOTHERDUCK_TOKEN` and `TOKEN`, in that order, and the last one present wins, even when it is empty. Two `motherduck` plugin entries without an `alias` count as one, and the later entry wins, as in dbt-duckdb.
+
+A token saved at `~/.duckdb/motherduck_token` does not count, as for `tycoon data query`. `tycoon data run-all` runs the same check before its dbt step, and so does `tycoon data analyze --build`.
+
 ## Observability captured per run
 
 `.tycoon/metadata.duckdb` accumulates one row per invocation in `dbt_runs` (target, version, duration, success counts) and one row per model/test in `dbt_nodes` (status, exec time, rows_affected). v0.1.3+ also captures the manifest fingerprint into `dbt_manifest_snapshots` and a "what changed" diff into `dbt_schema_changes`.

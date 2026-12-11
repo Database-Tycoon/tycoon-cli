@@ -11,7 +11,6 @@ from __future__ import annotations
 import glob
 import re
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
@@ -595,7 +594,8 @@ def _project_dlt_state(name: str, schema_name: str, raw_target: str) -> Iterator
     """Run inside this project's own dlt working directory (gh-394).
 
     The first run of a pipeline there decides whether to carry over state
-    from dlt's shared directory, see ``pipeline_state.plan_carry_over``.
+    from dlt's shared directory, see ``pipeline_state.plan_carry_over``
+    (or ``plan_motherduck_carry_over`` for a MotherDuck raw database).
     When the project directory can't be written (a read-only checkout),
     the run keeps dlt's shared directory, as it did before gh-394.
     """
@@ -606,11 +606,14 @@ def _project_dlt_state(name: str, schema_name: str, raw_target: str) -> Iterator
         yield
         return
     root = config.root
-    plan: pipeline_state.StatePlan | None = None
-    # A MotherDuck raw has no local file to check the shared state against;
-    # dlt restores the pipeline's state from MotherDuck itself.
-    if not is_motherduck(raw_target):
-        pipeline_name, dataset_name = pipeline_state.pipeline_identity(name, schema_name)
+    pipeline_name, dataset_name = pipeline_state.pipeline_identity(name, schema_name)
+    if is_motherduck(raw_target):
+        plan = pipeline_state.plan_motherduck_carry_over(
+            pipeline_name,
+            pipeline_state.project_pipelines_dir(root),
+            pipeline_state.shared_pipelines_dir(),
+        )
+    else:
         try:
             plan = pipeline_state.plan_carry_over(
                 pipeline_name,
@@ -621,28 +624,18 @@ def _project_dlt_state(name: str, schema_name: str, raw_target: str) -> Iterator
             )
         except pipeline_state.StateCarryOverError as exc:
             raise IngestionError(str(exc)) from exc
-    env = ExitStack()
-    try:
-        pipelines = env.enter_context(pipeline_state.project_pipelines_env(root))
-        with tempfile.TemporaryFile(dir=pipelines):
-            pass
-    except OSError as exc:
-        env.close()
+    write_error = pipeline_state.project_pipelines_write_error(root)
+    if write_error is not None:
         warn(
-            f"Couldn't write {pipeline_state.project_dlt_data_dir(root)} ({exc.strerror or exc}), so '{name}' "
-            f"keeps its dlt state in {pipeline_state.shared_pipelines_dir()} as before. "
+            f"Couldn't write {pipeline_state.project_dlt_data_dir(root)} ({write_error.strerror or write_error}), "
+            f"so '{name}' keeps its dlt state in {pipeline_state.shared_pipelines_dir()} as before. "
             "Set DLT_DATA_DIR to a writable directory to keep it per project."
         )
-        writable = False
-    else:
-        writable = True
-    if not writable:
         yield
         return
-    with env:
-        if plan is not None:
-            pipeline_state.carry_over(plan)
-            _report_carry_over(plan)
+    with pipeline_state.project_pipelines_env(root):
+        pipeline_state.carry_over(plan)
+        _report_carry_over(plan)
         yield
 
 

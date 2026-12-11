@@ -91,6 +91,26 @@ def venv_path(project_root: Path) -> Path:
     return project_root / ".venv"
 
 
+def venv_python_version(target: Path) -> tuple[int, int] | None:
+    """The Python a venv was built on, read from its ``pyvenv.cfg``.
+
+    uv and virtualenv record it as ``version_info``, the stdlib ``venv`` as
+    ``version``. ``None`` when the file can't be read or names neither.
+    """
+    try:
+        lines = (target / "pyvenv.cfg").read_text().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    for line in lines:
+        key, _, value = line.partition("=")
+        if key.strip() in ("version_info", "version"):
+            try:
+                return parse_python_version(value)
+            except ValueError:
+                return None
+    return None
+
+
 def _project_name(project_root: Path) -> str:
     """Derive a PEP 508-safe project name from the project directory name.
 

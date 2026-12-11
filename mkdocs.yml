@@ -125,6 +125,7 @@ nav:
       - "Marts as portable OSI YAML": recipes/osi-export.md
   - Reference:
     - reference/tycoon-yml.md
+    - reference/compatibility.md
     - reference/templates.md
     - reference/observability.md
     - reference/environment.md
@@ -133,6 +134,7 @@ nav:
   - Releases:
     - releases/index.md
     - 0.2.x:
+      - "v0.2.6": releases/v0.2.6.md
       - "v0.2.5": releases/v0.2.5.md
       - "v0.2.4": releases/v0.2.4.md
       - "v0.2.3": releases/v0.2.3.md

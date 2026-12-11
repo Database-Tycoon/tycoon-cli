@@ -305,6 +305,28 @@ class TestFire:
         assert "nn_id" not in result.output
         assert "7777ef1d" in result.output
 
+    def test_history_id_of_a_skipped_capture_does_not_borrow_the_previous_run(self, project, cli_runner):
+        # #524: a transform that skips the capture (stale run_results.json)
+        # still writes its event. The previous run's capture has its own
+        # event in between, so it must not be shown for the later one.
+        from tycoon.core.events import DbtRunCompleted
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        _capture(project, "6110ef1d-aaaa", [_result("test.p.nn_id", "fail")])
+        with DuckDBFileBackend(metadata_db_path(project)) as backend:
+            for event_id in ("111aaaaa-first", "222bbbbb-skipped"):
+                backend.append_event(
+                    DbtRunCompleted(event_id=event_id, source_id="dbt", runtime_id="dbt", command="build", target="dev")
+                )
+
+        skipped = cli_runner.invoke(app, ["fire", "--run", "222bbbbb"])
+        assert "No run found matching '222bbbbb'" in skipped.output
+        assert "nn_id" not in skipped.output
+
+        first = cli_runner.invoke(app, ["fire", "--run", "111aaaaa"])
+        assert "nn_id" in first.output
+        assert "6110ef1d" in first.output
+
     def test_history_id_does_not_match_a_run_with_another_command(self, project, cli_runner):
         from tycoon.core.events import DbtRunCompleted
         from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend

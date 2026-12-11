@@ -195,13 +195,13 @@ jobs:
           trusted="$RUNNER_TEMP/trusted-ci-risks"
           rm -rf "$trusted"
           mkdir -p "$trusted"
-          if git cat-file -e "$BASE_SHA:scripts/check_ci_risks.py" 2>/dev/null; then
-            git show "$BASE_SHA:scripts/check_ci_risks.py" > "$trusted/check_ci_risks.py"
-          else
-            # Only when the base genuinely predates the script.
-            echo "::warning::scripts/check_ci_risks.py is not on the base ref; running the PR's own copy"
-            cp scripts/check_ci_risks.py "$trusted/check_ci_risks.py"
+          # Fail closed (gh-523): never run the PR's own copy, or a PR could
+          # pass by shipping an empty checker.
+          if ! git cat-file -e "$BASE_SHA:scripts/check_ci_risks.py" 2>/dev/null; then
+            echo "::error::scripts/check_ci_risks.py is not on the base ref; rebase onto a branch that has it"
+            exit 1
           fi
+          git show "$BASE_SHA:scripts/check_ci_risks.py" > "$trusted/check_ci_risks.py"
 
       - name: CI risk check
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}

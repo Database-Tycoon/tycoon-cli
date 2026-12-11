@@ -10,12 +10,13 @@ import time
 from collections import deque
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 import typer
 
 from tycoon.config import config
-from tycoon.dbt_profiles import ProfileOverrides, resolve_profile
-from tycoon.motherduck import has_motherduck_token
+from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_token, resolve_profile
+from tycoon.motherduck import has_motherduck_token, missing_token_message
 from tycoon.utils.console import console, error, header, info, next_steps, success
 
 app = typer.Typer(
@@ -229,12 +230,14 @@ def _resolve_for_run(
     profile: str | None,
     profiles_dir: Path | None,
     target: str | None,
-) -> tuple[Path | None, str | None, str]:
+) -> tuple[Path | None, str | None, str, dict[str, Any]]:
     """Resolve profile/profiles_dir/target via the central resolver.
 
-    Returns ``(profiles_dir, profile_name, target)`` ready to splice into
-    a dbt CLI invocation. Any of the first two may be ``None`` if the
-    user is happy with dbt's own discovery; ``target`` is always set.
+    Returns ``(profiles_dir, profile_name, target, raw_target)``, the first
+    three ready to splice into a dbt CLI invocation. Any of the first two may
+    be ``None`` if the user is happy with dbt's own discovery; ``target`` is
+    always set. ``raw_target`` is the resolved output's own settings, empty
+    when no profile was found.
     """
     project = config.project
     project_root = config.root
@@ -256,13 +259,24 @@ def _resolve_for_run(
     )
 
     if resolved is not None:
-        return resolved.profiles_yml.parent, resolved.profile, resolved.target
+        return resolved.profiles_yml.parent, resolved.profile, resolved.target, resolved.raw_target
 
     # Resolver couldn't find a profile; fall back to whatever the user
     # passed on the CLI / had in tycoon.yml so dbt's own discovery still
     # has a chance.
     fallback_target = target or (project.dbt_target if project else None) or "dev"
-    return profiles_dir, profile, fallback_target
+    return profiles_dir, profile, fallback_target, {}
+
+
+def _refuse_motherduck_without_token(raw_target: dict[str, Any]) -> None:
+    """Exit 1 before dbt starts when the target opens MotherDuck with no token (#492).
+
+    dbt-duckdb would otherwise open a browser sign-in and wait for it.
+    """
+    missing = motherduck_locations_without_token(raw_target)
+    if missing:
+        error(missing_token_message(missing[0]))
+        raise typer.Exit(1)
 
 
 def _run_dbt(
@@ -278,9 +292,10 @@ def _run_dbt(
     dbt = _dbt_executable()
     project_dir = config.dbt_project_dir
 
-    resolved_dir, resolved_profile, resolved_target = _resolve_for_run(
+    resolved_dir, resolved_profile, resolved_target, raw_target = _resolve_for_run(
         profile=profile, profiles_dir=profiles_dir, target=target
     )
+    _refuse_motherduck_without_token(raw_target)
 
     cmd = [dbt, dbt_cmd, "--target", resolved_target]
     if resolved_dir is not None:
@@ -439,7 +454,7 @@ def docs(
     dbt = _dbt_executable()
     project_dir = config.dbt_project_dir
     cmd = [dbt, "docs", "serve", "--port", str(port)]
-    resolved_dir, resolved_profile, _ = _resolve_for_run(profile=profile, profiles_dir=profiles_dir, target=target)
+    resolved_dir, resolved_profile, _, _ = _resolve_for_run(profile=profile, profiles_dir=profiles_dir, target=target)
     if resolved_dir is not None:
         cmd += ["--profiles-dir", str(resolved_dir)]
     if resolved_profile:

@@ -11,7 +11,6 @@ Two invocation modes:
 
 from __future__ import annotations
 
-import datetime
 from pathlib import Path
 
 import typer
@@ -22,6 +21,7 @@ from tycoon.config import config
 from tycoon.core.history import HistoryRepository, RunSummary
 from tycoon.observability import metadata_db_path
 from tycoon.utils.console import console, error, header, info
+from tycoon.utils.timefmt import local_timestamp
 
 app = typer.Typer(
     help="Show dlt + dbt run history captured in .tycoon/metadata.duckdb.",
@@ -47,14 +47,6 @@ def _metadata_or_exit() -> Path:
         )
         raise typer.Exit(0)
     return meta
-
-
-def _fmt_ts(ts: datetime.datetime | None) -> str:
-    if ts is None:
-        return "—"
-    if ts.tzinfo is not None:
-        ts = ts.astimezone().replace(tzinfo=None)
-    return ts.strftime("%Y-%m-%d %H:%M")
 
 
 def _fmt_duration(seconds: float | None) -> str:
@@ -117,7 +109,7 @@ def _render_history_table(runs: list[RunSummary]) -> Table:
             else:
                 detail = "[yellow]0 rows, nothing loaded[/yellow]"
 
-        table.add_row(_fmt_ts(s.started_at), tool_style, ref, status_str, detail)
+        table.add_row(local_timestamp(s.started_at), tool_style, ref, status_str, detail)
 
     return table
 
@@ -262,7 +254,7 @@ def _show_run(id_prefix: str) -> None:
         status_str = "[green]success[/green]"
     console.print(f"  [bold]Source:[/bold] {escape(s.source_id)}")
     console.print(f"  [bold]Status:[/bold] {status_str}")
-    console.print(f"  [bold]Started:[/bold] {_fmt_ts(s.started_at)}")
+    console.print(f"  [bold]Started:[/bold] {local_timestamp(s.started_at)}")
     console.print(f"  [bold]Duration:[/bold] {_fmt_duration(s.duration_seconds)}")
 
     if detail.error:

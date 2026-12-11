@@ -37,6 +37,7 @@ Reports whether this project has its own `.venv` (built by [`tycoon init`](init.
 - `OK Project environment: using its own .venv at <path>.` tycoon is running from this project's own `.venv`.
 - `WARN Project environment: <path> exists, but tycoon is running from <other path> instead. Activate it with ... or run it directly with ....` The `.venv` has tycoon installed in it, but tycoon isn't executing from it, so a catalog source resolved against that `.venv`'s project-local directory can fail "not installed" with no earlier warning.
 - `WARN Project environment: <path> works but has no tycoon in it, so tycoon runs from <other path>. Built-in sources and dbt keep working this way, but catalog sources need tycoon in this .venv ...` The `.venv` is a working environment (it has a `pyvenv.cfg` and its Python interpreter is still there), but tycoon is installed somewhere else, such as a uv tool. Built-in sources and dbt run from that install and keep working. Catalog sources don't: once a `.venv` exists, tycoon downloads them into `.tycoon/sources` and installs their requirements into the `.venv`, but imports them from its own environment, so a source with extra dependencies fails with an `ImportError`. `uv add database-tycoon` adds tycoon to `pyproject.toml` and installs it into the existing `.venv` without rebuilding it. tycoon pins exact dbt, dlt and duckdb versions, so this can move those packages in your project. `uv add` also syncs the `.venv` to exactly what `pyproject.toml` and `uv.lock` declare, so it removes any package you installed into the `.venv` by hand without declaring it. Without a `pyproject.toml`, the suggestion is `uv pip install --python <path> database-tycoon` instead.
+- `WARN Project environment: <path> is on Python <version>, outside tycoon's supported range (>=3.12,<3.14) ... Run tycoon setup --python 3.13 --force to rebuild it on Python 3.13 ...` The `.venv` works and has no tycoon in it, as above, but its `pyvenv.cfg` names a Python tycoon doesn't support, such as 3.11 or 3.14, so `uv add database-tycoon` could not resolve there. The rebuild re-resolves the project's dependencies. A `pyvenv.cfg` with no readable version gets the `uv add` advice above.
 - `WARN Project environment: <path> exists, but tycoon is running from <other path> instead, and <path> has no tycoon installed in it (empty or broken). Run tycoon setup --force to rebuild it.` The `.venv` can't run Python: it's an empty directory, a plain file, or a venv whose interpreter was removed. A failed or partial setup usually leaves it in this state.
 - `WARN Project environment: this project doesn't have its own .venv yet ... Run tycoon setup to build one.` No `.venv` at all, so tycoon falls back to the older shared/ambient environment model.
 
@@ -58,12 +59,14 @@ If `stack.bi = rill`: confirms `rill_dir` exists. Reports a skip if `bi: none` o
 
 For DuckDB warehouses: nothing to check (no auth).
 
-For MotherDuck warehouses (`md:<catalog>`): checks for either:
+For MotherDuck warehouses (`md:<catalog>`): checks for a token where every command that opens MotherDuck looks for one:
 
-- `MOTHERDUCK_TOKEN` env var, or
-- A cached OAuth token (one of `~/.duckdb/stored_tokens`, `~/.duckdb/motherduck_token`, `~/.config/motherduck/token`)
+- the `MOTHERDUCK_TOKEN` or `motherduck_token` environment variable (a blank value counts as unset), or
+- `motherduck_token=<value>` in the `database.warehouse` connection string.
 
-Reports `OK token (env)`, `OK OAuth (cached session)`, or `ERROR not configured`. Recognizing OAuth was added in v0.1.2.
+Reports `OK MotherDuck auth: token (env)`, `OK MotherDuck auth: token (connection string)`, or an error that says to export `MOTHERDUCK_TOKEN`.
+
+A sign-in cached on disk is not a token. When one of `~/.duckdb/stored_tokens`, `~/.duckdb/motherduck_token`, `~/.config/motherduck/token` or `~/Library/Application Support/motherduck/token` exists and no token is set, doctor reports `ERROR MotherDuck auth: no token` and names the file: DuckDB still opens a browser sign-in with only that file present, so `tycoon data query` and the other MotherDuck commands exit instead. From v0.1.2 to v0.2.5, doctor reported such a file as `OK MotherDuck auth: OAuth (cached session)`.
 
 For Snowflake / BigQuery / Redshift: warehouse auth lives in dbt's `profiles.yml` and isn't tycoon's concern. `doctor` skips these.
 
@@ -77,6 +80,7 @@ For a project that ingests with dlt, reports where each source's dlt state lives
 - `dlt state for '<source>': the next run will start fresh instead of copying <shared dir>, because <reason>.` This project has never loaded that dataset.
 - `WARN dlt state for '<source>': the next run will copy its state, unverified, from <shared dir>, because <reason>.` Nothing to check it against. Check the row counts after that run if another project uses the same source name.
 - `WARN dlt state: DLT_DATA_DIR is set to <dir>, ...` You chose the directory, so tycoon leaves it alone. Projects that share it share incremental state.
+- `WARN dlt state: couldn't write <project>/.tycoon/dlt (<reason>), so runs keep their dlt state in <shared dir> as before. ...` The project directory is read-only, so runs fall back to dlt's shared directory and same-named sources in other projects share incremental state. Set `DLT_DATA_DIR` to a writable directory to keep it apart. Doctor finds this out the way a run does, by creating `.tycoon/dlt/pipelines` if it is missing and writing a temporary file there.
 
 Purely informational: doesn't affect doctor's overall pass/fail.
 
