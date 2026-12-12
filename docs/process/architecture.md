@@ -79,7 +79,7 @@ The public surface, and what each source promises today:
 | The warning classes in `tycoon.deprecation` | the compatibility policy | The same deprecation steps, for code that imports tycoon. |
 | The import path `tycoon.ingestion.destination.raw_destination` | record 0002 | The import path and its signature, one `target` argument that takes a string or a `Path`, are frozen, so pipeline shims already generated on users' disks keep working without being regenerated. |
 | JSON output and exit codes | record 0004 | Exit codes stay 0, 1, 2 and a child process's own code. From 0.2.8, the envelope's keys are frozen and only gain optional keys. Removing, renaming, retyping or changing the meaning of a field bumps the command's `schema_version`, and the old version stays available for at least one minor release. An error code listed in the docs is never renamed or reused. |
-| The metadata schema | record 0005 and the [observability reference](../reference/observability.md) | The observability tables keep their names and columns, and a store an older release wrote stays readable. A change to column types runs as a versioned migration that keeps a backup copy of the file. |
+| The metadata schema | record 0005 and the [observability reference](../reference/observability.md) | The observability tables keep their names and columns, and a store written by 0.1.10 or later stays readable. The planned move to time-zone-aware timestamps (#600) runs as a versioned migration that keeps a backup copy of the file. |
 | The Python API | none | Not public yet; `tycoon` exports only `__version__` today. |
 
 Listing the record-backed rows on the compatibility page is tracked in #675.
