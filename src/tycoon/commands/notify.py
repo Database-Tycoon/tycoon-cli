@@ -5,6 +5,7 @@ from __future__ import annotations
 import typer
 
 from tycoon import notify as notify_mod
+from tycoon.commands.context import project_config
 from tycoon.utils.console import error, success
 
 
@@ -25,6 +26,7 @@ def _parse_fields(pairs: list[str]) -> dict[str, str]:
 
 
 def notify_cmd(
+    ctx: typer.Context,
     severity: str = typer.Argument(
         help="One of: success, error, info.",
     ),
@@ -63,9 +65,7 @@ def notify_cmd(
 
     # Fall back to the project's notify.label when --label isn't given.
     if label is None:
-        from tycoon.config import config
-
-        project = config.project
+        project = project_config(ctx).project
         if project is not None and project.notify is not None:
             label = project.notify.label
 

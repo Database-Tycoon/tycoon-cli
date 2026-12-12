@@ -15,6 +15,7 @@ import duckdb
 import httpx
 import pytest
 
+from tycoon.cli import app
 from tycoon.ingestion.fivetran_client import (
     Connector,
     FivetranAPIError,
@@ -295,6 +296,72 @@ class TestFivetranSync:
 
     def test_latest_connector_snapshot_handles_missing_db(self, tmp_path: Path):
         assert latest_connector_snapshot(tmp_path / "no.duckdb") == []
+
+
+# --------------------------------------------------------------------------
+# CLI: `tycoon data fivetran ...` reads config from the CLI context
+# --------------------------------------------------------------------------
+
+_FIVETRAN_YML = (
+    "name: ft\n"
+    "stack:\n"
+    "  ingestion: fivetran\n"
+    "  ingestion_metadata:\n"
+    "    api_key: ak\n"
+    "    api_secret: sk\n"
+    "    group_id: g1\n"
+)
+
+
+class TestFivetranCli:
+    def test_sync_without_fivetran_exits_1(self, cli_runner, tmp_path, monkeypatch):
+        (tmp_path / "tycoon.yml").write_text("name: plain\n")
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["data", "fivetran", "sync"])
+        assert result.exit_code == 1
+        assert "requires" in (result.stderr or result.output)
+
+    def test_sync_without_project_exits_1(self, cli_runner, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["data", "fivetran", "sync"])
+        assert result.exit_code == 1
+        assert "No tycoon.yml" in (result.stderr or result.output)
+
+    def test_list_reads_seeded_snapshot(self, cli_runner, tmp_path, monkeypatch):
+        (tmp_path / "tycoon.yml").write_text(_FIVETRAN_YML)
+        monkeypatch.chdir(tmp_path)
+        client = _make_client({"/v1/groups/g1/connectors": _list_payload([_connector_body("c1", schema="raw_seeded")])})
+        meta_db = tmp_path / ".tycoon" / "metadata.duckdb"
+        meta_db.parent.mkdir()
+        sync_fivetran_metadata(client, meta_db)
+
+        result = cli_runner.invoke(app, ["data", "fivetran", "list"])
+        assert result.exit_code == 0, result.output
+        assert "raw_seeded" in result.output
+
+    def test_list_without_snapshot_points_at_sync(self, cli_runner, tmp_path, monkeypatch):
+        (tmp_path / "tycoon.yml").write_text(_FIVETRAN_YML)
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["data", "fivetran", "list"])
+        assert result.exit_code == 0, result.output
+        assert "No snapshots yet" in result.output
+
+    def test_older_project_without_schema_version_lists(self, cli_runner, tmp_path, monkeypatch):
+        """A v0.1-shaped tycoon.yml (no schema_version, legacy database block) still lists its snapshot."""
+        (tmp_path / "tycoon.yml").write_text(
+            "name: legacy\nversion: 0.1.0\n"
+            "database:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\n"
+            "sources: {}\n" + _FIVETRAN_YML.split("\n", 1)[1]
+        )
+        monkeypatch.chdir(tmp_path)
+        client = _make_client({"/v1/groups/g1/connectors": _list_payload([_connector_body("c1", schema="raw_legacy")])})
+        meta_db = tmp_path / ".tycoon" / "metadata.duckdb"
+        meta_db.parent.mkdir()
+        sync_fivetran_metadata(client, meta_db)
+
+        result = cli_runner.invoke(app, ["data", "fivetran", "list"])
+        assert result.exit_code == 0, result.output
+        assert "raw_legacy" in result.output
 
 
 # --------------------------------------------------------------------------
