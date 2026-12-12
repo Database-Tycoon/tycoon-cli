@@ -8,6 +8,7 @@ named template.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 from pathlib import Path
 
@@ -265,8 +266,13 @@ def _scaffold_dbt_project(
     warehouse_db_path: str,
     raw_db_path: str,
     target: Path,
+    ensure_metadata: bool = True,
 ) -> None:
-    """Write dbt_project.yml + profiles.yml into ``dbt_dir``."""
+    """Write dbt_project.yml + profiles.yml into ``dbt_dir``.
+
+    ``ensure_metadata=False`` skips creating the metadata DB, for a caller
+    that has already done it and would otherwise repeat its warning.
+    """
     dbt_dir.mkdir(parents=True, exist_ok=True)
     profile_name = name.replace("-", "_")
 
@@ -289,7 +295,8 @@ def _scaffold_dbt_project(
     # ATTACH.
     metadata_abs = (target / ".tycoon" / "metadata.duckdb").resolve()
     metadata_rel_for_dbt = os.path.relpath(metadata_abs, start=dbt_dir)
-    _ensure_metadata_db(metadata_abs)
+    if ensure_metadata:
+        _ensure_metadata_db(metadata_abs)
 
     metadata_attach = {
         "path": metadata_rel_for_dbt,
@@ -327,10 +334,10 @@ def _scaffold_dbt_project(
         if not raw_abs.exists():
             import duckdb
 
-            raw_abs.parent.mkdir(parents=True, exist_ok=True)
             try:
+                raw_abs.parent.mkdir(parents=True, exist_ok=True)
                 duckdb.connect(str(raw_abs)).close()
-            except duckdb.Error as exc:
+            except (OSError, duckdb.Error) as exc:
                 warn(
                     f"Could not create the raw database at {escape(str(raw_abs))} ({escape(str(exc))}). "
                     "The dbt profile attaches it read-only, so `tycoon data transform run` "
@@ -658,15 +665,18 @@ def scaffold_from_template(
                     warehouse_db_path=proj.database.warehouse,
                     raw_db_path=proj.database.raw,
                     target=target,
+                    ensure_metadata=False,
                 )
             # ValueError: os.path.relpath across two Windows drives.
             except (OSError, ValueError) as exc:
                 dbt_dir = escape(str(dbt_abs))
+                create_cmd = escape(f"tycoon register dbt --create {shlex.quote(str(dbt_abs))}")
                 # `register dbt --create` refuses a directory that already has a dbt_project.yml.
-                if (dbt_abs / "dbt_project.yml").exists():
-                    recovery = f"Remove {dbt_dir}/dbt_project.yml, then run `tycoon register dbt --create {dbt_dir}`."
+                dbt_yml = dbt_abs / "dbt_project.yml"
+                if dbt_yml.exists():
+                    recovery = f"Remove {escape(str(dbt_yml))}, then run `{create_cmd}`."
                 else:
-                    recovery = f"Run `tycoon register dbt --create {dbt_dir}` once the cause is fixed."
+                    recovery = f"Run `{create_cmd}` once the cause is fixed."
                 warn(f"Could not scaffold the dbt project at {dbt_dir} ({escape(str(exc))}). {recovery}")
 
     # Generate _tycoon staging models if the template ships a dbt project

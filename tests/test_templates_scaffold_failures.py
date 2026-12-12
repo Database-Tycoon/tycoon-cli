@@ -91,6 +91,16 @@ class TestTemplateFailures:
         assert "Is a directory" in output
         assert (tmp_path / "dbt_project" / "dbt_project.yml").exists()
 
+    def test_metadata_db_warning_prints_once_when_the_template_ships_no_dbt_project(
+        self, cli_runner, tmp_path, monkeypatch
+    ):
+        (tmp_path / ".tycoon" / "metadata.duckdb").mkdir(parents=True)
+
+        output = _init(cli_runner, tmp_path, monkeypatch, "--template", "nyc-transit")
+
+        assert output.count("Could not create or open the metadata database") == 1
+        assert (tmp_path / "dbt_project" / "dbt_project.yml").exists()
+
     def test_dbt_project_path_taken_by_a_file(self, cli_runner, tmp_path, monkeypatch):
         (tmp_path / "dbt_project").write_text("not a directory\n")
 
@@ -182,3 +192,43 @@ def test_register_dbt_create_in_an_older_project_keeps_its_metadata(cli_runner, 
     assert (project / "dbt_project" / "profiles.yml").exists()
     with duckdb.connect(str(metadata_db), read_only=True) as con:
         assert con.execute("SELECT run_id FROM earlier_runs").fetchall() == [("run-1",)]
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a non-root POSIX user")
+def test_register_dbt_create_with_an_unwritable_raw_parent_warns(cli_runner, tmp_path, monkeypatch):
+    project = tmp_path / "proj"
+    locked = project / "locked"
+    locked.mkdir(parents=True)
+    (project / "tycoon.yml").write_text(
+        yaml.dump(
+            {
+                "name": "proj",
+                "database": {"raw": "locked/sub/raw.duckdb", "warehouse": "data/warehouse.duckdb"},
+                "sources": {},
+            },
+            sort_keys=False,
+        )
+    )
+    locked.chmod(0o555)
+    try:
+        monkeypatch.chdir(project)
+        result = cli_runner.invoke(app, ["register", "dbt", "--create", str(project / "dbt_project")])
+    finally:
+        locked.chmod(0o755)
+
+    output = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "Could not create the raw database" in output
+    assert "Permission denied" in output
+    assert (project / "dbt_project" / "profiles.yml").exists()
+
+
+def test_recovery_hint_quotes_a_path_with_a_space(cli_runner, tmp_path, monkeypatch):
+    project = tmp_path / "My Projects"
+    project.mkdir()
+    (project / "dbt_project").write_text("not a directory\n")
+
+    output = _init(cli_runner, project, monkeypatch, "--template", "nyc-transit")
+
+    assert "tycoon register dbt --create '" in output
+    assert "My Projects/dbt_project'" in output
