@@ -5,6 +5,7 @@ healthy sync."""
 from __future__ import annotations
 
 import shutil
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -274,12 +275,25 @@ class TestRunnerLedger:
         assert "test_gh240_players" in completed[0].warnings[0]
 
 
+needs_tzset = pytest.mark.skipif(
+    not hasattr(time, "tzset"),
+    reason="the clock times asserted need time.tzset to pin the local zone; Windows has none",
+)
+
+
 @pytest.fixture
-def status_project(tmp_path: Path, monkeypatch) -> Path:
+def status_project(tmp_path: Path, monkeypatch) -> Iterator[Path]:
     _write_tycoon_yml(tmp_path, with_sources=True)
     monkeypatch.setattr(console, "width", 200)
     monkeypatch.chdir(tmp_path)
-    return tmp_path
+    if hasattr(time, "tzset"):
+        # Last Sync prints local time; pin it so the clock times asserted below hold on any machine.
+        monkeypatch.setenv("TZ", "UTC")
+        time.tzset()
+    yield tmp_path
+    monkeypatch.undo()
+    if hasattr(time, "tzset"):
+        time.tzset()
 
 
 def _healthy_then_empty() -> list[RunCompleted]:
@@ -304,6 +318,7 @@ def _healthy_then_empty() -> list[RunCompleted]:
 
 
 class TestStatusZeroRows:
+    @needs_tzset
     def test_zero_row_run_does_not_refresh_last_sync(self, status_project, cli_runner):
         _seed_events(status_project, _healthy_then_empty())
 
@@ -325,6 +340,7 @@ class TestStatusZeroRows:
         assert "never" in result.stdout
         assert "last run loaded 0 rows" in result.stdout
 
+    @needs_tzset
     def test_healthy_run_after_an_empty_one_clears_the_warning(self, status_project, cli_runner):
         healthy_again = RunCompleted(
             source_id="src_a",
@@ -341,6 +357,7 @@ class TestStatusZeroRows:
         assert "2026-09-03 10:00" in result.stdout
         assert "0 rows" not in result.stdout
 
+    @needs_tzset
     def test_quiet_incremental_run_advances_last_sync(self, status_project, cli_runner):
         """An unflagged run with no new records is a normal sync."""
         quiet = RunCompleted(

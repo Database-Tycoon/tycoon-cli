@@ -19,13 +19,16 @@ invented — that is the whole point of the factory:
 - `dbt_runs.success` is NULL on every real row, and `dbt_nodes.rows_affected`
   is NULL on all 244 — the factory writes NULLs so no test can accidentally
   depend on reading them.
+- Metadata timestamps go in as the CLI writes them (`metadata_timestamp`):
+  UTC-aware values into naive columns, so the file holds this machine's local
+  wall clock, exactly as a real one does.
 
 No test touches `~/clients/dogfood`; this factory is its stand-in.
 """
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
@@ -389,13 +392,18 @@ def write_sources_json(root: Path, verdicts: dict[str, tuple[str, str | None]]) 
     )
 
 
+def metadata_timestamp(value: datetime) -> datetime:
+    """`value` as the CLI hands it to DuckDB: UTC-aware. Naive input is UTC."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
 def write_schema_changes(root: Path, changes: dict[str, "datetime"]) -> None:
     """Insert dbt_schema_changes rows: unique_id -> captured_at."""
     con = duckdb.connect(str(root / ".tycoon" / "metadata.duckdb"))
     for unique_id, at in changes.items():
         con.execute(
             "insert into dbt_schema_changes values (?, NULL, 'column_added', ?, 'new_col', NULL, 'VARCHAR', ?)",
-            ["inv-drift", unique_id, at],
+            ["inv-drift", unique_id, metadata_timestamp(at)],
         )
     con.close()
 
@@ -451,7 +459,7 @@ def _write_metadata(path: Path, runs: tuple[RunSpec, ...]) -> None:
             [
                 run.invocation_id,
                 run.command,
-                run.started_at,
+                metadata_timestamp(run.started_at),
                 42.0,
                 ok_models,
                 run.models_error,
@@ -459,7 +467,7 @@ def _write_metadata(path: Path, runs: tuple[RunSpec, ...]) -> None:
                 run.tests_failed,
                 "1.11.0",
                 run.target,
-                run.started_at,
+                metadata_timestamp(run.started_at),
             ],
         )
         for node_name, status, seconds in run.nodes:

@@ -225,7 +225,7 @@ wheels = [
 
 [[package]]
 name = "database-tycoon"
-version = "0.2.5"
+version = "0.2.6"
 source = { editable = "." }
 dependencies = [
     { name = "dbt-core" },

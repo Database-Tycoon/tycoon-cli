@@ -31,7 +31,7 @@
 - [ ] `pre-commit run --all-files` passes
 - [ ] Tests pass locally, and the offline `csv-import` pipeline still runs end to end (this is the CI gate — if it breaks, the release is blocked)
 - [ ] Added or updated tests where it made sense
-- [ ] Updated `CHANGELOG.md` if this is user-facing
+- [ ] Added a `changelog.d/` entry if this is user-facing
 - [ ] Updated docs / README if behavior or commands changed
 
 ## Notes for reviewers

@@ -9,6 +9,8 @@ from typing import Any
 import dlt
 import httpx
 
+from tycoon.ingestion.destination import raw_destination
+
 # NYC DOT dataset constants (Socrata)
 NYC_DOT_DOMAIN = "data.cityofnewyork.us"
 DATASET_TRAFFIC_SPEEDS = "i4gi-tjb9"
@@ -96,7 +98,7 @@ def run_pipeline(
 
     pipeline = dlt.pipeline(
         pipeline_name="nyc_dot",
-        destination=dlt.destinations.duckdb(str(raw_db_path)),
+        destination=raw_destination(raw_db_path),
         dataset_name="raw_nyc_dot",
     )
 
