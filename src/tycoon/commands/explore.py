@@ -7,8 +7,14 @@ from typing import Annotated
 
 import click
 import typer
+from rich.markup import escape
 
 from tycoon.config import TycoonConfig, load_config
+from tycoon.core.destination import Destination
+from tycoon.core.errors import DestinationError, DestinationUnavailable
+from tycoon.core.motherduck import display_target
+from tycoon.destinations import build_destination
+from tycoon.motherduck import require_motherduck_token
 from tycoon.utils.console import error, header, info, success, warn
 
 
@@ -68,17 +74,26 @@ def analyze_cmd(
 ) -> None:
     """Auto-scaffold dbt staging models for a registered source.
 
-    Introspects the raw DuckDB database for the given source, generates dbt
-    staging models, then optionally builds the staging layer with dbt.
+    Introspects the raw database (a local DuckDB file or MotherDuck) for the
+    given source, generates dbt staging models, then optionally builds the
+    staging layer with dbt.
     """
     from tycoon.scaffolding.dbt_generator import generate_staging_models
-    from tycoon.utils.duckdb_utils import get_tables
 
     # 1. Verify tycoon.yml exists
     cfg = load_config()
     if not cfg.has_project_file:
         error("No tycoon.yml found. Run 'tycoon init' first.")
         raise typer.Exit(1)
+
+    raw = build_destination(cfg.raw_target)
+    if rill and raw.kind == "motherduck":
+        error(
+            "data analyze --rill exports the raw tables from a local DuckDB file, and database.raw is MotherDuck. "
+            "Run it without --rill to scaffold the dbt staging models."
+        )
+        raise typer.Exit(1)
+    require_motherduck_token(raw.target)
 
     # 2. Resolve which source(s) we're analyzing.
     sources = cfg.sources
@@ -89,7 +104,7 @@ def analyze_cmd(
         if not sources:
             error("No sources registered in tycoon.yml. Run 'tycoon data sources add' first.")
             raise typer.Exit(1)
-        _analyze_all(cfg=cfg, force=force, no_dbt=no_dbt, rill=rill, build=build)
+        _analyze_all(cfg=cfg, raw=raw, force=force, no_dbt=no_dbt, rill=rill, build=build)
         return
 
     if not source_name:
@@ -112,21 +127,19 @@ def analyze_cmd(
     header(f"Analyzing: {source_name}")
     info(f"Schema: {schema_name}")
 
-    if cfg.raw_is_motherduck:
-        error("data analyze reads a local raw file, and database.raw is MotherDuck.")
-        raise typer.Exit(1)
-
     # 3. Verify raw database exists and has data for this schema
-    raw_db = cfg.raw_db
-    if not raw_db.exists():
-        error(f"Raw database not found at {raw_db}. Run 'tycoon data sources run {source_name}' first.")
-        raise typer.Exit(1)
-
-    all_tables = get_tables(raw_db)
-    schema_tables = [t for s, t in all_tables if s == schema_name]
+    raw_location = display_target(raw.target)
+    try:
+        schema_tables = raw.list_tables(schema_name)
+    except DestinationUnavailable as exc:
+        error(f"Raw database not found at {raw_location}. Run 'tycoon data sources run {source_name}' first.")
+        raise typer.Exit(1) from exc
+    except DestinationError as exc:
+        _report_destination_error(exc)
+        raise typer.Exit(1) from exc
     if not schema_tables:
         error(
-            f"No tables found for schema '{schema_name}' in {raw_db}. "
+            f"No tables found for schema '{schema_name}' in {raw_location}. "
             f"Run 'tycoon data sources run {source_name}' first."
         )
         raise typer.Exit(1)
@@ -156,7 +169,7 @@ def analyze_cmd(
         staging_dir = cfg.dbt_project_dir / "models" / "staging" / source_name
         try:
             result = generate_staging_models(
-                raw_db_path=raw_db,
+                raw_db_path=raw,
                 schema_name=schema_name,
                 source_name=source_name,
                 output_dir=staging_dir,
@@ -195,7 +208,7 @@ def analyze_cmd(
         info("Generating Rill sources, metrics views, and dashboards...")
         try:
             rill_files = generate_rill_config(
-                raw_db_path=raw_db,
+                raw_db_path=cfg.raw_db,
                 schema_name=schema_name,
                 source_name=source_name,
                 output_dir=rill_dir,
@@ -242,7 +255,7 @@ def analyze_cmd(
             success("dbt build completed successfully.")
 
 
-def _analyze_all(*, cfg: TycoonConfig, force: bool, no_dbt: bool, rill: bool, build: bool) -> None:
+def _analyze_all(*, cfg: TycoonConfig, raw: Destination, force: bool, no_dbt: bool, rill: bool, build: bool) -> None:
     """Iterate every registered source and analyze each.
 
     Soft-skips sources whose raw DB doesn't exist yet. ``--rill`` and
@@ -252,9 +265,14 @@ def _analyze_all(*, cfg: TycoonConfig, force: bool, no_dbt: bool, rill: bool, bu
 
     sources = cfg.sources
     header(f"Analyzing all sources ({len(sources)})")
-    if cfg.raw_is_motherduck:
-        error("data analyze reads a local raw file, and database.raw is MotherDuck.")
-        raise typer.Exit(1)
+    try:
+        raw.list_tables()
+        raw_found = True
+    except DestinationUnavailable:
+        raw_found = False
+    except DestinationError as exc:
+        _report_destination_error(exc)
+        raise typer.Exit(1) from exc
 
     total_generated: list[str] = []
     total_skipped: list[str] = []
@@ -262,10 +280,9 @@ def _analyze_all(*, cfg: TycoonConfig, force: bool, no_dbt: bool, rill: bool, bu
 
     for src_name, src_cfg in sources.items():
         info(f"  → {src_name} (schema: {src_cfg.schema_name})")
-        raw_db = cfg.raw_db
-        if not raw_db.exists():
+        if not raw_found:
             warn(
-                f"    Skipping {src_name} — raw DB not found at {raw_db}. "
+                f"    Skipping {src_name} — raw DB not found at {display_target(raw.target)}. "
                 f"(run `tycoon data sources run {src_name}` first)"
             )
             skipped_sources.append(src_name)
@@ -277,7 +294,7 @@ def _analyze_all(*, cfg: TycoonConfig, force: bool, no_dbt: bool, rill: bool, bu
         staging_dir = cfg.dbt_project_dir / "models" / "staging" / src_name
         try:
             result = generate_staging_models(
-                raw_db_path=raw_db,
+                raw_db_path=raw,
                 schema_name=src_cfg.schema_name,
                 source_name=src_name,
                 output_dir=staging_dir,
@@ -306,3 +323,9 @@ def _analyze_all(*, cfg: TycoonConfig, force: bool, no_dbt: bool, rill: bool, bu
     # initial surface small. File a follow-up issue if needed.
     if rill or build:
         warn("--rill and --build are not yet supported with --all; skipped.")
+
+
+def _report_destination_error(exc: DestinationError) -> None:
+    error(escape(exc.message))
+    if exc.fix:
+        info(escape(exc.fix))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 from typing import TYPE_CHECKING, Literal
 
@@ -34,10 +35,16 @@ class MotherDuckDestination:
     and block (#460). Reads cannot open the database ``read_only``, because
     DuckDB refuses that for an ``md:`` connection, so write protection comes
     from the token's scope, as for ``tycoon data query``.
+
+    Every connection is a network round trip, so ``ping`` and the reads share
+    one, opened on first use and closed by ``close()`` or when the object is
+    discarded. A scaffold over many tables then costs one connection, not one
+    per table. A failed read closes it, and the next read opens a fresh one.
     """
 
     def __init__(self, target: str) -> None:
         self._target = target
+        self._connection: duckdb.DuckDBPyConnection | None = None
 
     @property
     def kind(self) -> Literal["motherduck"]:
@@ -52,8 +59,7 @@ class MotherDuckDestination:
         if not has_motherduck_token(self._target):
             return False
         try:
-            with duckdb.connect(self._target) as con:
-                con.execute("SELECT 1").fetchall()
+            self._execute("SELECT 1", [])
         except duckdb.Error:
             return False
         return True
@@ -98,10 +104,25 @@ class MotherDuckDestination:
         if not has_motherduck_token(self._target):
             raise MotherDuckTokenMissing(self._target)
         try:
-            with duckdb.connect(self._target) as con:
-                return con.execute(query, params).fetchall()
+            return self._execute(query, params)
         except duckdb.Error as exc:
             raise DestinationError(
                 f"Could not read the MotherDuck database {display_target(self._target)}: {redact_secrets(str(exc))}",
                 fix="Check that the database exists on MotherDuck and that the token can read it.",
             ) from exc
+
+    def _execute(self, query: str, params: list[str]) -> list[tuple]:
+        if self._connection is None:
+            self._connection = duckdb.connect(self._target)
+        try:
+            return self._connection.execute(query, params).fetchall()
+        except duckdb.Error:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Close the shared connection, if one is open. The next read opens a new one."""
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            with contextlib.suppress(duckdb.Error):
+                connection.close()
