@@ -9,12 +9,19 @@ each regeneration.
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 
+import duckdb
+import pytest
+
+from tycoon.config import TycoonConfig, activated
+from tycoon.deprecation import TycoonWarning
 from tycoon.scaffolding.rill_generator import (
     _generate_source_yaml,
     _source_yaml_path,
     _write_parquet_backed_source_set,
+    generate_rill_config,
 )
 
 
@@ -125,3 +132,48 @@ class TestWrittenObservabilitySourcesArePortable:
         assert str(tmp_path) not in written
         # And it still points at the real file from the Rill project root.
         assert (rill_dir / path_value).resolve() == parquet.resolve()
+
+
+def _project_with_raw_table(root: Path) -> tuple[Path, Path]:
+    """A project holding a real raw.duckdb with one table, and its rill dir."""
+    (root / "tycoon.yml").write_text("name: demo\n")
+    raw_db = root / "data" / "raw.duckdb"
+    raw_db.parent.mkdir(parents=True)
+    con = duckdb.connect(str(raw_db))
+    try:
+        con.execute("CREATE SCHEMA shop")
+        con.execute("CREATE TABLE shop.orders (id INTEGER, total DOUBLE)")
+        con.execute("INSERT INTO shop.orders VALUES (1, 9.5)")
+    finally:
+        con.close()
+    rill_dir = root / "rill"
+    rill_dir.mkdir()
+    return raw_db, rill_dir
+
+
+class TestUsageDashboardRefreshDuringGenerate:
+    """The usage-dashboard refresh is best-effort, but its failure is reported."""
+
+    def test_first_run_without_run_history_emits_no_warning(self, tmp_path: Path) -> None:
+        raw_db, rill_dir = _project_with_raw_table(tmp_path)
+
+        with activated(TycoonConfig(project_root=tmp_path)), warnings.catch_warnings():
+            warnings.simplefilter("error")
+            generated = generate_rill_config(raw_db, "shop", "shop", rill_dir)
+
+        assert any(path.endswith("stg_shop__orders.yaml") for path in generated)
+
+    def test_unreadable_run_history_warns_and_still_generates_the_dashboards(self, tmp_path: Path) -> None:
+        raw_db, rill_dir = _project_with_raw_table(tmp_path)
+        metadata = tmp_path / ".tycoon" / "metadata.duckdb"
+        metadata.parent.mkdir()
+        metadata.write_bytes(b"this is not a duckdb database file")
+
+        with (
+            activated(TycoonConfig(project_root=tmp_path)),
+            pytest.warns(TycoonWarning, match="Could not refresh the Rill usage dashboards"),
+        ):
+            generated = generate_rill_config(raw_db, "shop", "shop", rill_dir)
+
+        assert any(path.endswith("stg_shop__orders.yaml") for path in generated)
+        assert (rill_dir / "sources" / "stg_shop__orders.yaml").exists()
