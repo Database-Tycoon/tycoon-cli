@@ -8,13 +8,15 @@ named template.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 from pathlib import Path
 
 import typer
 import yaml
+from rich.markup import escape
 
-from tycoon.project import SCHEMA_VERSION, StackConfig, migrate_project
+from tycoon.project import SCHEMA_VERSION, StackConfig, WarehouseType, load_project, migrate_project
 from tycoon.utils.console import info, success, warn
 
 
@@ -264,10 +266,13 @@ def _scaffold_dbt_project(
     warehouse_db_path: str,
     raw_db_path: str,
     target: Path,
+    ensure_metadata: bool = True,
 ) -> None:
-    """Write dbt_project.yml + profiles.yml into ``dbt_dir``."""
-    from tycoon.project import WarehouseType
+    """Write dbt_project.yml + profiles.yml into ``dbt_dir``.
 
+    ``ensure_metadata=False`` skips creating the metadata DB, for a caller
+    that has already done it and would otherwise repeat its warning.
+    """
     dbt_dir.mkdir(parents=True, exist_ok=True)
     profile_name = name.replace("-", "_")
 
@@ -290,13 +295,8 @@ def _scaffold_dbt_project(
     # ATTACH.
     metadata_abs = (target / ".tycoon" / "metadata.duckdb").resolve()
     metadata_rel_for_dbt = os.path.relpath(metadata_abs, start=dbt_dir)
-    try:
-        from tycoon.observability import ensure_schema
-
-        ensure_schema(metadata_abs)
-    except Exception:
-        # Best-effort — observability scaffolding shouldn't block project setup.
-        pass
+    if ensure_metadata:
+        _ensure_metadata_db(metadata_abs)
 
     metadata_attach = {
         "path": metadata_rel_for_dbt,
@@ -332,15 +332,17 @@ def _scaffold_dbt_project(
         # file so the first `tycoon data transform run` succeeds even
         # without ingestion. Same pattern as the metadata DB above.
         if not raw_abs.exists():
-            raw_abs.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                import duckdb
+            import duckdb
 
+            try:
+                raw_abs.parent.mkdir(parents=True, exist_ok=True)
                 duckdb.connect(str(raw_abs)).close()
-            except Exception:
-                # Best-effort — if it fails the user gets the clearer
-                # error from dbt's ATTACH on first transform run.
-                pass
+            except (OSError, duckdb.Error) as exc:
+                warn(
+                    f"Could not create the raw database at {escape(str(raw_abs))} ({escape(str(exc))}). "
+                    "The dbt profile attaches it read-only, so `tycoon data transform run` "
+                    "fails until a source run creates it."
+                )
         profiles_data = {
             profile_name: {
                 "target": "dev",
@@ -362,13 +364,41 @@ def _scaffold_dbt_project(
 
     # Generate the _tycoon staging models so users have a working dbt
     # surface over the metadata from the very first run.
-    try:
-        from tycoon.scaffolding.observability_dbt import scaffold_observability_models
+    _scaffold_tycoon_models(dbt_dir)
 
+
+def _ensure_metadata_db(metadata_db: Path) -> None:
+    """Create the metadata DB with its empty schema, warning instead of failing.
+
+    Scaffolding still succeeds without it; the cost is that a dbt profile
+    which ATTACHes the file fails until something creates it.
+    """
+    import duckdb
+
+    from tycoon.observability import ensure_schema
+
+    try:
+        ensure_schema(metadata_db)
+    except (OSError, duckdb.Error) as exc:
+        warn(
+            f"Could not create or open the metadata database at {escape(str(metadata_db))} "
+            f"({escape(str(exc))}). dbt cannot attach it until that is fixed; then run "
+            "`tycoon data observability scaffold` to create it."
+        )
+
+
+def _scaffold_tycoon_models(dbt_dir: Path) -> None:
+    """Write the _tycoon staging models, warning instead of failing."""
+    from tycoon.scaffolding.observability_dbt import scaffold_observability_models
+
+    try:
         scaffold_observability_models(dbt_dir)
-    except Exception:
-        # Best-effort — observability scaffolding shouldn't block project setup.
-        pass
+    except OSError as exc:
+        warn(
+            f"Could not write the _tycoon staging models under {escape(str(dbt_dir / 'models' / '_tycoon'))} "
+            f"({escape(str(exc))}). "
+            "Run `tycoon data observability scaffold` once the cause is fixed."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -607,14 +637,8 @@ def scaffold_from_template(
 
     # Ensure .tycoon/metadata.duckdb exists with the empty observability
     # schema so any dbt profile that ATTACHes it (csv-import does, by
-    # default) doesn't fail on the very first `dbt run`. Best-effort —
-    # observability bookkeeping should never block project setup.
-    try:
-        from tycoon.observability import ensure_schema
-
-        ensure_schema(target / ".tycoon" / "metadata.duckdb")
-    except Exception:
-        pass
+    # default) doesn't fail on the very first `dbt run`.
+    _ensure_metadata_db(target / ".tycoon" / "metadata.duckdb")
 
     # If the template declares dbt_project_dir but doesn't ship one
     # (e.g. nyc-transit), scaffold a fresh blank dbt project so the
@@ -622,13 +646,18 @@ def scaffold_from_template(
     # that ship their own dbt_project/ (csv-import) hit the if-branch
     # below directly.
     try:
-        from tycoon.project import WarehouseType, load_project
-
         proj = load_project(target)
-        if proj is not None:
-            dbt_rel = Path(proj.dbt_project_dir)
-            dbt_abs = dbt_rel if dbt_rel.is_absolute() else target / dbt_rel
-            if not (dbt_abs / "dbt_project.yml").exists():
+    except (OSError, yaml.YAMLError, ValueError) as exc:
+        warn(
+            f"Could not read {escape(str(target / 'tycoon.yml'))} ({escape(str(exc))}), "
+            "so no dbt project was scaffolded."
+        )
+        proj = None
+    if proj is not None:
+        dbt_rel = Path(proj.dbt_project_dir)
+        dbt_abs = dbt_rel if dbt_rel.is_absolute() else target / dbt_rel
+        if not (dbt_abs / "dbt_project.yml").exists():
+            try:
                 _scaffold_dbt_project(
                     dbt_dir=dbt_abs,
                     name=proj.name,
@@ -636,22 +665,26 @@ def scaffold_from_template(
                     warehouse_db_path=proj.database.warehouse,
                     raw_db_path=proj.database.raw,
                     target=target,
+                    ensure_metadata=False,
                 )
-    except Exception:
-        # Best-effort — a missing dbt project should not block init.
-        pass
+            # ValueError: os.path.relpath across two Windows drives.
+            except (OSError, ValueError) as exc:
+                dbt_dir = escape(str(dbt_abs))
+                create_cmd = escape(f"tycoon register dbt --create {shlex.quote(str(dbt_abs))}")
+                # `register dbt --create` refuses a directory that already has a dbt_project.yml.
+                dbt_yml = dbt_abs / "dbt_project.yml"
+                if dbt_yml.exists():
+                    recovery = f"Remove {escape(str(dbt_yml))}, then run `{create_cmd}`."
+                else:
+                    recovery = f"Run `{create_cmd}` once the cause is fixed."
+                warn(f"Could not scaffold the dbt project at {dbt_dir} ({escape(str(exc))}). {recovery}")
 
     # Generate _tycoon staging models if the template ships a dbt project
     # but didn't pre-include them. Idempotent — overwrites the
     # auto-generated files only.
     template_dbt = target / "dbt_project"
     if template_dbt.exists() and (template_dbt / "dbt_project.yml").exists():
-        try:
-            from tycoon.scaffolding.observability_dbt import scaffold_observability_models
-
-            scaffold_observability_models(template_dbt)
-        except Exception:
-            pass
+        _scaffold_tycoon_models(template_dbt)
 
 
 # ---------------------------------------------------------------------------
