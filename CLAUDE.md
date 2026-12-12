@@ -5,6 +5,8 @@ below; this page only points at them.
 
 - **Contributing rules** (PR size cap, title format, issue linkage, code and
   commit conventions, release process): `CONTRIBUTING.md`.
+- **Architecture** (where new code goes, habits to avoid, declaring a
+  departure from a repo convention): `docs/process/architecture.md`.
 - **PR body:** fill in `.github/PULL_REQUEST_TEMPLATE.md`. Tick a checklist
   item only when it is true.
 - **Prose** (docs, issues, PR bodies, changelog, release notes): follow
