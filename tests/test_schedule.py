@@ -1,19 +1,76 @@
 """Tests for local scheduled runs (#48).
 
-Backend tests patch `current_platform` so both launchd and systemd paths run on
-any host, and patch `subprocess.run` so no real launchctl/systemctl is invoked
-— while exercising the real unit-file rendering against a temp HOME.
+Scheduler tests run against a fake host: `sys.platform` picks the launchd or
+systemd backend, `HOME` points at a temp directory, and stub `launchctl`,
+`systemctl` and `tycoon` scripts on `PATH` record their argv. The real
+unit-file rendering and the real `subprocess.run` calls are exercised; only
+the platform's scheduler binaries are fake.
 """
 
 from __future__ import annotations
 
+import os
 import plistlib
-from unittest.mock import MagicMock, patch
+import stat
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
+from tests.fixtures.tycoon_factory import make_tycoon_project
 from tycoon import schedule as sched
 from tycoon.cli import app
+
+_STUB = """#!/bin/sh
+for arg in "$@"; do printf '%s\\t' "$arg"; done >> "{calls}"
+printf '\\n' >> "{calls}"
+if [ -f "{fail}" ]; then cat "{fail}" >&2; exit 1; fi
+"""
+
+
+@dataclass
+class SchedulerHost:
+    """A temp HOME plus stub scheduler binaries that record how they were called."""
+
+    home: Path
+    bin_dir: Path
+
+    @property
+    def tycoon(self) -> str:
+        return str(self.bin_dir / "tycoon")
+
+    def calls(self, tool: str) -> list[list[str]]:
+        log = self.bin_dir / f"{tool}.calls"
+        if not log.exists():
+            return []
+        return [line.split("\t")[:-1] for line in log.read_text().splitlines()]
+
+    def fail(self, tool: str, stderr: str) -> None:
+        (self.bin_dir / f"{tool}.fail").write_text(stderr)
+
+
+@pytest.fixture
+def scheduler_host(tmp_path, monkeypatch) -> Callable[[str], SchedulerHost]:
+    """Return a function that fakes a host running the given `sys.platform`."""
+    if os.name == "nt":
+        pytest.skip("the stub scheduler binaries are POSIX shell scripts")
+    host = SchedulerHost(home=tmp_path / "home", bin_dir=tmp_path / "bin")
+    host.home.mkdir()
+    host.bin_dir.mkdir()
+    for tool in ("launchctl", "systemctl", "tycoon"):
+        stub = host.bin_dir / tool
+        stub.write_text(_STUB.format(calls=host.bin_dir / f"{tool}.calls", fail=host.bin_dir / f"{tool}.fail"))
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("HOME", str(host.home))
+    monkeypatch.setenv("PATH", f"{host.bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    def on(platform: str) -> SchedulerHost:
+        monkeypatch.setattr(sys, "platform", platform)
+        return host
+
+    return on
 
 
 def _spec(tmp_path, **kw):
@@ -96,36 +153,33 @@ class TestRendering:
 
 
 class TestSystemdQuoting:
-    def _exec_start_line(self, tmp_path, args):
-        with patch("tycoon.schedule.tycoon_program", return_value=["/usr/bin/tycoon"]):
+    @pytest.fixture
+    def exec_start(self, tmp_path, scheduler_host) -> Callable[[list[str]], str]:
+        scheduler_host("linux")
+
+        def line(args: list[str]) -> str:
             svc = sched.render_systemd_service(_spec(tmp_path, args=args), home=tmp_path)
-        return next(line for line in svc.splitlines() if line.startswith("ExecStart="))
+            return next(row for row in svc.splitlines() if row.startswith("ExecStart="))
 
-    def test_plain_args_quoted(self, tmp_path):
-        line = self._exec_start_line(tmp_path, ["data", "run-all"])
-        assert line == 'ExecStart="/usr/bin/tycoon" "data" "run-all"'
+        return line
 
-    def test_arg_with_space_stays_one_token(self, tmp_path):
-        line = self._exec_start_line(tmp_path, ["data", "run", "--select", "my model"])
-        assert '"my model"' in line
+    def test_plain_args_quoted(self, exec_start, tmp_path):
+        assert exec_start(["data", "run-all"]) == f'ExecStart="{tmp_path / "bin" / "tycoon"}" "data" "run-all"'
 
-    def test_arg_with_double_quote_escaped(self, tmp_path):
-        line = self._exec_start_line(tmp_path, ['say "hi"'])
-        assert '"say \\"hi\\""' in line
+    def test_arg_with_space_stays_one_token(self, exec_start):
+        assert '"my model"' in exec_start(["data", "run", "--select", "my model"])
 
-    def test_arg_with_backslash_escaped(self, tmp_path):
-        line = self._exec_start_line(tmp_path, ["a\\b"])
-        assert '"a\\\\b"' in line
+    def test_arg_with_double_quote_escaped(self, exec_start):
+        assert '"say \\"hi\\""' in exec_start(['say "hi"'])
 
-    def test_dollar_doubled_against_env_expansion(self):
-        from tycoon.schedule import _systemd_quote
+    def test_arg_with_backslash_escaped(self, exec_start):
+        assert '"a\\\\b"' in exec_start(["a\\b"])
 
-        assert _systemd_quote("a$VAR") == '"a$$VAR"'
+    def test_dollar_doubled_against_env_expansion(self, exec_start):
+        assert '"a$$VAR"' in exec_start(["a$VAR"])
 
-    def test_percent_doubled_against_specifier_expansion(self):
-        from tycoon.schedule import _systemd_quote
-
-        assert _systemd_quote("LIKE '%abc%'") == "\"LIKE '%%abc%%'\""
+    def test_percent_doubled_against_specifier_expansion(self, exec_start):
+        assert "\"LIKE '%%abc%%'\"" in exec_start(["LIKE '%abc%'"])
 
 
 class TestControlCharRejection:
@@ -133,27 +187,21 @@ class TestControlCharRejection:
 
     @pytest.mark.parametrize("plat", ["linux", "darwin"])
     @pytest.mark.parametrize("evil", ["run\nExecStartPre=/bin/evil", "run\rx", "run\0x"])
-    def test_control_char_in_arg_raises_before_writing(self, tmp_path, plat, evil):
-        spec = _spec(tmp_path, args=["data", evil])
-        with (
-            patch("tycoon.schedule.current_platform", return_value=plat),
-            patch("tycoon.schedule.subprocess.run", return_value=MagicMock(returncode=0)) as run,
-        ):
-            with pytest.raises(sched.ScheduleError, match="must not contain"):
-                sched.add(spec, home=tmp_path)
-        run.assert_not_called()
-        assert not sched.systemd_user_dir(tmp_path).exists()
-        assert not sched.launch_agents_dir(tmp_path).exists()
+    def test_control_char_in_arg_raises_before_writing(self, tmp_path, scheduler_host, plat, evil):
+        host = scheduler_host(plat)
+        with pytest.raises(sched.ScheduleError, match="must not contain"):
+            sched.add(_spec(tmp_path, args=["data", evil]), home=host.home)
+        assert host.calls("launchctl") == []
+        assert host.calls("systemctl") == []
+        assert not sched.systemd_user_dir(host.home).exists()
+        assert not sched.launch_agents_dir(host.home).exists()
 
-    def test_newline_in_project_root_raises(self, tmp_path):
+    def test_newline_in_project_root_raises(self, tmp_path, scheduler_host):
+        host = scheduler_host("linux")
         spec = _spec(tmp_path, project_root=tmp_path / "pro\nj\nExecStart=/bin/evil")
-        with (
-            patch("tycoon.schedule.current_platform", return_value="linux"),
-            patch("tycoon.schedule.subprocess.run", return_value=MagicMock(returncode=0)),
-        ):
-            with pytest.raises(sched.ScheduleError, match="must not contain"):
-                sched.add(spec, home=tmp_path)
-        assert not sched.systemd_user_dir(tmp_path).exists()
+        with pytest.raises(sched.ScheduleError, match="must not contain"):
+            sched.add(spec, home=host.home)
+        assert not sched.systemd_user_dir(host.home).exists()
 
     def test_launchd_rendering_untouched_by_quoting(self, tmp_path):
         # plistlib already escapes everything — args must round-trip verbatim,
@@ -169,56 +217,43 @@ class TestControlCharRejection:
 
 
 class TestLaunchdBackend:
-    def test_add_writes_plist_and_loads(self, tmp_path):
-        with (
-            patch("tycoon.schedule.current_platform", return_value="darwin"),
-            patch("tycoon.schedule.subprocess.run", return_value=MagicMock(returncode=0)) as run,
-        ):
-            msg = sched.add(_spec(tmp_path), home=tmp_path)
+    def test_add_writes_plist_and_loads(self, tmp_path, scheduler_host):
+        host = scheduler_host("darwin")
+        msg = sched.add(_spec(tmp_path), home=host.home)
 
-        plist = sched.launchd_plist_path("daily-refresh", tmp_path)
+        plist = sched.launchd_plist_path("daily-refresh", host.home)
         assert plist.exists()
-        assert sched.log_dir("daily-refresh", tmp_path).exists()
+        assert sched.log_dir("daily-refresh", host.home).exists()
         assert "launchd" in msg
-        # launchctl load was invoked.
-        loaded = [c.args[0] for c in run.call_args_list if "load" in c.args[0]]
-        assert loaded
+        assert host.calls("launchctl") == [["unload", str(plist)], ["load", str(plist)]]
 
-    def test_list_globs_managed_plists(self, tmp_path):
-        with (
-            patch("tycoon.schedule.current_platform", return_value="darwin"),
-            patch("tycoon.schedule.subprocess.run", return_value=MagicMock(returncode=0)),
-        ):
-            sched.add(_spec(tmp_path, name="a"), home=tmp_path)
-            sched.add(_spec(tmp_path, name="b"), home=tmp_path)
-            # An unrelated plist must not show up.
-            (sched.launch_agents_dir(tmp_path) / "com.other.thing.plist").write_text("x")
-            names = sched.list_schedules(home=tmp_path)
-        assert names == ["a", "b"]
+    def test_list_globs_managed_plists(self, tmp_path, scheduler_host):
+        host = scheduler_host("darwin")
+        sched.add(_spec(tmp_path, name="a"), home=host.home)
+        sched.add(_spec(tmp_path, name="b"), home=host.home)
+        # An unrelated plist must not show up.
+        (sched.launch_agents_dir(host.home) / "com.other.thing.plist").write_text("x")
+        assert sched.list_schedules(home=host.home) == ["a", "b"]
 
-    def test_remove_unloads_and_deletes(self, tmp_path):
-        with (
-            patch("tycoon.schedule.current_platform", return_value="darwin"),
-            patch("tycoon.schedule.subprocess.run", return_value=MagicMock(returncode=0)),
-        ):
-            sched.add(_spec(tmp_path), home=tmp_path)
-            plist = sched.launchd_plist_path("daily-refresh", tmp_path)
-            assert plist.exists()
-            sched.remove("daily-refresh", home=tmp_path)
-            assert not plist.exists()
+    def test_remove_unloads_and_deletes(self, tmp_path, scheduler_host):
+        host = scheduler_host("darwin")
+        sched.add(_spec(tmp_path), home=host.home)
+        plist = sched.launchd_plist_path("daily-refresh", host.home)
+        assert plist.exists()
+        sched.remove("daily-refresh", home=host.home)
+        assert not plist.exists()
+        assert host.calls("launchctl")[-1] == ["unload", str(plist)]
 
-    def test_remove_missing_raises(self, tmp_path):
-        with patch("tycoon.schedule.current_platform", return_value="darwin"):
-            with pytest.raises(sched.ScheduleError):
-                sched.remove("ghost", home=tmp_path)
+    def test_remove_missing_raises(self, scheduler_host):
+        host = scheduler_host("darwin")
+        with pytest.raises(sched.ScheduleError):
+            sched.remove("ghost", home=host.home)
 
-    def test_add_scheduler_failure_raises(self, tmp_path):
-        with (
-            patch("tycoon.schedule.current_platform", return_value="darwin"),
-            patch("tycoon.schedule.subprocess.run", return_value=MagicMock(returncode=1, stderr="boom", stdout="")),
-        ):
-            with pytest.raises(sched.ScheduleError):
-                sched.add(_spec(tmp_path), home=tmp_path)
+    def test_add_scheduler_failure_raises(self, tmp_path, scheduler_host):
+        host = scheduler_host("darwin")
+        host.fail("launchctl", "boom")
+        with pytest.raises(sched.ScheduleError, match="boom"):
+            sched.add(_spec(tmp_path), home=host.home)
 
 
 # ---------------------------------------------------------------------------
@@ -227,27 +262,23 @@ class TestLaunchdBackend:
 
 
 class TestSystemdBackend:
-    def test_add_writes_timer_and_service(self, tmp_path):
-        with (
-            patch("tycoon.schedule.current_platform", return_value="linux"),
-            patch("tycoon.schedule.subprocess.run", return_value=MagicMock(returncode=0)) as run,
-        ):
-            sched.add(_spec(tmp_path), home=tmp_path)
-        unit_dir = sched.systemd_user_dir(tmp_path)
+    def test_add_writes_timer_and_service(self, tmp_path, scheduler_host):
+        host = scheduler_host("linux")
+        sched.add(_spec(tmp_path), home=host.home)
+        unit_dir = sched.systemd_user_dir(host.home)
         assert (unit_dir / "tycoon-daily-refresh.timer").exists()
         assert (unit_dir / "tycoon-daily-refresh.service").exists()
-        enabled = [c.args[0] for c in run.call_args_list if "enable" in c.args[0]]
-        assert enabled
+        assert host.calls("systemctl") == [
+            ["--user", "daemon-reload"],
+            ["--user", "enable", "--now", "tycoon-daily-refresh.timer"],
+        ]
 
-    def test_list_and_remove_round_trip(self, tmp_path):
-        with (
-            patch("tycoon.schedule.current_platform", return_value="linux"),
-            patch("tycoon.schedule.subprocess.run", return_value=MagicMock(returncode=0)),
-        ):
-            sched.add(_spec(tmp_path), home=tmp_path)
-            assert sched.list_schedules(home=tmp_path) == ["daily-refresh"]
-            sched.remove("daily-refresh", home=tmp_path)
-            assert sched.list_schedules(home=tmp_path) == []
+    def test_list_and_remove_round_trip(self, tmp_path, scheduler_host):
+        host = scheduler_host("linux")
+        sched.add(_spec(tmp_path), home=host.home)
+        assert sched.list_schedules(home=host.home) == ["daily-refresh"]
+        sched.remove("daily-refresh", home=host.home)
+        assert sched.list_schedules(home=host.home) == []
 
 
 # ---------------------------------------------------------------------------
@@ -255,10 +286,10 @@ class TestSystemdBackend:
 # ---------------------------------------------------------------------------
 
 
-def test_unsupported_platform_errors(tmp_path):
-    with patch("tycoon.schedule.current_platform", return_value="win32"):
-        with pytest.raises(sched.ScheduleError, match="Windows"):
-            sched.add(_spec(tmp_path), home=tmp_path)
+def test_unsupported_platform_errors(tmp_path, scheduler_host):
+    host = scheduler_host("win32")
+    with pytest.raises(sched.ScheduleError, match="Windows"):
+        sched.add(_spec(tmp_path), home=host.home)
 
 
 # ---------------------------------------------------------------------------
@@ -266,76 +297,105 @@ def test_unsupported_platform_errors(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def project(tmp_path, monkeypatch) -> Path:
+    root = make_tycoon_project(tmp_path / "proj", with_manifest=False, with_metadata=False)
+    monkeypatch.chdir(root)
+    return root
+
+
+def _installed_plist(host: SchedulerHost, name: str) -> dict:
+    return plistlib.loads(sched.launchd_plist_path(name, host.home).read_bytes())
+
+
 class TestScheduleCommand:
-    def _bind(self, tmp_path, monkeypatch):
-        (tmp_path / "tycoon.yml").write_text(
-            "name: t\nversion: 0.1.0\n"
-            "database:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\n"
-            "sources: {}\n"
-        )
-        (tmp_path / "pyproject.toml").write_text('[project]\nname = "t"\n')
-        from tycoon.commands import schedule as sched_cmd
-        from tycoon.config import TycoonConfig
-
-        monkeypatch.setattr(sched_cmd, "config", TycoonConfig(project_root=tmp_path))
-
     def test_add_requires_project(self, cli_runner, tmp_path, monkeypatch):
-        # Bind config to an empty dir with no tycoon.yml.
-        from tycoon.commands import schedule as sched_cmd
-        from tycoon.config import TycoonConfig
-
         empty = tmp_path / "empty"
         empty.mkdir()
-        monkeypatch.setattr(sched_cmd, "config", TycoonConfig(project_root=empty))
+        monkeypatch.chdir(empty)
         result = cli_runner.invoke(app, ["schedule", "add", "daily-refresh"])
         assert result.exit_code == 1
         assert "tycoon init" in (result.stderr or result.output)
 
-    def test_add_bad_cadence_exits_2(self, cli_runner, tmp_path, monkeypatch):
-        self._bind(tmp_path, monkeypatch)
+    def test_add_bad_cadence_exits_2(self, cli_runner, project):
         result = cli_runner.invoke(app, ["schedule", "add", "x", "--cadence", "monthly"])
         assert result.exit_code == 2
 
-    def test_add_bad_time_exits_2(self, cli_runner, tmp_path, monkeypatch):
-        self._bind(tmp_path, monkeypatch)
+    def test_add_bad_time_exits_2(self, cli_runner, project):
         result = cli_runner.invoke(app, ["schedule", "add", "x", "--at", "9pm"])
         assert result.exit_code == 2
 
-    def test_add_happy_path(self, cli_runner, tmp_path, monkeypatch):
-        self._bind(tmp_path, monkeypatch)
-        with (
-            patch("tycoon.schedule.list_schedules", return_value=[]),
-            patch("tycoon.schedule.add", return_value="Scheduled 'nightly' via launchd.") as add,
-        ):
-            result = cli_runner.invoke(
-                app,
-                ["schedule", "add", "nightly", "--command", "data run-all", "--at", "02:15", "--notify"],
-            )
+    def test_add_happy_path(self, cli_runner, project, scheduler_host):
+        host = scheduler_host("darwin")
+        result = cli_runner.invoke(
+            app,
+            ["schedule", "add", "nightly", "--command", "data run-all", "--at", "02:15", "--notify"],
+        )
         assert result.exit_code == 0, result.output
-        spec = add.call_args.args[0]
-        assert spec.name == "nightly"
-        assert spec.hour == 2 and spec.minute == 15
-        assert "--notify" in spec.args
+        plist = _installed_plist(host, "nightly")
+        assert plist["ProgramArguments"] == [host.tycoon, "data", "run-all", "--notify"]
+        assert plist["StartCalendarInterval"] == {"Hour": 2, "Minute": 15}
+        assert Path(plist["WorkingDirectory"]).resolve() == project.resolve()
+        assert ["load", str(sched.launchd_plist_path("nightly", host.home))] in host.calls("launchctl")
 
-    def test_add_duplicate_without_force_exits_1(self, cli_runner, tmp_path, monkeypatch):
-        self._bind(tmp_path, monkeypatch)
-        with patch("tycoon.schedule.list_schedules", return_value=["nightly"]):
-            result = cli_runner.invoke(app, ["schedule", "add", "nightly"])
+    def test_add_from_a_subdirectory_runs_in_the_project_root(self, cli_runner, project, monkeypatch, scheduler_host):
+        host = scheduler_host("darwin")
+        (project / "dbt").mkdir(exist_ok=True)
+        monkeypatch.chdir(project / "dbt")
+        result = cli_runner.invoke(app, ["schedule", "add", "nightly"])
+        assert result.exit_code == 0, result.output
+        assert Path(_installed_plist(host, "nightly")["WorkingDirectory"]).resolve() == project.resolve()
+
+    def test_add_on_linux_enables_a_systemd_timer(self, cli_runner, project, scheduler_host):
+        host = scheduler_host("linux")
+        result = cli_runner.invoke(app, ["schedule", "add", "nightly"])
+        assert result.exit_code == 0, result.output
+        assert ["--user", "enable", "--now", "tycoon-nightly.timer"] in host.calls("systemctl")
+
+    def test_add_duplicate_without_force_exits_1(self, cli_runner, project, scheduler_host):
+        scheduler_host("darwin")
+        assert cli_runner.invoke(app, ["schedule", "add", "nightly"]).exit_code == 0
+        result = cli_runner.invoke(app, ["schedule", "add", "nightly"])
         assert result.exit_code == 1
         assert "--force" in (result.stderr or result.output)
+        assert cli_runner.invoke(app, ["schedule", "add", "nightly", "--force"]).exit_code == 0
 
-    def test_list_empty(self, cli_runner, tmp_path, monkeypatch):
-        self._bind(tmp_path, monkeypatch)
-        with patch("tycoon.schedule.list_schedules", return_value=[]):
-            result = cli_runner.invoke(app, ["schedule", "list"])
+    def test_list_empty(self, cli_runner, project, scheduler_host):
+        scheduler_host("darwin")
+        result = cli_runner.invoke(app, ["schedule", "list"])
         assert result.exit_code == 0
         assert "No tycoon schedules" in result.output
 
-    def test_status_missing_exits_1(self, cli_runner, tmp_path, monkeypatch):
-        self._bind(tmp_path, monkeypatch)
-        with patch("tycoon.schedule.list_schedules", return_value=[]):
-            result = cli_runner.invoke(app, ["schedule", "status", "ghost"])
+    def test_list_shows_installed(self, cli_runner, project, scheduler_host):
+        scheduler_host("darwin")
+        cli_runner.invoke(app, ["schedule", "add", "nightly"])
+        result = cli_runner.invoke(app, ["schedule", "list"])
+        assert result.exit_code == 0
+        assert "nightly" in result.output
+
+    def test_status_missing_exits_1(self, cli_runner, project, scheduler_host):
+        scheduler_host("darwin")
+        result = cli_runner.invoke(app, ["schedule", "status", "ghost"])
         assert result.exit_code == 1
+
+    def test_add_from_a_project_without_schema_version(self, cli_runner, tmp_path, monkeypatch, scheduler_host):
+        """A tycoon.yml written by tycoon 0.1.x (no schema_version, metadata or stack) still schedules."""
+        root = tmp_path / "legacy"
+        root.mkdir()
+        legacy_yml = (
+            "name: legacy\nversion: 0.1.0\n"
+            "database:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\n"
+            "sources: {}\n"
+        )
+        (root / "tycoon.yml").write_text(legacy_yml)
+        monkeypatch.chdir(root)
+        host = scheduler_host("darwin")
+
+        result = cli_runner.invoke(app, ["schedule", "add", "nightly"])
+
+        assert result.exit_code == 0, result.output
+        assert Path(_installed_plist(host, "nightly")["WorkingDirectory"]).resolve() == root.resolve()
+        assert (root / "tycoon.yml").read_text() == legacy_yml
 
 
 # ---------------------------------------------------------------------------
@@ -344,19 +404,21 @@ class TestScheduleCommand:
 
 
 class TestDoctorSchedulesRow:
-    def test_reports_count(self, capsys):
+    def test_reports_count(self, capsys, tmp_path, scheduler_host):
         from tycoon.commands import doctor
 
-        with patch("tycoon.schedule.list_schedules", return_value=["a", "b"]):
-            doctor._check_schedules()
+        host = scheduler_host("darwin")
+        sched.add(_spec(tmp_path, name="a"), home=host.home)
+        sched.add(_spec(tmp_path, name="b"), home=host.home)
+        doctor._check_schedules()
         out = capsys.readouterr().out
         assert "2 installed" in out
 
-    def test_reports_none(self, capsys):
+    def test_reports_none(self, capsys, scheduler_host):
         from tycoon.commands import doctor
 
-        with patch("tycoon.schedule.list_schedules", return_value=[]):
-            doctor._check_schedules()
+        scheduler_host("darwin")
+        doctor._check_schedules()
         out = capsys.readouterr().out
         assert "none installed" in out
 
@@ -364,55 +426,24 @@ class TestDoctorSchedulesRow:
 class TestAddCommandPrefixStrip:
     """The `add` CLI command should tolerate a redundant leading `tycoon`."""
 
-    def test_strips_leading_tycoon_from_command(self, cli_runner, tmp_path):
-        captured = {}
-
-        def fake_add(spec, **_kwargs):
-            captured["args"] = spec.args
-            return "installed"
-
-        with (
-            patch("tycoon.commands.schedule.config") as cfg,
-            patch("tycoon.commands.schedule.sched.list_schedules", return_value=[]),
-            patch("tycoon.commands.schedule.sched.add", side_effect=fake_add),
-        ):
-            cfg.has_project_file = True
-            cfg.root = tmp_path
-            result = cli_runner.invoke(app, ["schedule", "add", "daily-refresh", "--command", "tycoon data run-all"])
-
+    def test_strips_leading_tycoon_from_command(self, cli_runner, project, scheduler_host):
+        host = scheduler_host("darwin")
+        result = cli_runner.invoke(app, ["schedule", "add", "daily-refresh", "--command", "tycoon data run-all"])
         assert result.exit_code == 0, result.output
-        assert captured["args"] == ["data", "run-all"]
+        assert _installed_plist(host, "daily-refresh")["ProgramArguments"] == [host.tycoon, "data", "run-all"]
 
-    def test_empty_command_after_strip_exits_2(self, cli_runner, tmp_path):
+    def test_empty_command_after_strip_exits_2(self, cli_runner, project, scheduler_host):
         # "--command tycoon" strips to [] — must be rejected, not scheduled as
         # a bare `tycoon` that just prints help on a timer.
-        with (
-            patch("tycoon.commands.schedule.config") as cfg,
-            patch("tycoon.commands.schedule.sched.list_schedules", return_value=[]),
-            patch("tycoon.commands.schedule.sched.add") as add,
-        ):
-            cfg.has_project_file = True
-            cfg.root = tmp_path
-            result = cli_runner.invoke(app, ["schedule", "add", "daily-refresh", "--command", "tycoon"])
+        host = scheduler_host("darwin")
+        result = cli_runner.invoke(app, ["schedule", "add", "daily-refresh", "--command", "tycoon"])
         assert result.exit_code == 2, result.output
         assert "cannot be empty" in (result.stderr or result.output)
-        add.assert_not_called()
+        assert host.calls("launchctl") == []
+        assert not sched.launchd_plist_path("daily-refresh", host.home).exists()
 
-    def test_keeps_command_without_tycoon_prefix(self, cli_runner, tmp_path):
-        captured = {}
-
-        def fake_add(spec, **_kwargs):
-            captured["args"] = spec.args
-            return "installed"
-
-        with (
-            patch("tycoon.commands.schedule.config") as cfg,
-            patch("tycoon.commands.schedule.sched.list_schedules", return_value=[]),
-            patch("tycoon.commands.schedule.sched.add", side_effect=fake_add),
-        ):
-            cfg.has_project_file = True
-            cfg.root = tmp_path
-            result = cli_runner.invoke(app, ["schedule", "add", "daily-refresh", "--command", "data run-all"])
-
+    def test_keeps_command_without_tycoon_prefix(self, cli_runner, project, scheduler_host):
+        host = scheduler_host("darwin")
+        result = cli_runner.invoke(app, ["schedule", "add", "daily-refresh", "--command", "data run-all"])
         assert result.exit_code == 0, result.output
-        assert captured["args"] == ["data", "run-all"]
+        assert _installed_plist(host, "daily-refresh")["ProgramArguments"] == [host.tycoon, "data", "run-all"]
