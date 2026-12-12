@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
 import yaml
+from dbt.contracts.project import BANNED_PROJECT_NAMES, Project as DbtProject
 
 from tycoon.cli import app
 from tycoon.project import SCHEMA_VERSION, load_project
@@ -75,6 +77,26 @@ class TestBlankScaffold:
         assert dbt_dir.is_dir()
         assert (dbt_dir / "dbt_project.yml").exists()
         assert (dbt_dir / "profiles.yml").exists()
+
+    @pytest.mark.parametrize(
+        ("name", "dbt_name"),
+        [("NYC Demo", "NYC_Demo"), ("123", "_123"), ("rc.demo", "rc_demo")],
+    )
+    def test_dbt_name_is_valid_without_renaming_tycoon_project(self, tmp_path, monkeypatch, name, dbt_name):
+        monkeypatch.chdir(tmp_path)
+        scaffold_blank_project(tmp_path, name)
+
+        project = load_project(tmp_path)
+        assert project is not None
+        assert project.name == name
+        dbt_dir = tmp_path / project.dbt_project_dir
+        dbt_project = yaml.safe_load((dbt_dir / "dbt_project.yml").read_text())
+        DbtProject.validate(dbt_project)
+        assert dbt_project["name"] == dbt_name
+        assert re.fullmatch(r"[^\d\W]\w*", dbt_project["name"])
+        assert dbt_project["profile"] == dbt_name
+        profiles = yaml.safe_load((dbt_dir / "profiles.yml").read_text())
+        assert dbt_name in profiles
 
     def test_creates_gitignore(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -323,6 +345,117 @@ class TestTemplateScaffold:
         assert data["schema_version"] == SCHEMA_VERSION
         assert data["version"] == "0.1.0"
         assert "metadata" in data
+
+    def test_template_scaffold_honours_name_flag(self, cli_runner, tmp_path, monkeypatch):
+        """--name overrides the template's name in tycoon.yml (#441)."""
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["init", "--template", "csv-import", "--name", "rc-demo", "--no-venv"])
+        assert result.exit_code == 0
+        data = yaml.safe_load((tmp_path / "tycoon.yml").read_text())
+        assert data["name"] == "rc-demo"
+
+    def test_template_rename_keeps_rest_of_file(self, tmp_path, monkeypatch):
+        """Renaming changes the name line only; comments and layout survive (#441)."""
+        monkeypatch.chdir(tmp_path)
+        from tycoon.scaffolding.templates import scaffold_from_template
+
+        other = tmp_path / "other"
+        other.mkdir()
+        scaffold_from_template(other, "nyc-transit")
+        scaffold_from_template(tmp_path, "nyc-transit", project_name="my-nyc")
+
+        renamed = (tmp_path / "tycoon.yml").read_text().splitlines()
+        original = (other / "tycoon.yml").read_text().splitlines()
+        assert renamed[0] == "name: my-nyc"
+        assert renamed[1:] == original[1:]
+
+    @pytest.mark.parametrize(
+        ("name", "dbt_name"),
+        [
+            ("yes", "yes"),
+            ("no", "no"),
+            ("on", "on"),
+            ("off", "off"),
+            ("123", "_123"),
+            ("null", "null"),
+            ("#x", "_x"),
+            ("a: b", "a__b"),
+            ("{{ owner }}", "___owner___"),
+            ("NYC Demo", "NYC_Demo"),
+            ("rc.demo", "rc_demo"),
+            ("rc-demo", "rc_demo"),
+            (" ", "_"),
+            ("!!!", "___"),
+            ("../outside", "___outside"),
+            ("a\n\x00b", "a__b"),
+            ("café", "café"),
+            ("東京", "東京"),
+            ("e\u0301", "e_"),
+            ("🙂", "_"),
+            ("１２３demo", "_１２３demo"),
+            ("١٢٣demo", "_١٢٣demo"),
+            ("²demo", "²demo"),
+            ("dbt", "_dbt"),
+            ("dbt_duckdb", "_dbt_duckdb"),
+            pytest.param("a" * 4096, "a" * 4096, id="long-name"),
+            *[(reserved, f"_{reserved}") for reserved in sorted(BANNED_PROJECT_NAMES)],
+        ],
+    )
+    def test_template_name_written_literally(self, cli_runner, tmp_path, monkeypatch, name, dbt_name):
+        """A --name YAML or the template engine would reinterpret loads back unchanged."""
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(
+            app,
+            ["init", "--template", "github-analytics", "--name", name, "--no-venv"]
+            + ["--param", "owner=octocat", "--param", "repo=hello"],
+        )
+        assert result.exit_code == 0, result.stdout
+        project = load_project(tmp_path)
+        assert project is not None
+        assert project.name == name
+        dbt_dir = tmp_path / project.dbt_project_dir
+        dbt_project = yaml.safe_load((dbt_dir / "dbt_project.yml").read_text())
+        DbtProject.validate(dbt_project)
+        assert dbt_project["name"] == dbt_name
+        assert re.fullmatch(r"[^\d\W]\w*", dbt_project["name"])
+        assert dbt_project["profile"] == dbt_name
+        profiles = yaml.safe_load((dbt_dir / "profiles.yml").read_text())
+        assert dbt_name in profiles
+
+    def test_template_empty_name_keeps_template_name(self, cli_runner, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["init", "--template", "csv-import", "--name", "", "--no-venv"])
+        assert result.exit_code == 0
+        data = yaml.safe_load((tmp_path / "tycoon.yml").read_text())
+        assert data["name"] == "csv-import"
+
+
+class TestSetProjectName:
+    """``set_project_name`` edits tycoon.yml in place (#441)."""
+
+    def test_missing_file_is_a_no_op(self, tmp_path):
+        from tycoon.project import set_project_name
+
+        set_project_name(tmp_path, "x")
+        assert not (tmp_path / "tycoon.yml").exists()
+
+    def test_non_mapping_file_left_untouched(self, tmp_path):
+        from tycoon.project import set_project_name
+
+        (tmp_path / "tycoon.yml").write_text("- a\n- b\n")
+        set_project_name(tmp_path, "x")
+        assert (tmp_path / "tycoon.yml").read_text() == "- a\n- b\n"
+
+    def test_plain_name_stays_unquoted(self, tmp_path):
+        from tycoon.project import set_project_name
+
+        (tmp_path / "tycoon.yml").write_text("# header\nname: old  # inline\nversion: 0.1.0\n")
+        set_project_name(tmp_path, "rc-demo")
+        lines = (tmp_path / "tycoon.yml").read_text().splitlines()
+        # ruamel may shift an inline comment's column; the comment itself stays.
+        assert lines[0] == "# header"
+        assert lines[1].split() == ["name:", "rc-demo", "#", "inline"]
+        assert lines[2] == "version: 0.1.0"
 
 
 class TestInitRefusesOverwrite:

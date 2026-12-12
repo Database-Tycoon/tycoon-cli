@@ -8,13 +8,14 @@ named template.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path
 
 import typer
 import yaml
 
-from tycoon.project import SCHEMA_VERSION, StackConfig, migrate_project
+from tycoon.project import SCHEMA_VERSION, StackConfig, migrate_project, set_project_name
 from tycoon.utils.console import info, success, warn
 
 
@@ -266,10 +267,21 @@ def _scaffold_dbt_project(
     target: Path,
 ) -> None:
     """Write dbt_project.yml + profiles.yml into ``dbt_dir``."""
+    from dbt.contracts.project import BANNED_PROJECT_NAMES
+
     from tycoon.project import WarehouseType
 
     dbt_dir.mkdir(parents=True, exist_ok=True)
-    profile_name = name.replace("-", "_")
+    # dbt identifiers allow word characters, cannot start with a digit,
+    # and must not shadow dbt's reserved context names.
+    # Keep the original project name in tycoon.yml; normalize only for dbt.
+    profile_name = re.sub(r"\W", "_", name) or "_"
+    if re.match(r"\d", profile_name):
+        profile_name = f"_{profile_name}"
+    # The generated profiles use DuckDB (also for MotherDuck), whose bundled
+    # packages must have distinct names from the user's project.
+    if profile_name in BANNED_PROJECT_NAMES or profile_name in {"dbt", "dbt_duckdb"}:
+        profile_name = f"_{profile_name}"
 
     (dbt_dir / "dbt_project.yml").write_text(
         yaml.dump(
@@ -537,6 +549,7 @@ def scaffold_from_template(
     target: Path,
     template_name: str,
     parameters: dict[str, str] | None = None,
+    project_name: str | None = None,
 ) -> None:
     """Copy a template into the target directory.
 
@@ -551,6 +564,9 @@ def scaffold_from_template(
     interactively. ``{{ name }}`` placeholders in text files with
     allowlisted suffixes (``.yml/.yaml/.sql/.md/.txt``) are then replaced
     with the resolved values.
+
+    ``project_name``, when given, replaces the template's ``name:`` in the
+    copied ``tycoon.yml``. When omitted, the template's own name is kept.
     """
     template_path = get_template_path(template_name)
 
@@ -561,10 +577,12 @@ def scaffold_from_template(
     # Copy tycoon.yml
     src_yml = template_path / "tycoon.yml"
     dst_yml = target / "tycoon.yml"
+    created_yml = False
     if dst_yml.exists():
         warn("tycoon.yml already exists, skipping")
     else:
         shutil.copy2(src_yml, dst_yml)
+        created_yml = True
         # Stamp schema_version (and metadata: defaults) via migrate_project,
         # which round-trips through ruamel.yaml — the template's comments and
         # blank-line separators survive, unlike a yaml.safe_load/dump pass.
@@ -593,6 +611,12 @@ def scaffold_from_template(
 
     # Substitute parameters across everything we just copied.
     _substitute_tree(target, resolved_params)
+
+    # --name overrides the template's own name (#441); without it the
+    # template's name stands. Applied after substitution so the user's
+    # name is written literally, never expanded as a {{ placeholder }}.
+    if created_yml and project_name:
+        set_project_name(target, project_name)
 
     # data/
     (target / "data").mkdir(parents=True, exist_ok=True)

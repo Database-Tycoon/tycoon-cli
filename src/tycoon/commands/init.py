@@ -591,7 +591,7 @@ def init_cmd(
         typer.Option(
             "--name",
             "-n",
-            help="Project name (defaults to current directory name).",
+            help="Project name (defaults to the template's name, or the current directory name without a template).",
         ),
     ] = None,
     list_templates_flag: Annotated[
@@ -688,7 +688,7 @@ def init_cmd(
     if template:
         parameters = _parse_param_pairs(param or [])
         try:
-            scaffold_from_template(target, template, parameters=parameters)
+            scaffold_from_template(target, template, parameters=parameters, project_name=name)
         except FileNotFoundError as exc:
             error(str(exc))
             raise typer.Exit(1)

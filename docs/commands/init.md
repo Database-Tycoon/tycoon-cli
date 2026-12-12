@@ -9,7 +9,7 @@ tycoon init [OPTIONS]
 
 Options:
   -t, --template TEXT      Template name to scaffold from
-  -n, --name TEXT          Project name (default: current directory name)
+  -n, --name TEXT          Project name (default: template name or current directory name)
   --list-templates         List available templates and exit
   -p, --param TEXT         Template parameter in 'name=value' form (repeatable)
   --upgrade                Migrate tycoon.yml to the current schema version, add
@@ -87,7 +87,7 @@ Placeholders use `{{ name }}` / `{{ owner }}` syntax in any `.yml`, `.yaml`, `.s
 
 ## Picking a project name
 
-The default is the current directory name. Override with `--name`:
+With a template, the project keeps the template's name unless you pass `--name`. Without a template, the default is the current directory name. Override with `--name`:
 
 ```bash
 tycoon init --template csv-import --name my-analytics
