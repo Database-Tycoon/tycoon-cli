@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 from datetime import UTC
+from pathlib import Path
 
 import pytest
 
@@ -22,60 +26,82 @@ class TestDoctorCommand:
         assert result.exit_code == 0
 
 
-class TestMotherDuckAuthProbe:
-    """Regression coverage for issue #3: doctor must recognize OAuth, not
-    only the MOTHERDUCK_TOKEN env var."""
+class TestMotherDuckAuth:
+    """`tycoon doctor` accepts a MotherDuck token only where the commands do (#490).
 
-    def test_env_token_wins(self, monkeypatch, capsys):
-        from tycoon.commands import doctor
+    Doctor reads the project from the working directory when it starts, so each
+    test runs the installed `tycoon` binary in a real project directory, with
+    `HOME` pointed at a temporary directory and both token variables cleared.
+    Doctor never connects to MotherDuck, so no test here reaches it.
+    """
 
-        monkeypatch.setenv("MOTHERDUCK_TOKEN", "fake-token")
-        doctor._check_motherduck_auth()
-        out = capsys.readouterr().out
-        assert "token (env" in out
+    @pytest.fixture
+    def run_doctor(self, tmp_path: Path):
+        binary = shutil.which("tycoon")
+        if not binary:
+            pytest.skip("`tycoon` binary not on PATH. Run via `uv run pytest`.")
+        home = tmp_path / "home"
+        home.mkdir()
+        project = tmp_path / "project"
+        project.mkdir()
 
-    def test_oauth_cache_detected(self, monkeypatch, tmp_path, capsys):
-        from tycoon.commands import doctor
+        def run(warehouse: str = "md:analytics", **token_env: str) -> str:
+            (project / "tycoon.yml").write_text(
+                "name: cloud-demo\n"
+                "stack:\n"
+                "  warehouse: motherduck\n"
+                "  transformation: none\n"
+                "  bi: none\n"
+                "database:\n"
+                f"  warehouse: {warehouse}\n"
+            )
+            env = {k: v for k, v in os.environ.items() if k.lower() != "motherduck_token"}
+            env.update(HOME=str(home), COLUMNS="400", **token_env)
+            result = subprocess.run(
+                [binary, "doctor"], cwd=project, env=env, capture_output=True, text=True, timeout=120, check=False
+            )
+            assert "Traceback" not in result.stdout + result.stderr
+            return " ".join((result.stdout + result.stderr).split())
 
-        fake_cache = tmp_path / "stored_tokens"
-        fake_cache.write_text("not-empty")
-        monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
-        monkeypatch.setattr(
-            doctor,
-            "_MOTHERDUCK_CACHE_CANDIDATES",
-            (fake_cache,),
-        )
-        doctor._check_motherduck_auth()
-        out = capsys.readouterr().out
-        assert "OAuth" in out
+        run.home = home
+        return run
 
-    def test_no_auth_errors_out(self, monkeypatch, tmp_path, capsys):
-        from tycoon.commands import doctor
+    def cache_sign_in(self, home: Path, relative: str, content: str = "stored-token\n") -> None:
+        path = home / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
 
-        monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
-        monkeypatch.setattr(
-            doctor,
-            "_MOTHERDUCK_CACHE_CANDIDATES",
-            (tmp_path / "does_not_exist",),
-        )
-        doctor._check_motherduck_auth()
-        captured = capsys.readouterr()
-        assert "not configured" in (captured.out + captured.err)
+    @pytest.mark.parametrize("name", ["MOTHERDUCK_TOKEN", "motherduck_token"])
+    def test_token_in_either_environment_variable(self, run_doctor, name):
+        self.cache_sign_in(run_doctor.home, ".duckdb/motherduck_token")
+        out = run_doctor(**{name: "env-token"})
+        assert "MotherDuck auth: token (env)." in out
+        assert "no token" not in out
 
-    def test_empty_cache_file_not_counted(self, monkeypatch, tmp_path, capsys):
-        from tycoon.commands import doctor
+    def test_token_in_the_connection_string(self, run_doctor):
+        out = run_doctor(warehouse="md:analytics?motherduck_token=abc")
+        assert "MotherDuck auth: token (connection string)." in out
 
-        empty = tmp_path / "stored_tokens"
-        empty.touch()
-        monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
-        monkeypatch.setattr(
-            doctor,
-            "_MOTHERDUCK_CACHE_CANDIDATES",
-            (empty,),
-        )
-        doctor._check_motherduck_auth()
-        captured = capsys.readouterr()
-        assert "not configured" in (captured.out + captured.err)
+    def test_blank_environment_variable_is_not_a_token(self, run_doctor):
+        out = run_doctor(MOTHERDUCK_TOKEN="   ")
+        assert "MotherDuck auth: not configured. Export MOTHERDUCK_TOKEN" in out
+
+    def test_nothing_configured_points_at_the_token_not_the_browser(self, run_doctor):
+        self.cache_sign_in(run_doctor.home, ".duckdb/motherduck_token", content="")
+        out = run_doctor()
+        assert "MotherDuck auth: not configured. Export MOTHERDUCK_TOKEN" in out
+        assert "browser OAuth" not in out
+        assert "ATTACH" not in out
+
+    @pytest.mark.parametrize("cached", [".duckdb/motherduck_token", ".duckdb/stored_tokens"])
+    def test_upgrade_cached_sign_in_alone_is_reported_as_not_enough(self, run_doctor, cached):
+        # Before #490 doctor reported these files as "OAuth (cached session)",
+        # and the docs since v0.1.2 sent MotherDuck users to sign in that way.
+        self.cache_sign_in(run_doctor.home, cached)
+        out = run_doctor()
+        assert "OAuth (cached session)" not in out
+        assert f"MotherDuck auth: no token. The sign-in cached at ~/{cached} is not enough" in out
+        assert "Export MOTHERDUCK_TOKEN and run again." in out
 
 
 class TestPythonVersionCheck:

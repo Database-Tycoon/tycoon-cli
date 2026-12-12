@@ -114,10 +114,9 @@ Each source produces its own raw DuckDB file: `data/raw_<source>.duckdb`. All so
 
 ### MotherDuck authentication
 
-`tycoon doctor` recognizes two MotherDuck auth modes for a `stack.warehouse: motherduck` project:
+Export `MOTHERDUCK_TOKEN` for a `stack.warehouse: motherduck` project. Get one at [app.motherduck.com/token](https://app.motherduck.com/token). The lower-case `motherduck_token`, or `motherduck_token=<value>` in the connection string, works too.
 
-- **`MOTHERDUCK_TOKEN` env var** — use this for CI, Tower, or any non-interactive path. Get one at [app.motherduck.com/token](https://app.motherduck.com/token).
-- **Cached OAuth session** — run `duckdb -c "ATTACH 'md:'"` once locally to authenticate via browser; DuckDB caches the token under `~/.duckdb/` and tycoon picks it up from there.
+A browser sign-in cached under `~/.duckdb/` is not enough: with no token, DuckDB opens the browser sign-in again, so tycoon commands that open MotherDuck exit with a one-line message, and `tycoon doctor` reports the missing token.
 
 ---
 

@@ -12,6 +12,8 @@ from typing import Any
 import dlt
 import httpx
 
+from tycoon.ingestion.destination import raw_destination
+
 # MTA GTFS feed URLs
 MTA_GTFS_BASE_URL = "https://rrgtfsfeeds.s3.amazonaws.com"
 MTA_GTFS_FEEDS = {
@@ -96,7 +98,7 @@ def run_pipeline(
 
     pipeline = dlt.pipeline(
         pipeline_name="mta_gtfs",
-        destination=dlt.destinations.duckdb(str(raw_db_path)),
+        destination=raw_destination(raw_db_path),
         dataset_name="raw_mta",
     )
 

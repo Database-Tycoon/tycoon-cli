@@ -112,12 +112,13 @@ class TestLayerLastBuild:
         script = (
             "import sys\n"
             "from pathlib import Path\n"
-            "from tycoon.commands.status import _freshness_label, _query_layer_last_build\n"
+            "from tycoon.commands.status import _query_layer_last_build\n"
+            "from tycoon.utils.timefmt import freshness_label\n"
             "from tycoon.observability import capture_dbt\n"
             "meta, dbt_dir = Path(sys.argv[1]), Path(sys.argv[2])\n"
             "capture_dbt(meta, dbt_dir)\n"
             "built = _query_layer_last_build(meta, ['model.p.stg_orders'])\n"
-            "print(_freshness_label(built)[0])\n"
+            "print(freshness_label(built)[0])\n"
         )
         # DuckDB fixes its session time zone when the process starts, so a
         # non-UTC zone can only be exercised from a fresh interpreter.
