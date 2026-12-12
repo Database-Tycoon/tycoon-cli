@@ -68,7 +68,7 @@ The user's data (the raw database, the warehouse, any `data/*.duckdb` file) is r
 
 `Destination` methods are named for introspection questions: list tables, list columns, count or sample rows. The one free-form method runs SQL the user typed for `tycoon data query`, and a source-scan test is planned to keep every other caller off it. The metadata store is not a `Destination`. Records 0002 and 0010 have the design.
 
-### The public surface is written down and changes only through deprecation
+### The public surface and what each part promises
 
 The public surface, and what each source promises today:
 
