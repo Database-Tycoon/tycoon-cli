@@ -42,3 +42,17 @@ class DestinationUnavailable(DestinationError):
     """The database is not there to read: a missing file, or a target that cannot be reached."""
 
     code = "destination.unavailable"
+
+
+class MissingExtra(DestinationError):
+    """A destination needs an optional dependency that is not installed.
+
+    ``extra`` names the package extra that provides it, and ``fix`` is the
+    command that installs it.
+    """
+
+    code = "environment.missing_extra"
+
+    def __init__(self, *args: object, extra: str, fix: str | None = None) -> None:
+        super().__init__(*args, fix=fix)
+        self.extra = extra
