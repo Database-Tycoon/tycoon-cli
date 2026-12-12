@@ -70,19 +70,21 @@ The user's data (the raw database, the warehouse, any `data/*.duckdb` file) is r
 
 ### The public surface is written down and changes only through deprecation
 
-The public surface, and where each part is written down:
+The public surface, and what each source promises today:
 
-| Part | Written down in |
-|---|---|
-| CLI commands and their options | the [compatibility policy](../reference/compatibility.md) |
-| `tycoon.yml`, including keys older releases wrote | the compatibility policy |
-| The warning classes in `tycoon.deprecation` | the compatibility policy |
-| The import path `tycoon.ingestion.destination.raw_destination` and its signature, which pipeline shims generated on users' disks import | record 0002 |
-| JSON output and exit codes | record 0004 (the JSON envelope from 0.2.8) |
-| The metadata schema | record 0005 and the [observability reference](../reference/observability.md) |
-| The Python API exported from `tycoon` | not written down yet; a later record covers it |
+| Part | Written down in | What it promises |
+|---|---|---|
+| CLI commands and their options | the [compatibility policy](../reference/compatibility.md) | A deprecated command or option keeps working and warns, is listed under Deprecated in the changelog, and is removed in the next minor release at the earliest. |
+| `tycoon.yml`, including keys older releases wrote | the compatibility policy | The same deprecation steps as commands and options. |
+| The warning classes in `tycoon.deprecation` | the compatibility policy | The same deprecation steps, for code that imports tycoon. |
+| The import path `tycoon.ingestion.destination.raw_destination` | record 0002 | The import path and its signature, one `target` argument that takes a string or a `Path`, are frozen, so pipeline shims already generated on users' disks keep working without being regenerated. |
+| JSON output and exit codes | record 0004 | Exit codes stay 0, 1, 2 and a child process's own code. From 0.2.8, the envelope's keys are frozen and only gain optional keys. Removing, renaming, retyping or changing the meaning of a field bumps the command's `schema_version`, and the old version stays available for at least one minor release. An error code listed in the docs is never renamed or reused. |
+| The metadata schema | record 0005 and the [observability reference](../reference/observability.md) | The observability tables keep their names and columns, and a store an older release wrote stays readable. A change to column types runs as a versioned migration that keeps a backup copy of the file. |
+| The Python API | none | Not public yet; `tycoon` exports only `__version__` today. |
 
-Anything not in this table is internal and can change without a deprecation. Changes to the parts above follow the compatibility policy: the release that deprecates something keeps it working and warns, it is listed under Deprecated in the changelog, and it is removed in the next minor release at the earliest.
+Listing the record-backed rows on the compatibility page is tracked in #675.
+
+Anything not in the table has no written promise yet. Before changing something users may rely on, such as an environment variable like `TYCOON_NOTIFY_WEBHOOK_URL`, the Parquet export behind the Rill dashboards, the layout of generated pipeline files, or today's `data query --format json` output, treat it as public and raise it in the issue first.
 
 ## Habits to avoid in a new change
 
