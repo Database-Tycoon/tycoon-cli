@@ -330,7 +330,7 @@ def _print_freshness(detail: RunDetail) -> None:
         table.add_row(
             escape(_source_name(result.unique_id)),
             f"[{style}]{escape(result.status)}[/{style}]",
-            _fmt_ts(result.max_loaded_at),
+            local_timestamp(result.max_loaded_at),
             _fmt_age(result.age_seconds),
         )
     console.print(table)
