@@ -56,7 +56,9 @@ Only the CLI turns an error into an exit code: 0 for success, 1 for a failure, 2
 
 ### Run history goes through one metadata store
 
-Every read and write of tycoon's own history (events, the observability tables, snapshots) goes through `MetadataBackend`. Its methods are named for the questions callers ask, such as the newest status of each dbt node, not for tables, so a command never needs to know how history is stored.
+The target is that every read and write of tycoon's own history (events, the observability tables, snapshots) goes through `MetadataBackend`. The protocol grows methods named for the questions callers ask, such as the newest status of each dbt node, not for tables, so a command never needs to know how history is stored.
+
+Today `MetadataBackend` covers only events and snapshots. The observability tables are still written by `observability/store.py` and the capture modules, and several commands still open the metadata file themselves. Record 0010's slices M1, M2a, M2b and M7 (#434, #664, #665, #666) build the shared schema module, the first read methods and typed metadata errors. Until a method exists for your question, add it to the backend as those records describe rather than opening the file.
 
 A command doesn't open `.tycoon/metadata.duckdb` itself. It opens the backend for one unit of work, calls a method or a service, and closes it. That is what lets history move to MotherDuck without touching every command. Records 0005 and 0010 have the design and the order of the work.
 
@@ -68,15 +70,19 @@ The user's data (the raw database, the warehouse, any `data/*.duckdb` file) is r
 
 ### The public surface is written down and changes only through deprecation
 
-The public surface is:
+The public surface, and where each part is written down:
 
-- CLI commands and their flags
-- `tycoon.yml`, including keys older releases wrote
-- JSON output and exit codes
-- the metadata schema
-- the Python API exported from `tycoon`
+| Part | Written down in |
+|---|---|
+| CLI commands and their options | the [compatibility policy](../reference/compatibility.md) |
+| `tycoon.yml`, including keys older releases wrote | the compatibility policy |
+| The warning classes in `tycoon.deprecation` | the compatibility policy |
+| The import path `tycoon.ingestion.destination.raw_destination` and its signature, which pipeline shims generated on users' disks import | record 0002 |
+| JSON output and exit codes | record 0004 (the JSON envelope from 0.2.8) |
+| The metadata schema | record 0005 and the [observability reference](../reference/observability.md) |
+| The Python API exported from `tycoon` | not written down yet; a later record covers it |
 
-Everything else is internal and can change without notice. Changes to the public surface follow the [compatibility policy](../reference/compatibility.md): the release that deprecates something keeps it working and warns, it is listed under Deprecated in the changelog, and it is removed in the next minor release at the earliest.
+Anything not in this table is internal and can change without a deprecation. Changes to the parts above follow the compatibility policy: the release that deprecates something keeps it working and warns, it is listed under Deprecated in the changelog, and it is removed in the next minor release at the earliest.
 
 ## Habits to avoid in a new change
 
