@@ -8,6 +8,7 @@ named template.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -260,10 +261,21 @@ def _scaffold_dbt_project(
     target: Path,
 ) -> None:
     """Write dbt_project.yml + profiles.yml into ``dbt_dir``."""
+    from dbt.contracts.project import BANNED_PROJECT_NAMES
+
     from tycoon.project import WarehouseType
 
     dbt_dir.mkdir(parents=True, exist_ok=True)
-    profile_name = name.replace("-", "_")
+    # dbt identifiers allow word characters, cannot start with a digit,
+    # and must not shadow dbt's reserved context names.
+    # Keep the original project name in tycoon.yml; normalize only for dbt.
+    profile_name = re.sub(r"\W", "_", name) or "_"
+    if re.match(r"\d", profile_name):
+        profile_name = f"_{profile_name}"
+    # The generated profiles use DuckDB (also for MotherDuck), whose bundled
+    # packages must have distinct names from the user's project.
+    if profile_name in BANNED_PROJECT_NAMES or profile_name in {"dbt", "dbt_duckdb"}:
+        profile_name = f"_{profile_name}"
 
     (dbt_dir / "dbt_project.yml").write_text(
         yaml.dump(

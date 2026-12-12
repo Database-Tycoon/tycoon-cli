@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
 import yaml
+from dbt.contracts.project import BANNED_PROJECT_NAMES, Project as DbtProject
 
 from tycoon.cli import app
 from tycoon.project import SCHEMA_VERSION, load_project
@@ -75,6 +77,26 @@ class TestBlankScaffold:
         assert dbt_dir.is_dir()
         assert (dbt_dir / "dbt_project.yml").exists()
         assert (dbt_dir / "profiles.yml").exists()
+
+    @pytest.mark.parametrize(
+        ("name", "dbt_name"),
+        [("NYC Demo", "NYC_Demo"), ("123", "_123"), ("rc.demo", "rc_demo")],
+    )
+    def test_dbt_name_is_valid_without_renaming_tycoon_project(self, tmp_path, monkeypatch, name, dbt_name):
+        monkeypatch.chdir(tmp_path)
+        scaffold_blank_project(tmp_path, name)
+
+        project = load_project(tmp_path)
+        assert project is not None
+        assert project.name == name
+        dbt_dir = tmp_path / project.dbt_project_dir
+        dbt_project = yaml.safe_load((dbt_dir / "dbt_project.yml").read_text())
+        DbtProject.validate(dbt_project)
+        assert dbt_project["name"] == dbt_name
+        assert re.fullmatch(r"[^\d\W]\w*", dbt_project["name"])
+        assert dbt_project["profile"] == dbt_name
+        profiles = yaml.safe_load((dbt_dir / "profiles.yml").read_text())
+        assert dbt_name in profiles
 
     def test_creates_gitignore(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -344,8 +366,39 @@ class TestTemplateScaffold:
         assert renamed[0] == "name: my-nyc"
         assert renamed[1:] == original[1:]
 
-    @pytest.mark.parametrize("name", ["yes", "no", "on", "off", "123", "null", "#x", "a: b", "{{ owner }}"])
-    def test_template_name_written_literally(self, cli_runner, tmp_path, monkeypatch, name):
+    @pytest.mark.parametrize(
+        ("name", "dbt_name"),
+        [
+            ("yes", "yes"),
+            ("no", "no"),
+            ("on", "on"),
+            ("off", "off"),
+            ("123", "_123"),
+            ("null", "null"),
+            ("#x", "_x"),
+            ("a: b", "a__b"),
+            ("{{ owner }}", "___owner___"),
+            ("NYC Demo", "NYC_Demo"),
+            ("rc.demo", "rc_demo"),
+            ("rc-demo", "rc_demo"),
+            (" ", "_"),
+            ("!!!", "___"),
+            ("../outside", "___outside"),
+            ("a\n\x00b", "a__b"),
+            ("café", "café"),
+            ("東京", "東京"),
+            ("e\u0301", "e_"),
+            ("🙂", "_"),
+            ("１２３demo", "_１２３demo"),
+            ("١٢٣demo", "_١٢٣demo"),
+            ("²demo", "²demo"),
+            ("dbt", "_dbt"),
+            ("dbt_duckdb", "_dbt_duckdb"),
+            pytest.param("a" * 4096, "a" * 4096, id="long-name"),
+            *[(reserved, f"_{reserved}") for reserved in sorted(BANNED_PROJECT_NAMES)],
+        ],
+    )
+    def test_template_name_written_literally(self, cli_runner, tmp_path, monkeypatch, name, dbt_name):
         """A --name YAML or the template engine would reinterpret loads back unchanged."""
         monkeypatch.chdir(tmp_path)
         result = cli_runner.invoke(
@@ -357,6 +410,14 @@ class TestTemplateScaffold:
         project = load_project(tmp_path)
         assert project is not None
         assert project.name == name
+        dbt_dir = tmp_path / project.dbt_project_dir
+        dbt_project = yaml.safe_load((dbt_dir / "dbt_project.yml").read_text())
+        DbtProject.validate(dbt_project)
+        assert dbt_project["name"] == dbt_name
+        assert re.fullmatch(r"[^\d\W]\w*", dbt_project["name"])
+        assert dbt_project["profile"] == dbt_name
+        profiles = yaml.safe_load((dbt_dir / "profiles.yml").read_text())
+        assert dbt_name in profiles
 
     def test_template_empty_name_keeps_template_name(self, cli_runner, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)

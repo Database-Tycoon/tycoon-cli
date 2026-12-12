@@ -590,7 +590,7 @@ def init_cmd(
         typer.Option(
             "--name",
             "-n",
-            help="Project name (defaults to current directory name).",
+            help="Project name (defaults to the template's name, or the current directory name without a template).",
         ),
     ] = None,
     list_templates_flag: Annotated[
