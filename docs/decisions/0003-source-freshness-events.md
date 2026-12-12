@@ -260,7 +260,7 @@ Issue #492 adds a MotherDuck token check before dbt starts, in `commands/transfo
 
 ## Ratchets
 
-| Count (grep on `ffa9e31`; #662 is the authority) | Effect |
+| Count (grep on `ffa9e31`, patterns as used then; #662 tracks the ratchets now) | Effect |
 |---|---|
 | `config_singleton_imports` | unchanged. `transform.py` and `history.py` already import it; the adapter must not. |
 | Lines dereferencing the singleton in `transform.py` (23 today) | down. `_require_dbt_project` turns 8 dereferences in the four checks into 2; `freshness` adds 1 (`config.root` for the metadata and log paths). Net -5. |

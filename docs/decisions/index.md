@@ -10,7 +10,7 @@ updated: '2026-12-12'
 
 A decision record captures one design choice before the code for it is written: the context read from the code at a given commit, the decision, what an upgrading user sees, how the work is sliced into PRs, and the alternatives rejected. Each record here was accepted by the maintainer. Withheld from the published site by `draft_docs` in `mkdocs.yml`; `tycoon docs serve` still renders it.
 
-A record doesn't change after acceptance except by a dated amendment, written either inside the record or in a later record that names what it amends. Line numbers and counts in a record are as of the commit it was read against; the current counts are tracked in [#662](https://github.com/Database-Tycoon/tycoon-cli/issues/662).
+A record doesn't change after acceptance except by a dated amendment, written either inside the record or in a later record that names what it amends. Line numbers and counts in a record are as of the commit it was read against, measured with the patterns used at the time; [#662](https://github.com/Database-Tycoon/tycoon-cli/issues/662) is the current tracker. Some patterns and counts have changed since the records were written: for example, `exits_in_src` in #662 counts only exits below the CLI edge.
 
 | Record | Status and date | Main issues | Amended by |
 |---|---|---|---|

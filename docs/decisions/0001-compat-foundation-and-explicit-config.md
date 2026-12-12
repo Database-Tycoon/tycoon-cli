@@ -293,7 +293,7 @@ def migrate(doc: CommentedMap) -> list[str]:
 
 ### `data status` as the first command, and the vertical slice
 
-Yes, `data status` should be the first command migrated to explicit config, but only the config step in v0.2.6. The full vertical slice is a separate record (0002) (published as record 0004).
+Yes, `data status` should be the first command migrated to explicit config, but only the config step in v0.2.6. The full vertical slice is a separate record, 0002 (published as 0004).
 
 - It is already in #175's scope, is the smallest of the three (8 references, 439 lines), and its tests (`test_status_last_build.py`, `test_history.py`, `test_zero_row_reporting.py`) hold 6 of the singleton patches, including the two leaky bare assignments.
 - The full slice (typed `StatusResult`, a status service, its two direct `duckdb.connect` calls at `status.py:101,150` moved behind `MetadataBackend`, typed errors, `--json`, behaviour tests) is too large for the 8 days left, and its JSON output shape needs the maintainer's sign-off. It is pulled by #433 and #513, both already on v0.2.7 and both changing `data status`. Doing the config step now means the slice in v0.2.7 starts from a file that already takes explicit config, and becomes the reference later PRs copy.
@@ -349,7 +349,7 @@ Realistic for v0.2.6, with one human reviewer and 8 days: **A1, A2, A3, A4, B1, 
 
 Stretch for v0.2.6: B3 (mechanical, 4 files).
 
-v0.2.7: B4 (transform; larger, touches the dbt path), the `data status` vertical slice (record 0002 (published as record 0004), with #433 and #513), and the migration registry only if a v0.2.7 feature bumps `SCHEMA_VERSION`.
+v0.2.7: B4 (transform; larger, touches the dbt path), the `data status` vertical slice (record 0002, published as 0004, with #433 and #513), and the migration registry only if a v0.2.7 feature bumps `SCHEMA_VERSION`.
 
 Later, pulled by features as they touch each module (boy-scout, one module per PR): `doctor`, `register`, `semantics`, `start`, `profiles`, `observability`, `fivetran`, `history`, `setup`, `schedule`, `notify`, then `ingestion/runner.py` and `scaffolding/rill_generator.py` (these two take `cfg` from their callers once the runtime registry work reshapes `run_source`). When the last reader is gone, a final PR deletes `_LegacyConfig`.
 
@@ -363,12 +363,12 @@ Issue housekeeping: file a new bug issue for A1; split #175 into sub-issues (sta
 | Lines dereferencing the singleton | ~139 | ~130 ; ~106 with B3 | better |
 | Test lines patching the singleton | 62 | 56 ; 53 with B3 ; 49 after B4 | better |
 | Readers of `tycoon.yml` that run at import time | 1 | 0 | better |
-| `duckdb.connect` in `commands/` | 15 | 15 (the two in `status.py` move in record 0002 (published as record 0004)) | same |
+| `duckdb.connect` in `commands/` | 15 | 15 (the two in `status.py` move in record 0002, published as 0004) | same |
 | Patches of tycoon internals overall | ~390 | lower by the singleton patches removed; no new ones | better |
 | `warnings.warn` sites / typed error classes | 0 / 6 | 2 helpers / 6 + 3 | better |
 | Type errors | no checker in CI | new modules fully annotated; no `type: ignore` added; `cast` used once for the stand-in | same, not worse |
 
-Issue #662 tracks the authoritative numbers; the counts above are from grep and are meant to show direction.
+The counts above are from grep, with the patterns used at the time, and are meant to show direction. Issue #662 tracks the ratchets now, and some patterns have changed since.
 
 ## Deviations from repo conventions
 
@@ -394,7 +394,7 @@ Issue #662 tracks the authoritative numbers; the counts above are from grep and 
 1. **`tycoon.yml` schema behaviour:** new warnings for unknown and retired keys; `description` and `warehouse_connection` become documented fields; the `x-` prefix convention for custom keys; unknown keys now survive a save.
 2. **Possible data loss, existing:** `save_project` deletes unknown keys today, including `warehouse_connection` and the templates' `description`. A1 fixes it; it should ship in v0.2.6 regardless of the rest.
 3. **Schema-version enforcement widened (#189):** every project command now refuses `schema_version > 2` and nudges on older files.
-4. **Error codes** (`project.invalid`, `project.schema_too_new`) become public surface once any JSON output carries them. Not in these PRs; settled in record 0002 (published as record 0004).
+4. **Error codes** (`project.invalid`, `project.schema_too_new`) become public surface once any JSON output carries them. Not in these PRs; settled in record 0002 (published as 0004).
 5. **Removing `tycoon.config.config`** at the end of the transition. It is not exported from `tycoon/__init__.py`, so it is internal, but removal still comes back to the maintainer when the time comes.
 
 ## Open questions (answered at acceptance; see Status)

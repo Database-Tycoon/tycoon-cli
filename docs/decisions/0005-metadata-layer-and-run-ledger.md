@@ -36,7 +36,7 @@
 
 `DuckDBFileBackend(...)` is constructed by hand at seven sites (`ingestion/runner.py:425`, `commands/transform.py:188`, `status.py:66`, `history.py:178`, `history.py:230`, `layers.py:58`, `fire.py:183`), mostly behind function-local imports.
 
-Of the 15 `duckdb.connect` #662 counts in `commands/`: 8 are metadata reads (status 2, fire 4, source_explorer 1, doctor 1), 6 are raw or warehouse access (source_explorer 2, db 3, schema_listing 1), and 1 is the text of a docstring (`doctor.py:251`), which the count's grep matches.
+Of the 15 `duckdb.connect` the `duckdb_connect_in_commands` count matched in `commands/`: 8 are metadata reads (status 2, fire 4, source_explorer 1, doctor 1), 6 are raw or warehouse access (source_explorer 2, db 3, schema_listing 1), and 1 is the text of a docstring (`doctor.py:251`), which the count's grep matches.
 
 ### `metadata.path` and `metadata.backend` are parsed and never read
 
@@ -421,7 +421,7 @@ Cap: 8 counted files per PR, a changelog file included (either `CHANGELOG.md` or
 
 C1 to C3 are one stack (`gh stack`), on files workstream C owns. C4 stacks on C1 and is independent of C2 and C3; it conflicts with C2 only in `core/metadata.py` and `duckdb_sql.py`, so open it after C2 merges or rebase it. C5 stacks on C4. #434 is satisfied for writers by C2 and C3 and for the status reads by slice PR 2. Its `data history` part is #129 (C8).
 
-**v0.2.7 realism.** The v0.2.7 review budget allows about four refactor PRs. C1 to C3 carry #434, which is already on the milestone, so they sit outside that budget. C4 and C5 are the slice's own prerequisites and count with the slice. If the budget binds, C3 moves to v0.2.8 first, then C5 and slice PR 2 together.
+**v0.2.7 realism.** The v0.2.7 review budget allows about four refactor PRs. C1 to C3 are spine work (#434), so they do not count. C4 and C5 are the slice's own prerequisites and count with the slice. If the budget binds, C3 moves to v0.2.8 first, then C5 and slice PR 2 together.
 
 **File ordering on `transform.py`.** #434 no longer needs a turn on `transform.py` in P1: the capture functions keep their `Path` form, so routing needs no call-site change. The call site switches to the configured location in C7, ahead of workstream E's extraction in P2.
 
@@ -471,7 +471,7 @@ This brings MotherDuck run history (#429 Phase 2) to users in 0.2.10, ahead of #
 
 ## Ratchets
 
-Counts by grep on `ffa9e31`; #662 is the authority.
+Counts by grep on `ffa9e31`, with the patterns used at the time. #662 tracks the ratchets now, and some patterns have changed since (`exits_in_src` there counts only exits below the CLI edge).
 
 | Count | Now | After v0.2.7 (C1-C5 + slice PR 2) | At C15 | Direction |
 |---|---|---|---|---|

@@ -277,7 +277,7 @@ Issue #596 is on v0.2.9. Recommended: M1, M2a, M2b, M7 and M3 in v0.2.7, as #596
 
 ## Ratchets
 
-Counts by `git grep` on `origin/v0.2.6` at `2bd6a27`. Issue #662 is the authority.
+Counts by `git grep` on `origin/v0.2.6` at `2bd6a27`, with the patterns used at the time. Issue #662 tracks the ratchets now, and some patterns have changed since (`exits_in_src` there counts only exits below the CLI edge).
 
 | Count | Now | After M1 to M3 | After M4 to M6 | After R1 to R3 | Direction |
 |---|---|---|---|---|---|
