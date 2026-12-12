@@ -202,7 +202,7 @@ class DestinationQueryFailed(DestinationError):
     detail: str                                # printed by data query as "Query failed: {detail}"
 ```
 
-## Amendments to 0005 (need acceptance)
+## Amendments to 0005
 
 1. **`fire.py` moves before the run id.** 0005 placed C11 in v0.2.9 after C10c. It can move as soon as the read methods and errors exist, keeping the 10-minute window as the only match until `DbtRunCompleted` carries `dbt_invocation_id`; the exact join is then a change inside `services/findings.py`. It also gains `services/findings.py`, which 0005 did not plan.
 2. **#599 is fixed by moving the read, not by a separate cast.** 0005 kept #599 as a stand-alone v0.2.7 fix because `source_explorer.py` moved only in v0.2.10. Here it moves in slice M5, whose `dlt_source_health` returns aware UTC through `instant()`, and the command prints it through `utils/timefmt` (#556). One PR instead of two, and no throwaway cast.

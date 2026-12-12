@@ -349,7 +349,7 @@ Realistic for v0.2.6, with one human reviewer and 8 days: **A1, A2, A3, A4, B1, 
 
 Stretch for v0.2.6: B3 (mechanical, 4 files).
 
-v0.2.7: B4 (transform; larger, touches the dbt path), the `data status` vertical slice (record 0002, with #433 and #513), and the migration registry only if a v0.2.7 feature bumps `SCHEMA_VERSION`.
+v0.2.7: B4 (transform; larger, touches the dbt path), the `data status` vertical slice (record 0002 (published as record 0004), with #433 and #513), and the migration registry only if a v0.2.7 feature bumps `SCHEMA_VERSION`.
 
 Later, pulled by features as they touch each module (boy-scout, one module per PR): `doctor`, `register`, `semantics`, `start`, `profiles`, `observability`, `fivetran`, `history`, `setup`, `schedule`, `notify`, then `ingestion/runner.py` and `scaffolding/rill_generator.py` (these two take `cfg` from their callers once the runtime registry work reshapes `run_source`). When the last reader is gone, a final PR deletes `_LegacyConfig`.
 
@@ -363,7 +363,7 @@ Issue housekeeping: file a new bug issue for A1; split #175 into sub-issues (sta
 | Lines dereferencing the singleton | ~139 | ~130 ; ~106 with B3 | better |
 | Test lines patching the singleton | 62 | 56 ; 53 with B3 ; 49 after B4 | better |
 | Readers of `tycoon.yml` that run at import time | 1 | 0 | better |
-| `duckdb.connect` in `commands/` | 15 | 15 (the two in `status.py` move in record 0002) | same |
+| `duckdb.connect` in `commands/` | 15 | 15 (the two in `status.py` move in record 0002 (published as record 0004)) | same |
 | Patches of tycoon internals overall | ~390 | lower by the singleton patches removed; no new ones | better |
 | `warnings.warn` sites / typed error classes | 0 / 6 | 2 helpers / 6 + 3 | better |
 | Type errors | no checker in CI | new modules fully annotated; no `type: ignore` added; `cast` used once for the stand-in | same, not worse |
