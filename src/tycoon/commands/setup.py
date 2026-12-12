@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import typer
 
-from tycoon.config import config
+from tycoon.commands.context import project_config
 from tycoon.constants import DEFAULT_SETUP_PYTHON
 from tycoon.utils.console import console, error, header, info, next_steps, success, warn
 from tycoon.venv import DEFAULT_INSTALL_SPEC, create_venv, find_uv, venv_path
 
 
 def setup_cmd(
+    ctx: typer.Context,
     python: str = typer.Option(
         DEFAULT_SETUP_PYTHON,
         "--python",
@@ -53,11 +54,12 @@ def setup_cmd(
     via `uv sync`, pins it with `.python-version`, and installs tycoon +
     its dbt/dlt/duckdb stack into it, writing `uv.lock` for reproducibility.
     """
-    if not config.has_project_file:
+    cfg = project_config(ctx)
+    if not cfg.has_project_file:
         error("No tycoon.yml found. Run [bold]tycoon init[/bold] first.")
         raise typer.Exit(1)
 
-    project_root = config.root
+    project_root = cfg.root
     header("Tycoon Setup")
 
     if find_uv() is None:
