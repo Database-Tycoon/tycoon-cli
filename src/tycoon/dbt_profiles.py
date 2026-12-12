@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, urlparse
 
 import yaml
 
-from tycoon.motherduck import has_motherduck_token
+from tycoon.core.motherduck import has_motherduck_token, is_token_value
 from tycoon.project import is_motherduck
 
 # --------------------------------------------------------------------------
@@ -401,7 +401,8 @@ def _picked_token(config: dict[str, Any]) -> Any:
 
 
 def _is_token(value: Any) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+    # dbt renders only Jinja, so a ``${VAR}`` reaches DuckDB as literal text (#554).
+    return isinstance(value, str) and is_token_value(value)
 
 
 def _config_options_token(target: dict[str, Any]) -> Any:
