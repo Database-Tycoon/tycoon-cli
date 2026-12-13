@@ -167,6 +167,69 @@ def test_unusual_file_names_are_reported_unquoted(ratchets, repo, tmp_path, monk
     assert '- `src/tycoon/odd "name".py`: 0 → 1' in report
 
 
+def test_file_names_with_line_breaks_or_invalid_utf8_are_counted(ratchets, repo, tmp_path, monkeypatch, capsys):
+    _config(SYS_EXIT)
+    base = _commit(repo, "base", {"src/tycoon/a.py": "\n"})
+    # Added through the index: some filesystems refuse names that aren't UTF-8.
+    blob = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"], input=b"sys.exit(1)\n", capture_output=True, check=True
+    ).stdout.strip()
+    for name in (b"new\nline.py", b"record\x1esep.py", "line sep.py".encode(), b"latin\xe9.py"):
+        subprocess.run(
+            ["git", "update-index", "--add", "--cacheinfo", b"100644," + blob + b",src/tycoon/" + name], check=True
+        )
+    repo("commit", "-qm", "pr")
+    head = repo("rev-parse", "HEAD")
+
+    code, report = _run(ratchets, monkeypatch, tmp_path, base, head)
+
+    assert code == 0
+    assert "| `exits_in_src` | 0 | 4 |" in report
+    assert "- `src/tycoon/latin\\xe9.py`: 0 → 1" in report
+    assert "::error" not in capsys.readouterr().out
+
+
+def test_a_base_with_no_merge_base_is_compared_directly_with_a_warning(ratchets, repo, tmp_path, monkeypatch, capsys):
+    _config(SYS_EXIT)
+    base = _commit(repo, "base", {"src/tycoon/a.py": "\n"})
+    repo("checkout", "-q", "--orphan", "unrelated")
+    head = _commit(repo, "pr", {"src/tycoon/a.py": "sys.exit(1)\n"})
+
+    code, report = _run(ratchets, monkeypatch, tmp_path, base, head)
+
+    assert code == 0
+    assert f"comparing merge base `{base[:8]}`" in report
+    assert "| `exits_in_src` | 0 | 1 |" in report
+    assert f"::warning::no merge base for {base} and {head}; comparing against the base tip" in capsys.readouterr().out
+
+
+def test_quoted_list_items_keep_their_commas_brackets_and_quotes(ratchets, repo, tmp_path, monkeypatch):
+    paths = "[src/tycoon, ':(exclude,glob)src/tycoon/commands/**', ':(exclude)src/tycoon/[x]y.py', 'it''s']"
+    _config(SYS_EXIT.replace("[src/tycoon]", paths))
+    base = _commit(repo, "base", {"src/tycoon/lib.py": "\n"})
+    head = _commit(
+        repo,
+        "pr",
+        {
+            "src/tycoon/lib.py": "sys.exit(1)\n",
+            "src/tycoon/commands/deep/run.py": "sys.exit(1)\n",
+            "src/tycoon/[x]y.py": "sys.exit(1)\n",
+        },
+    )
+
+    code, report = _run(ratchets, monkeypatch, tmp_path, base, head)
+
+    assert code == 0
+    assert "| `exits_in_src` | 0 | 1 |" in report
+    assert "- `src/tycoon/lib.py`: 0 → 1" in report
+    assert ratchets.load_config(Path(".github/ratchets.yml")).ratchets[0].paths == (
+        "src/tycoon",
+        ":(exclude,glob)src/tycoon/commands/**",
+        ":(exclude)src/tycoon/[x]y.py",
+        "it's",
+    )
+
+
 def test_a_pattern_with_no_matches_counts_zero(ratchets, repo, tmp_path, monkeypatch, capsys):
     _config(BARE_EXCEPT)
     base = _commit(repo, "base", {"src/a.py": "x = 1\n"})
@@ -250,6 +313,7 @@ def test_the_report_is_appended_to_the_job_summary(ratchets, repo, tmp_path, mon
         ),
         ('mode: warn\nratchets:\n  - name: x\n    pattern: "a\\.b"\n', "use single quotes"),
         ("mode: warn\nratchets:\n  - name: x\n    pattern: 'a\n", "unterminated single-quoted value"),
+        ("mode: warn\nratchets:\n  - name: x\n    paths: ['a, b]\n", "unterminated list"),
         ("mode: warn\nlimit: 3\nratchets:\n" + SYS_EXIT, "unknown key(s) limit"),
         ("mode: warn\nratchets:\n" + SYS_EXIT + SYS_EXIT.replace("    why", "    why: a\n    why"), "duplicate key"),
         ("mode: warn\nratchets:\n" + SYS_EXIT.replace("exits_in_src", "Exits"), "must be lower_snake_case"),
@@ -331,10 +395,15 @@ def test_shipped_patterns_count_the_forms_they_name(ratchets, repo, tmp_path, mo
         "pr",
         {
             "src/tycoon/status.py": "from tycoon.config import (TycoonConfig, config)\n",
+            "src/tycoon/commands/load.py": "con = duckdb.connect(path)\n",
             "src/tycoon/commands/run.py": "raise typer.Exit(1)\n",
             "src/tycoon/cli.py": "sys.exit(main())\n",
             "src/tycoon/project.py": "raise SystemExit(2)\n",
-            # Split so this file doesn't count towards the ratchet itself.
+            "src/tycoon/runner.py": "try:\n    run()\nexcept Exception:\n    pass\n",
+            "src/tycoon/sync.py": "try:\n    sync()\nexcept Exception as exc:\n    log(exc)\n",
+            "src/tycoon/group.py": "try:\n    go()\nexcept ExceptionGroup:\n    pass\nexcept ValueError as exc:\n    pass\n",
+            # Split so these files don't count towards the ratchets themselves.
+            "tests/test_runner.py": "with patch(" + "'tycoon.runner.run'):\n    pass\n",
             "tests/test_status.py": "monkeypatch.set" + "attr(status_mod, 'config', cfg)\n",
         },
     )
@@ -342,8 +411,13 @@ def test_shipped_patterns_count_the_forms_they_name(ratchets, repo, tmp_path, mo
     _code, report = _run(ratchets, monkeypatch, tmp_path, base, head)
 
     assert "| `config_singleton_imports` | 0 | 1 |" in report
+    assert "| `duckdb_connect_in_commands` | 0 | 1 |" in report
+    assert "| `bare_except_exception` | 0 | 2 |" in report
+    assert "- `src/tycoon/sync.py`: 0 → 1" in report
+    assert "group.py" not in report
     assert "| `exits_in_src` | 0 | 1 |" in report
     assert "- `src/tycoon/project.py`: 0 → 1" in report
+    assert "| `patches_of_tycoon_internals` | 0 | 1 |" in report
     assert "| `config_singleton_patches` | 0 | 1 |" in report
 
 
@@ -363,6 +437,3 @@ def test_shipped_patterns_run_against_this_repository(ratchets, monkeypatch):
         "patches_of_tycoon_internals",
         "config_singleton_patches",
     ]
-    # Every shipped pattern matches something today, so one that silently
-    # stops matching (a regex git reads differently, a renamed path) fails.
-    assert [c.ratchet.name for c in counts if c.base_total == 0] == []

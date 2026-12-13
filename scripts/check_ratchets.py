@@ -39,6 +39,13 @@ CONFIG_PATH = Path(".github/ratchets.yml")
 MODES = ("warn", "fail")
 RATCHET_KEYS = ("name", "pattern", "paths", "why")
 NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
+QUOTED = r"'(?:[^']|'')*'"
+# A flow list whose quoted items may hold commas and brackets: [a, ':(exclude,glob)b/[xy]*'].
+LIST_RE = re.compile(rf"\[((?:{QUOTED}|[^\]'])*)\]\s*(#.*)?$")
+LIST_ITEM_RE = re.compile(rf"(?:{QUOTED}|[^,'])+")
+# One `git grep -z -c` record: the path, a NUL, the count, a newline. A path
+# can't hold a NUL but can hold a newline, so records are matched, not split.
+GREP_COUNT_RE = re.compile(rb"([^\0]*)\0([0-9]+)\n")
 
 
 class ConfigError(Exception):
@@ -144,10 +151,10 @@ def _value(text: str, where: str) -> str | list[str]:
     if text.startswith('"'):
         raise ConfigError(f"{where}: use single quotes; double quotes change what backslashes mean")
     if text.startswith("["):
-        m = re.match(r"\[([^\]]*)\]\s*(#.*)?$", text)
+        m = LIST_RE.match(text)
         if not m:
             raise ConfigError(f"{where}: unterminated list")
-        items = [_value(part.strip(), where) for part in m.group(1).split(",") if part.strip()]
+        items = [_value(part.strip(), where) for part in LIST_ITEM_RE.findall(m.group(1)) if part.strip()]
         if not all(isinstance(i, str) for i in items):
             raise ConfigError(f"{where}: lists can't be nested")
         return items
@@ -175,9 +182,14 @@ def _ratchet(fields: dict[str, str | list[str]], path: Path) -> Ratchet:
 # --------------------------------------------------------------------------- #
 def merge_base(base_sha: str, head_sha: str) -> str:
     result = subprocess.run(["git", "merge-base", base_sha, head_sha], capture_output=True, text=True)
+    found = result.stdout.strip()
+    if found:
+        return found
     # A stale base SHA after a force-push race has no merge base; compare
-    # against the base itself rather than failing the job.
-    return result.stdout.strip() or base_sha
+    # against the base itself rather than failing the job, and say so, since
+    # cleanup on the base after the fork then counts against the PR.
+    print(f"::warning::{_escape(f'no merge base for {base_sha} and {head_sha}; comparing against the base tip')}")
+    return base_sha
 
 
 def count_lines(rev: str, ratchet: Ratchet) -> dict[str, int]:
@@ -186,18 +198,21 @@ def count_lines(rev: str, ratchet: Ratchet) -> dict[str, int]:
         # -z ends each path with a NUL instead of C-quoting unusual names.
         ["git", "grep", "-z", "-E", "-c", "-e", ratchet.pattern, rev, "--", *ratchet.paths],
         capture_output=True,
-        text=True,
     )
     # git grep exits 1 for "no match" and 128 for a bad revision or regex.
     if result.returncode == 1 and not result.stderr.strip():
         return {}
     if result.returncode != 0:
-        raise GitError(f"git grep for {ratchet.name} at {rev} failed: {result.stderr.strip()}")
-    counts: dict[str, int] = {}
-    for line in result.stdout.splitlines():
-        path, _, n = line.removeprefix(f"{rev}:").partition("\0")
-        counts[path] = int(n)
-    return counts
+        stderr = result.stderr.decode(errors="replace").strip()
+        raise GitError(f"git grep for {ratchet.name} at {rev} failed: {stderr}")
+    prefix = f"{rev}:".encode()
+    # backslashreplace keeps a name that isn't UTF-8 readable in the report,
+    # and the same at base and head, where a strict decode would crash and a
+    # surrogate escape would crash later, when the report is written.
+    return {
+        path.removeprefix(prefix).decode(errors="backslashreplace"): int(n)
+        for path, n in GREP_COUNT_RE.findall(result.stdout)
+    }
 
 
 def count_all(config: Config, base: str, head: str) -> list[Count]:

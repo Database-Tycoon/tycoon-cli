@@ -31,7 +31,7 @@ ratchets:
     why: Commands should call a service or adapter that owns the connection, not open DuckDB themselves.
 
   - name: bare_except_exception
-    pattern: 'except Exception[[:space:]]*:'
+    pattern: 'except Exception([[:space:]]+as[[:space:]]+[[:alnum:]_]+)?[[:space:]]*:'
     paths: [src]
     why: A blanket except hides the cause; catch the specific error, or record the cause at the CLI edge.
 
