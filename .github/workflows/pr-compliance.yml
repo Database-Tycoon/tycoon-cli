@@ -244,11 +244,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          # The script writes the report on every run that gets as far as
+          # counting, including a blocking rise. No report means it stopped
+          # early (bad config, git error, or an earlier step failed), so the
+          # notice replaces any earlier result rather than leaving it standing.
           if [ ! -s ratchets-report.md ]; then
-            echo "no report to post"
-            exit 0
+            echo "no report; posting a notice instead"
+            printf '%s\n\n%s\n' '## Ratchet check' \
+              ":x: The ratchet check did not finish on this run, so there are no results. See the [job log]($RUN_URL) for the error." \
+              > ratchets-report.md
           fi
           marker='<!-- ratchets-check -->'
           { printf '%s\n\n' "$marker"; cat ratchets-report.md; } > ratchets-comment.md
