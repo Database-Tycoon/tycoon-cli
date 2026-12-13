@@ -252,20 +252,12 @@ def scaffold_blank_project(
     _write_gitignore(target, track_dbt_profile=scaffolded_inline_dbt)
 
 
-def _scaffold_dbt_project(
-    dbt_dir: Path,
-    name: str,
-    warehouse,
-    warehouse_db_path: str,
-    raw_db_path: str,
-    target: Path,
-) -> None:
-    """Write dbt_project.yml + profiles.yml into ``dbt_dir``."""
+def _sanitize_dbt_name(name: str) -> str:
+    """Return a dbt identifier that avoids reserved and bundled package names."""
+    # dbt internal API: tests import this constant too, so a dbt upgrade
+    # that moves it fails test collection instead of silently skipping scaffolding.
     from dbt.contracts.project import BANNED_PROJECT_NAMES
 
-    from tycoon.project import WarehouseType
-
-    dbt_dir.mkdir(parents=True, exist_ok=True)
     # dbt identifiers allow word characters, cannot start with a digit,
     # and must not shadow dbt's reserved context names.
     # Keep the original project name in tycoon.yml; normalize only for dbt.
@@ -276,6 +268,22 @@ def _scaffold_dbt_project(
     # packages must have distinct names from the user's project.
     if profile_name in BANNED_PROJECT_NAMES or profile_name in {"dbt", "dbt_duckdb"}:
         profile_name = f"_{profile_name}"
+    return profile_name
+
+
+def _scaffold_dbt_project(
+    dbt_dir: Path,
+    name: str,
+    warehouse,
+    warehouse_db_path: str,
+    raw_db_path: str,
+    target: Path,
+) -> None:
+    """Write dbt_project.yml + profiles.yml into ``dbt_dir``."""
+    from tycoon.project import WarehouseType
+
+    dbt_dir.mkdir(parents=True, exist_ok=True)
+    profile_name = _sanitize_dbt_name(name)
 
     (dbt_dir / "dbt_project.yml").write_text(
         yaml.dump(

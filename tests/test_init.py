@@ -11,7 +11,7 @@ from dbt.contracts.project import BANNED_PROJECT_NAMES, Project as DbtProject
 
 from tycoon.cli import app
 from tycoon.project import SCHEMA_VERSION, load_project
-from tycoon.scaffolding.templates import list_templates, scaffold_blank_project
+from tycoon.scaffolding.templates import _sanitize_dbt_name, list_templates, scaffold_blank_project
 
 # `init` builds the project's own .venv as part of scaffolding (gh-262);
 # fake that out here so these tests don't shell out to real uv.
@@ -45,6 +45,32 @@ class TestListTemplates:
         result = cli_runner.invoke(app, ["init", "--list-templates"])
         assert result.exit_code == 0
         assert "nyc-transit" in result.stdout
+
+
+class TestSanitizeDbtName:
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("analytics", "analytics"),
+            ("NYC Demo", "NYC_Demo"),
+            ("rc-demo", "rc_demo"),
+            ("rc.demo", "rc_demo"),
+            ("123", "_123"),
+            ("", "_"),
+            ("!!!", "___"),
+            ("{{ owner }}", "___owner___"),
+            ("café", "café"),
+            ("１２３demo", "_１２３demo"),
+        ],
+    )
+    def test_identifier_normalization(self, name: str, expected: str) -> None:
+        assert _sanitize_dbt_name(name) == expected
+
+    @pytest.mark.parametrize("name", sorted(BANNED_PROJECT_NAMES | {"dbt", "dbt_duckdb"}))
+    def test_reserved_names(self, name: str) -> None:
+        sanitized = _sanitize_dbt_name(name)
+        assert sanitized == f"_{name}"
+        DbtProject.validate({"name": sanitized, "version": "1.0.0", "config-version": 2})
 
 
 class TestBlankScaffold:
@@ -395,7 +421,8 @@ class TestTemplateScaffold:
             ("dbt", "_dbt"),
             ("dbt_duckdb", "_dbt_duckdb"),
             pytest.param("a" * 4096, "a" * 4096, id="long-name"),
-            *[(reserved, f"_{reserved}") for reserved in sorted(BANNED_PROJECT_NAMES)],
+            ("ref", "_ref"),
+            ("config", "_config"),
         ],
     )
     def test_template_name_written_literally(self, cli_runner, tmp_path, monkeypatch, name, dbt_name):
