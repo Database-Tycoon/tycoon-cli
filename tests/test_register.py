@@ -293,6 +293,24 @@ class TestRegisterDbtCreate:
     in one shot, the recovery path for users who picked Skip on the dbt
     prompt during `tycoon init`."""
 
+    def test_create_reports_dbt_name_and_preserves_tycoon_name(self, cli_runner, tmp_path, monkeypatch):
+        project = tmp_path / "proj"
+        yml = _scaffold_tycoon_project(project, "My Project")
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", "dbt", "--create"])
+
+        assert result.exit_code == 0, result.stdout
+        out = " ".join(result.stdout.split())
+        assert "Using 'My_Project' as the dbt project name" in out
+        assert "Your Tycoon project name stays 'My Project'." in out
+        assert yaml.safe_load(yml.read_text())["name"] == "My Project"
+        dbt_dir = tmp_path / "My Project-dbt"
+        dbt_project = yaml.safe_load((dbt_dir / "dbt_project.yml").read_text())
+        assert dbt_project["name"] == "My_Project"
+        assert dbt_project["profile"] == "My_Project"
+        assert "My_Project" in yaml.safe_load((dbt_dir / "profiles.yml").read_text())
+
     def test_create_bootstraps_at_default_sibling_path(self, cli_runner, tmp_path, monkeypatch):
         project = tmp_path / "proj"
         yml = _scaffold_tycoon_project(project, "proj")

@@ -24,6 +24,7 @@ from tycoon.scaffolding.templates import (
     list_templates,
     scaffold_blank_project,
     scaffold_from_template,
+    template_project_name,
 )
 from tycoon.utils.console import console, error, header, info, next_steps, success, warn
 from tycoon.venv import UV_INSTALL_HINT, create_venv, find_uv
@@ -681,6 +682,15 @@ def init_cmd(
                 f"  Install it with:  {UV_INSTALL_HINT}\n"
                 "  then re-run `tycoon init`, or pass --no-venv to scaffold without one."
             )
+            raise typer.Exit(1)
+
+    if template and not name:
+        # A template keeps its own name unless --name is passed, so report
+        # that name rather than the directory's (#676).
+        try:
+            project_name = template_project_name(template)
+        except FileNotFoundError as exc:
+            error(str(exc))
             raise typer.Exit(1)
 
     header(f"Initializing tycoon project: {project_name}")
