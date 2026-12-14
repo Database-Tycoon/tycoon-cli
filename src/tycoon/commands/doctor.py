@@ -579,7 +579,7 @@ def _check_schedules() -> None:
     try:
         names = sched.list_schedules()
     except OSError as exc:
-        warn(f"Schedules: could not enumerate ({type(exc).__name__}: {exc}).")
+        warn(f"Schedules: could not enumerate ({type(exc).__name__}: {escape(str(exc))}).")
         return
     if not names:
         info("Schedules: none installed.")

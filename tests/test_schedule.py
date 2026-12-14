@@ -369,6 +369,8 @@ class TestDoctorSchedulesRow:
     def test_names_the_cause_when_the_schedule_directory_is_unreadable(self, tmp_path, monkeypatch, capsys):
         from tycoon.commands import doctor
 
+        # Relies on Path.exists() raising PermissionError for an unreadable parent
+        # directory; Python 3.14 returns False instead, so revisit this test then.
         home = tmp_path / "home"
         parent = home / ("Library" if sys.platform == "darwin" else ".config")
         parent.mkdir(parents=True)
