@@ -7,7 +7,7 @@ from typing import Protocol
 from pydantic import BaseModel
 
 from tycoon.core.events import BaseEvent
-from tycoon.core.ledger import DbtInvocationSummary, DbtNodeResult, NodeStanding
+from tycoon.core.ledger import DbtInvocationSummary, DbtNodeResult, MetadataCounts, NodeStanding
 
 
 class EventFilter(BaseModel):
@@ -54,6 +54,8 @@ class MetadataBackend(Protocol):
     def dbt_node_results(self, invocation_id: str) -> list[DbtNodeResult]:
         """Every node's result in one invocation, ordered by unique id."""
         ...
+
+    def counts(self) -> MetadataCounts: ...
 
     def __enter__(self) -> MetadataBackend: ...
     def __exit__(self, *args: object) -> None: ...
