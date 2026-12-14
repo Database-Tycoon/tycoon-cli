@@ -6,6 +6,8 @@ from pathlib import Path
 
 import duckdb
 
+from tycoon.metadata_backends.duckdb_sql import OBSERVABILITY_DDL
+
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
@@ -19,136 +21,12 @@ def metadata_db_path(project_root: Path) -> Path:
     return project_root / _METADATA_SUBDIR / _METADATA_FILENAME
 
 
-# ---------------------------------------------------------------------------
-# Schema
-# ---------------------------------------------------------------------------
-
-_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS dlt_runs (
-    source_schema        VARCHAR NOT NULL,
-    load_id              VARCHAR NOT NULL,
-    status               INTEGER,
-    inserted_at          TIMESTAMP,
-    schema_version_hash  VARCHAR,
-    captured_at          TIMESTAMP,
-    PRIMARY KEY (source_schema, load_id)
-);
-
-CREATE TABLE IF NOT EXISTS dlt_rows_by_table (
-    source_schema  VARCHAR NOT NULL,
-    table_name     VARCHAR NOT NULL,
-    load_id        VARCHAR NOT NULL,
-    rows_loaded    BIGINT,
-    captured_at    TIMESTAMP,
-    PRIMARY KEY (source_schema, table_name, load_id)
-);
-
-CREATE TABLE IF NOT EXISTS dbt_runs (
-    invocation_id   VARCHAR PRIMARY KEY,
-    command         VARCHAR,
-    started_at      TIMESTAMP,
-    elapsed_s       DOUBLE,
-    success         BOOLEAN,
-    models_ok       INTEGER,
-    models_error    INTEGER,
-    tests_passed    INTEGER,
-    tests_failed    INTEGER,
-    dbt_version     VARCHAR,
-    target_name     VARCHAR,
-    captured_at     TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS dbt_nodes (
-    invocation_id     VARCHAR NOT NULL,
-    node_name         VARCHAR NOT NULL,
-    resource_type     VARCHAR,
-    status            VARCHAR,
-    execution_time_s  DOUBLE,
-    rows_affected     BIGINT,
-    compile_time_s    DOUBLE,
-    message           VARCHAR,
-    PRIMARY KEY (invocation_id, node_name)
-);
-
-CREATE TABLE IF NOT EXISTS dlt_trace_runs (
-    transaction_id    VARCHAR PRIMARY KEY,
-    pipeline_name     VARCHAR,
-    started_at        TIMESTAMP,
-    finished_at       TIMESTAMP,
-    duration_s        DOUBLE,
-    engine_version    INTEGER,
-    success           BOOLEAN,
-    exception         VARCHAR,
-    captured_at       TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS dlt_trace_steps (
-    transaction_id  VARCHAR NOT NULL,
-    step            VARCHAR NOT NULL,
-    started_at      TIMESTAMP,
-    finished_at     TIMESTAMP,
-    duration_s      DOUBLE,
-    step_exception  VARCHAR,
-    PRIMARY KEY (transaction_id, step)
-);
-
-CREATE TABLE IF NOT EXISTS dlt_trace_jobs (
-    transaction_id   VARCHAR NOT NULL,
-    load_id          VARCHAR NOT NULL,
-    job_id           VARCHAR NOT NULL,
-    table_name       VARCHAR,
-    file_format      VARCHAR,
-    state            VARCHAR,
-    file_size_bytes  BIGINT,
-    elapsed_s        DOUBLE,
-    failed_message   VARCHAR,
-    created_at       TIMESTAMP,
-    PRIMARY KEY (transaction_id, job_id)
-);
-
-CREATE TABLE IF NOT EXISTS dbt_manifest_snapshots (
-    invocation_id       VARCHAR PRIMARY KEY,
-    generated_at        TIMESTAMP,
-    dbt_schema_version  VARCHAR,
-    fingerprint_json    VARCHAR,
-    captured_at         TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS dbt_schema_changes (
-    invocation_id       VARCHAR NOT NULL,
-    prev_invocation_id  VARCHAR,
-    change_type         VARCHAR NOT NULL,
-    unique_id           VARCHAR NOT NULL,
-    column_name         VARCHAR,
-    old_value           VARCHAR,
-    new_value           VARCHAR,
-    captured_at         TIMESTAMP,
-    PRIMARY KEY (invocation_id, change_type, unique_id, column_name)
-);
-
-CREATE TABLE IF NOT EXISTS fivetran_connectors (
-    connector_id   VARCHAR NOT NULL,
-    name           VARCHAR,
-    service        VARCHAR,
-    schema_name    VARCHAR,
-    paused         BOOLEAN,
-    sync_state     VARCHAR,
-    setup_state    VARCHAR,
-    update_state   VARCHAR,
-    succeeded_at   TIMESTAMP,
-    failed_at      TIMESTAMP,
-    captured_at    TIMESTAMP NOT NULL,
-    PRIMARY KEY (connector_id, captured_at)
-);
-"""
-
-
 def ensure_schema(metadata_db: Path) -> None:
-    """Create the metadata schema if it doesn't exist. Idempotent."""
+    """Create the ten run-history tables if they don't exist. Idempotent."""
     metadata_db.parent.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(str(metadata_db))
     try:
-        con.execute(_SCHEMA_SQL)
+        con.execute(OBSERVABILITY_DDL)
     finally:
         con.close()
 
