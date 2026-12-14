@@ -289,7 +289,8 @@ class DuckDBSqlBackend:
     def _has_tables(self, *names: str) -> bool:
         """Whether the store holds these tables; an events-only store from 0.1.x does not."""
         rows = self.connection.execute(
-            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_catalog = current_database() AND table_schema = 'main'"
         ).fetchall()
         present = {name for (name,) in rows}
         return all(name in present for name in names)
@@ -359,7 +360,7 @@ class DuckDBSqlBackend:
             params.append(command)
         if captured_between is not None:
             where.append(f"{instant('captured_at')} BETWEEN ? AND ?")
-            params.extend(captured_between)
+            params.extend(bound if bound.tzinfo else bound.replace(tzinfo=UTC) for bound in captured_between)
         clause = f"WHERE {' AND '.join(where)}" if where else ""
         rows = self.connection.execute(
             "SELECT invocation_id, command, target_name, "

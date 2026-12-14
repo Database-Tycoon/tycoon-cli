@@ -561,6 +561,40 @@ def test_dbt_reads_on_an_events_only_store_return_empty(tmp_path):
         assert backend.dbt_node_results("inv-1") == []
 
 
+def test_dbt_reads_ignore_run_history_in_another_attached_database(tmp_path):
+    """Only the store's own catalog counts: a connection that sees other
+    databases (as a MotherDuck one does) still reads an events-only store as
+    having no dbt history."""
+    from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+    other = _capture_dbt_run(tmp_path / "other", "inv-x", _at(1), {"model.p.orders": "success"})
+    db = tmp_path / ".tycoon" / "metadata.duckdb"
+    with DuckDBFileBackend(db) as backend:
+        backend.append_event(RunStarted(source_id="chess", runtime_id="dlt-managed"))
+
+    class WithAnotherDatabase(DuckDBFileBackend):
+        def _connect(self) -> duckdb.DuckDBPyConnection:
+            con = super()._connect()
+            con.execute(f"ATTACH '{other}' AS other (READ_ONLY)")
+            return con
+
+    with WithAnotherDatabase(db, read_only=True) as backend:
+        assert backend.dbt_node_standings() == {}
+        assert backend.dbt_invocations() == []
+        assert backend.dbt_node_results("inv-x") == []
+
+
+def test_model_builds_on_an_unreadable_store_is_empty(tmp_path):
+    """The layer view still renders when the metadata file isn't a DuckDB database."""
+    from tycoon.observability.dbt_builds import model_builds
+
+    db = tmp_path / ".tycoon" / "metadata.duckdb"
+    db.parent.mkdir(parents=True)
+    db.write_bytes(b"not a duckdb file")
+
+    assert model_builds(db, ["model.p.orders"]) == {}
+
+
 @pytest.mark.parametrize("tz", ["America/New_York", "Asia/Tokyo"])
 def test_dbt_reads_return_utc_instants_in_any_time_zone(tmp_path, tz):
     """Capture and read in a non-UTC zone; every datetime comes back as the captured instant, in UTC."""
@@ -596,10 +630,13 @@ def test_dbt_reads_return_utc_instants_in_any_time_zone(tmp_path, tz):
         "with DuckDBFileBackend(metadata_db_path(root), read_only=True) as b:\n"
         "    standing = b.dbt_node_standings()['model.p.orders']\n"
         "    (inv,) = b.dbt_invocations()\n"
+        "    naive = (before.replace(tzinfo=None), after.replace(tzinfo=None))\n"
+        "    in_naive_window = b.dbt_invocations(captured_between=naive)\n"
         "times = [standing.latest_at, standing.last_success_at, inv.started_at]\n"
         "print(json.dumps({\n"
         "    'times': [t.isoformat() for t in times],\n"
         "    'captured_in_window': before <= inv.captured_at <= after,\n"
+        "    'naive_window_is_utc': [i.invocation_id for i in in_naive_window] == ['inv-tz'],\n"
         "    'captured_offset': inv.captured_at.utcoffset().total_seconds(),\n"
         "}))\n"
     )
@@ -616,4 +653,5 @@ def test_dbt_reads_return_utc_instants_in_any_time_zone(tmp_path, tz):
     result = json.loads(out.stdout)
     assert result["times"] == [started.isoformat()] * 3
     assert result["captured_in_window"] is True
+    assert result["naive_window_is_utc"] is True
     assert result["captured_offset"] == 0

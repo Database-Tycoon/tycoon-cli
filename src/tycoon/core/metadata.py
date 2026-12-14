@@ -45,7 +45,9 @@ class MetadataBackend(Protocol):
         """Captured dbt invocations, newest first.
 
         ``id_prefix`` matches literally (``%`` and ``_`` are not wildcards).
-        ``captured_between`` is inclusive at both ends.
+        ``captured_between`` is inclusive at both ends; naive bounds are read
+        as UTC, as in ``query_events``. Invocations with no recorded start
+        time sort after every invocation that has one.
         """
         ...
 
