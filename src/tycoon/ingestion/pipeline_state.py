@@ -171,6 +171,26 @@ def _settled_plan(pipeline_name: str, shared: Path, project: Path) -> StatePlan 
     return StatePlan(pipeline_name, CarryOver.NOT_NEEDED, reason, shared, project)
 
 
+def _unparseable_toml(paths: list[str]) -> list[str]:
+    """Each existing file in ``paths`` that tomlkit can't parse, with tomlkit's error.
+
+    dlt reports every candidate path when one of its TOML files fails, so this
+    finds the one the user has to fix.
+    """
+    import tomlkit
+    from tomlkit.exceptions import ParseError
+
+    broken = []
+    for candidate in map(Path, paths):
+        try:
+            tomlkit.parse(candidate.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        except ParseError as exc:
+            broken.append(f"{candidate.resolve()} ({exc})")
+    return broken
+
+
 def _restore_setting(pipeline_name: str) -> bool:
     """``restores_from_destination``, or ``StateCarryOverError`` when dlt can't read its config.
 
@@ -186,16 +206,15 @@ def _restore_setting(pipeline_name: str) -> bool:
     try:
         return restores_from_destination(pipeline_name)
     except ConfigurationException as exc:
-        source = "dlt's config"
-        if isinstance(exc, TomlProviderReadException):
-            found = [str(Path(p).resolve()) for p in exc.full_paths if Path(p).is_file()]
-            source = ", ".join(found) or exc.file_name
-        cause = str(exc).replace("\n", " ")
+        broken = _unparseable_toml(exc.full_paths) if isinstance(exc, TomlProviderReadException) else []
+        if broken:
+            cause = "; ".join(broken)
+        else:
+            cause = "dlt's config ({}: {})".format(type(exc).__name__, str(exc).replace("\n", " "))
         raise StateCarryOverError(
-            f"Couldn't read dlt's restore_from_destination setting for '{pipeline_name}' from {source} "
-            f"({type(exc).__name__}: {cause}). Nothing was copied. Fix the config and rerun: tycoon needs that "
-            "setting to decide whether to copy the shared dlt state into the project or let dlt restore the "
-            "project's own."
+            f"Couldn't read dlt's restore_from_destination setting for '{pipeline_name}' from {cause}. "
+            "Nothing was copied. Fix the config and rerun: tycoon needs that setting to decide whether to "
+            "copy the shared dlt state into the project or let dlt restore the project's own."
         ) from exc
 
 
