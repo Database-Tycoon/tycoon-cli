@@ -211,6 +211,10 @@ class DuckDBSqlBackend:
     """Every ``MetadataBackend`` method, written once against a DuckDB connection.
 
     Subclasses say where the database is by implementing ``_connect``.
+
+    Opening and every read raise ``MetadataUnavailable`` when DuckDB fails.
+    Writes (``append_event``, ``upsert_snapshot``) still raise DuckDB's own
+    ``duckdb.Error``.
     """
 
     def __init__(self, *, read_only: bool = False) -> None:
@@ -230,7 +234,13 @@ class DuckDBSqlBackend:
         with _store_errors_as_unavailable():
             self._con = self._connect()
             if not self._read_only:
-                self._con.execute(EVENTS_DDL)
+                try:
+                    self._con.execute(EVENTS_DDL)
+                except duckdb.Error:
+                    # __exit__ never runs when __enter__ raises, so close here.
+                    self._con.close()
+                    self._con = None
+                    raise
         return self
 
     def __exit__(self, *args: object) -> None:

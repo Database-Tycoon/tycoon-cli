@@ -34,7 +34,7 @@ def model_builds(metadata_db: Path, unique_ids: list[str]) -> dict[str, ModelBui
     """
     if not unique_ids:
         return {}
-    location = MetadataLocation(backend="duckdb_file", target=str(metadata_db), origin="default")
+    location = MetadataLocation.default_from_file(metadata_db)
     try:
         with open_metadata_backend(location, read_only=True) as backend:
             standings = backend.dbt_node_standings(unique_ids)

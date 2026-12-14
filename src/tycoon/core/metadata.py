@@ -48,6 +48,20 @@ class MetadataLocation(BaseModel, frozen=True):
             project_root=project_root,
         )
 
+    @classmethod
+    def default_from_file(cls, file: Path) -> MetadataLocation:
+        """The default location, given its file instead of the project root.
+
+        For readers that still take the store's path. Each one moves to a
+        resolved location once it takes a ``MetadataLocation`` itself. Any
+        other file raises ``ValueError``, so a path can't be labelled as the
+        default when it isn't.
+        """
+        location = cls.default(file.parent.parent)
+        if location.file != file:
+            raise ValueError(f"{file} is not a project's default metadata store")
+        return location
+
 
 class EventFilter(BaseModel):
     source_id: str | None = None

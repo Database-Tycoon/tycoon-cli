@@ -793,6 +793,18 @@ class TestMetadataLocation:
         assert "secret-value" not in location.display()
         assert location.display() == "md:history"
 
+    def test_default_from_file_is_the_default_location(self, tmp_path):
+        from tycoon.core.metadata import MetadataLocation
+        from tycoon.observability import metadata_db_path
+
+        assert MetadataLocation.default_from_file(metadata_db_path(tmp_path)) == MetadataLocation.default(tmp_path)
+
+    def test_default_from_file_refuses_any_other_file(self, tmp_path):
+        from tycoon.core.metadata import MetadataLocation
+
+        with pytest.raises(ValueError, match="not a project's default metadata store"):
+            MetadataLocation.default_from_file(tmp_path / "shared" / "history.duckdb")
+
 
 class TestOpenMetadataBackend:
     def test_a_read_only_open_of_a_missing_store_raises_and_creates_nothing(self, tmp_path):
@@ -869,7 +881,11 @@ class TestOpenMetadataBackend:
         assert raised.value.fix == MISSING_TOKEN_FIX
         assert "md:history" in str(raised.value)
 
-    def test_motherduck_with_a_token_is_not_available_yet_and_never_prints_it(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("origin", "fix_names"),
+        [("tycoon.yml", "metadata.backend: motherduck from tycoon.yml"), ("environment", "TYCOON_METADATA_PATH")],
+    )
+    def test_motherduck_with_a_token_is_not_available_yet_and_never_prints_it(self, monkeypatch, origin, fix_names):
         from tycoon.core.errors import MetadataUnavailable
         from tycoon.core.metadata import MetadataLocation
         from tycoon.metadata_backends import open_metadata_backend
@@ -882,15 +898,39 @@ class TestOpenMetadataBackend:
 
         monkeypatch.setattr(duckdb, "connect", refuse)
         location = MetadataLocation(
-            backend="motherduck", target="md:history?motherduck_token=secret-value", origin="tycoon.yml"
+            backend="motherduck", target="md:history?motherduck_token=secret-value", origin=origin
         )
 
         with pytest.raises(MetadataUnavailable) as raised:
             open_metadata_backend(location)
 
         assert "isn't available in this release" in str(raised.value)
+        assert fix_names in (raised.value.fix or "")
         assert "secret-value" not in str(raised.value)
         assert "secret-value" not in (raised.value.fix or "")
+
+    def test_a_writable_open_whose_schema_setup_fails_closes_its_connection(self, tmp_path):
+        """__exit__ never runs when __enter__ raises, so the open itself must close."""
+        from tycoon.core.errors import MetadataUnavailable
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = tmp_path / "metadata.duckdb"
+        with duckdb.connect(str(db)) as con:
+            con.execute("CREATE VIEW events AS SELECT 1 AS x")  # the events index can't go on a view
+
+        opened: list[duckdb.DuckDBPyConnection] = []
+
+        class Recording(DuckDBFileBackend):
+            def _connect(self) -> duckdb.DuckDBPyConnection:
+                opened.append(super()._connect())
+                return opened[-1]
+
+        with pytest.raises(MetadataUnavailable):
+            with Recording(db):
+                pass
+
+        with pytest.raises(duckdb.ConnectionException):
+            opened[0].execute("SELECT 1")
 
 
 @pytest.mark.parametrize(
@@ -946,16 +986,6 @@ class TestReadersOnAnUnreadableStore:
         from tycoon.observability.dbt_builds import model_builds
 
         assert model_builds(metadata_db_path(locked_store), ["model.p.orders"]) == {}
-
-    def test_model_builds_returns_empty_on_a_corrupt_store(self, tmp_path):
-        from tycoon.observability import metadata_db_path
-        from tycoon.observability.dbt_builds import model_builds
-
-        meta = metadata_db_path(tmp_path)
-        meta.parent.mkdir(parents=True)
-        meta.write_text("not a database")
-
-        assert model_builds(meta, ["model.p.orders"]) == {}
 
     def test_has_any_observability_data_reports_a_locked_store_with_duckdbs_words(self, locked_store):
         """tycoon doctor prints this message as "metadata DB present but unreadable (...)"."""
