@@ -11,6 +11,7 @@ run-history tables to a file that doesn't have them yet.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Self
 
@@ -18,9 +19,29 @@ import duckdb
 from pydantic import TypeAdapter, ValidationError
 
 from tycoon.core.events import BaseEvent, Event
+from tycoon.core.ledger import DbtInvocationSummary, DbtNodeResult, NodeStanding
 from tycoon.core.metadata import EventFilter
 
 EVENT_ADAPTER: TypeAdapter[Event] = TypeAdapter(Event)
+
+_SUCCESS_STATUSES = ["success", "pass"]
+
+
+def instant(column: str) -> str:
+    """SQL for a stored time as an instant.
+
+    Capture binds aware UTC datetimes into naive ``TIMESTAMP`` columns, which
+    DuckDB stores as wall-clock time in the writing session's time zone.
+    Casting back to ``TIMESTAMPTZ`` reads that wall-clock time in the reading
+    session's zone, which recovers the instant when both share a zone. On a
+    ``TIMESTAMPTZ`` column the cast is a no-op.
+    """
+    return f"{column}::TIMESTAMPTZ"
+
+
+def _utc(value: datetime | None) -> datetime | None:
+    return value.astimezone(UTC) if value is not None else None
+
 
 EVENTS_DDL = """
 CREATE TABLE IF NOT EXISTS events (
@@ -264,3 +285,125 @@ class DuckDBSqlBackend:
         if row is None:
             return None
         return json.loads(row[0])
+
+    def _has_tables(self, *names: str) -> bool:
+        """Whether the store holds these tables; an events-only store from 0.1.x does not."""
+        rows = self.connection.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+        ).fetchall()
+        present = {name for (name,) in rows}
+        return all(name in present for name in names)
+
+    def dbt_node_standings(
+        self,
+        unique_ids: Collection[str] | None = None,
+        *,
+        resource_type: str | None = None,
+        commands: Collection[str] | None = None,
+    ) -> dict[str, NodeStanding]:
+        if unique_ids is not None and not unique_ids:
+            return {}
+        if commands is not None and not commands:
+            return {}
+        if not self._has_tables("dbt_runs", "dbt_nodes"):
+            return {}
+
+        where: list[str] = []
+        params: list[object] = []
+        if unique_ids is not None:
+            where.append("list_contains(?, n.node_name)")
+            params.append(list(unique_ids))
+        if resource_type is not None:
+            where.append("n.resource_type = ?")
+            params.append(resource_type)
+        if commands is not None:
+            where.append("list_contains(?, r.command)")
+            params.append(list(commands))
+        clause = f"WHERE {' AND '.join(where)}" if where else ""
+        started = instant("r.started_at")
+        rows = self.connection.execute(
+            "SELECT n.node_name, any_value(n.resource_type), arg_max(n.status, r.started_at), "
+            f"  max({started}), max({started}) FILTER (WHERE list_contains(?, n.status)) "
+            "FROM dbt_runs r JOIN dbt_nodes n ON n.invocation_id = r.invocation_id "
+            f"{clause} GROUP BY n.node_name",
+            [_SUCCESS_STATUSES, *params],
+        ).fetchall()
+        return {
+            unique_id: NodeStanding(
+                unique_id=unique_id,
+                resource_type=kind or "",
+                latest_status=status or "",
+                latest_at=_utc(latest_at),
+                last_success_at=_utc(success_at),
+            )
+            for unique_id, kind, status, latest_at, success_at in rows
+        }
+
+    def dbt_invocations(
+        self,
+        *,
+        id_prefix: str | None = None,
+        command: str | None = None,
+        captured_between: tuple[datetime, datetime] | None = None,
+    ) -> list[DbtInvocationSummary]:
+        if not self._has_tables("dbt_runs"):
+            return []
+
+        where: list[str] = []
+        params: list[object] = []
+        if id_prefix is not None:
+            where.append("starts_with(invocation_id, ?)")
+            params.append(id_prefix)
+        if command is not None:
+            where.append("command = ?")
+            params.append(command)
+        if captured_between is not None:
+            where.append(f"{instant('captured_at')} BETWEEN ? AND ?")
+            params.extend(captured_between)
+        clause = f"WHERE {' AND '.join(where)}" if where else ""
+        rows = self.connection.execute(
+            "SELECT invocation_id, command, target_name, "
+            f"  {instant('started_at')}, {instant('captured_at')}, "
+            "  COALESCE(models_ok, 0), COALESCE(models_error, 0), "
+            "  COALESCE(tests_passed, 0), COALESCE(tests_failed, 0) "
+            f"FROM dbt_runs {clause} "
+            "ORDER BY started_at DESC, captured_at DESC, invocation_id",
+            params,
+        ).fetchall()
+        return [
+            DbtInvocationSummary(
+                invocation_id=invocation_id,
+                command=cmd,
+                target=target,
+                started_at=_utc(started_at),
+                captured_at=_utc(captured_at),
+                models_ok=models_ok,
+                models_errored=models_errored,
+                tests_passed=tests_passed,
+                tests_failed=tests_failed,
+            )
+            for (
+                invocation_id,
+                cmd,
+                target,
+                started_at,
+                captured_at,
+                models_ok,
+                models_errored,
+                tests_passed,
+                tests_failed,
+            ) in rows
+        ]
+
+    def dbt_node_results(self, invocation_id: str) -> list[DbtNodeResult]:
+        if not self._has_tables("dbt_nodes"):
+            return []
+        rows = self.connection.execute(
+            "SELECT node_name, COALESCE(resource_type, ''), COALESCE(status, '') "
+            "FROM dbt_nodes WHERE invocation_id = ? ORDER BY node_name",
+            [invocation_id],
+        ).fetchall()
+        return [
+            DbtNodeResult(invocation_id=invocation_id, unique_id=unique_id, resource_type=kind, status=status)
+            for unique_id, kind, status in rows
+        ]
