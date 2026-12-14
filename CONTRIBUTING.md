@@ -266,9 +266,14 @@ The size and title checks currently appear as **visible, non-blocking CI warning
 - **No comments describing *what* the code does.** Well-named identifiers do
   that. Only write a comment when *why* is non-obvious — a subtle invariant,
   a workaround for a specific bug, behavior that would surprise a reader.
-- **No unused imports, no half-finished implementations, no backwards-compat
-  shims.** v0.1 is pre-1.0; we don't have users locked into old behavior.
-  Delete aggressively.
+- **No unused imports and no half-finished implementations.** Inside internal
+  code, delete freely and leave no compatibility shims: nothing outside the
+  package depends on it. The public surface is different: commands and their
+  options, `tycoon.yml` settings (including ones older releases wrote), and the
+  warning classes in `tycoon.deprecation`. Changing any of those goes through a
+  deprecation, so a project an older tycoon created keeps working and gets
+  told what to change. See the
+  [compatibility policy](https://database-tycoon.github.io/tycoon-cli/reference/compatibility/).
 - **Type hints everywhere** — we target `ruff` + `ty` clean. Forward
   references as string literals are fine when needed for circular imports.
 - **Commits**: one logical change per commit, imperative mood, body explaining
