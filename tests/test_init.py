@@ -456,6 +456,59 @@ class TestTemplateScaffold:
         data = yaml.safe_load((tmp_path / "tycoon.yml").read_text())
         assert data["name"] == "csv-import"
 
+    @pytest.mark.parametrize("name_args", [[], ["--name", ""]], ids=["no-name", "empty-name"])
+    def test_template_messages_name_template_not_directory(self, cli_runner, tmp_path, monkeypatch, name_args):
+        """Without --name, init reports the template's name, which tycoon.yml holds (#676)."""
+        project = tmp_path / "foo"
+        project.mkdir()
+        monkeypatch.chdir(project)
+        result = cli_runner.invoke(app, ["init", "--template", "csv-import", "--no-venv", *name_args])
+        assert result.exit_code == 0, result.stdout
+        out = " ".join(result.stdout.split())
+        assert "Initializing tycoon project: csv-import" in out
+        assert "Project 'csv-import' initialized from template 'csv-import'!" in out
+        assert "'foo'" not in out
+
+    def test_template_messages_use_name_flag(self, cli_runner, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["init", "--template", "csv-import", "--name", "rc-demo", "--no-venv"])
+        assert result.exit_code == 0, result.stdout
+        assert "Project 'rc-demo' initialized from template 'csv-import'!" in " ".join(result.stdout.split())
+
+    def test_unknown_template_still_fails_cleanly(self, cli_runner, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["init", "--template", "no-such-template", "--no-venv"])
+        assert result.exit_code == 1
+        assert "Template 'no-such-template' not found" in " ".join(result.output.split())
+        assert not (tmp_path / "tycoon.yml").exists()
+
+    def test_changed_dbt_name_is_reported(self, cli_runner, tmp_path, monkeypatch):
+        """init says when the dbt project name differs from the Tycoon name (#676)."""
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["init", "--template", "nyc-transit", "--name", "NYC Demo", "--no-venv"])
+        assert result.exit_code == 0, result.stdout
+        out = " ".join(result.stdout.split())
+        assert "Named the dbt project 'NYC_Demo'" in out
+        assert "'NYC Demo' was not used as is" in out
+
+    def test_template_shipped_dbt_project_keeps_its_name(self, cli_runner, tmp_path, monkeypatch):
+        """A template's own dbt_project.yml is copied as is: --name does not
+        rename it and no dbt name message is printed. Pins current behaviour
+        until it is decided whether --name should rename it (#676 follow-up)."""
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["init", "--template", "csv-import", "--name", "rc-demo", "--no-venv"])
+        assert result.exit_code == 0, result.stdout
+        assert yaml.safe_load((tmp_path / "tycoon.yml").read_text())["name"] == "rc-demo"
+        dbt = yaml.safe_load((tmp_path / "dbt_project" / "dbt_project.yml").read_text())
+        assert dbt["name"] == "csv_import"
+        assert "Named the dbt project" not in result.stdout
+
+    def test_valid_dbt_name_is_not_reported(self, cli_runner, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["init", "--template", "nyc-transit", "--name", "nyc_demo", "--no-venv"])
+        assert result.exit_code == 0, result.stdout
+        assert "Named the dbt project" not in result.stdout
+
 
 class TestSetProjectName:
     """``set_project_name`` edits tycoon.yml in place (#441)."""

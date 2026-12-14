@@ -79,6 +79,18 @@ def get_template_path(name: str) -> Path:
     return path
 
 
+def template_project_name(name: str) -> str:
+    """Return the project name a template's ``tycoon.yml`` declares.
+
+    This is the name ``tycoon init -t <name>`` writes when ``--name`` is
+    not passed. Falls back to the template name if the file has none.
+    Raises ``FileNotFoundError`` like :func:`get_template_path`.
+    """
+    data = yaml.safe_load((get_template_path(name) / "tycoon.yml").read_text()) or {}
+    declared = data.get("name") if isinstance(data, dict) else None
+    return str(declared) if declared else name
+
+
 # ---------------------------------------------------------------------------
 # Blank project scaffolding
 # ---------------------------------------------------------------------------
@@ -302,6 +314,14 @@ def _scaffold_dbt_project(
     """
     dbt_dir.mkdir(parents=True, exist_ok=True)
     profile_name = _sanitize_dbt_name(name)
+    if profile_name != name:
+        # dbt rejects the Tycoon name as written; say so instead of
+        # letting tycoon.yml and dbt_project.yml disagree silently (#676).
+        info(
+            f"Named the dbt project '{escape(profile_name)}': dbt project names "
+            "use only letters, digits and underscores, cannot start with a digit "
+            f"and cannot be a dbt reserved name, so '{escape(name)}' was not used as is."
+        )
 
     (dbt_dir / "dbt_project.yml").write_text(
         yaml.dump(
