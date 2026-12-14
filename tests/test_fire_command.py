@@ -415,3 +415,41 @@ def _count_for(output: str, label: str) -> int:
             digits = [tok for tok in line.replace("│", " ").split() if tok.isdigit()]
             return int(digits[-1])
     raise AssertionError(f"no row labelled {label!r} in:\n{output}")
+
+
+# ---------------------------------------------------------------------------
+# A metadata file that can't be read
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def unreadable_metadata(project: Path) -> Path:
+    """A project whose metadata file exists but is not a DuckDB database."""
+    meta = metadata_db_path(project)
+    meta.parent.mkdir(parents=True)
+    meta.write_text("not a database")
+    return project
+
+
+class TestUnreadableMetadata:
+    def test_fire_falls_back_to_run_results(self, unreadable_metadata, cli_runner):
+        _write_run_results(
+            unreadable_metadata / "dbt_project",
+            "inv-a",
+            [_result("model.p.orders", "success"), _result("test.p.nn_id", "fail")],
+        )
+        result = cli_runner.invoke(app, ["fire"])
+        assert result.exit_code == 0
+        assert "nn_id" in result.output
+        assert "1 failing test(s)" in result.output
+
+    def test_firehouse_falls_back_to_run_results(self, unreadable_metadata, cli_runner):
+        _write_run_results(unreadable_metadata / "dbt_project", "inv-a", [_result("test.p.nn_id", "fail")])
+        result = cli_runner.invoke(app, ["firehouse"])
+        assert result.exit_code == 0
+        assert _count_for(result.output, "Fire trucks on duty") == 1
+
+    def test_fire_run_finds_no_run(self, unreadable_metadata, cli_runner):
+        result = cli_runner.invoke(app, ["fire", "--run", "inv-a"])
+        assert result.exit_code == 0
+        assert "No run found matching 'inv-a'" in result.output
