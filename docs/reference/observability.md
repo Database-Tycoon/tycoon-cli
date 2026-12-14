@@ -247,6 +247,8 @@ If captures stop showing up, check:
 3. For dlt traces: `<pipelines_dir>/<pipeline>/trace.pickle` exists, where `<pipelines_dir>` is `$DLT_DATA_DIR/pipelines` when that variable is set and `~/.dlt/pipelines` otherwise
 4. For dbt manifests: `<dbt_project_dir>/target/manifest.json` exists after the run
 
+When a capture step fails with an error, tycoon prints a `WARN` line on stderr that names the cause, and the command's exit code is unaffected.
+
 ## Related
 
 - [`tycoon data history`](../commands/data/history.md)

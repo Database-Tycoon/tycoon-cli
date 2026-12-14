@@ -191,13 +191,14 @@ class TestCaptureDltTraceFromDisk:
         result = capture_dlt_trace(meta, "nonexistent_pipeline", pipelines_dir)
         assert result is None
 
-    def test_safe_wrapper_swallows_missing_pipeline(self, tmp_path: Path) -> None:
+    def test_safe_wrapper_skips_an_unnamed_or_missing_pipeline_silently(self, tmp_path: Path) -> None:
         meta = metadata_db_path(tmp_path)
         ensure_schema(meta)
 
-        capture_dlt_trace_safe(meta, None)  # explicit no-op on missing name
-        capture_dlt_trace_safe(meta, "nope", pipelines_dir=tmp_path / "x")
-        # Just make sure neither call raised.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert capture_dlt_trace_safe(meta, None) is None
+            assert capture_dlt_trace_safe(meta, "nope", pipelines_dir=tmp_path / "x") is None
 
     def test_reads_real_pickle(self, tmp_path: Path) -> None:
         """Pickle a trace dict directly — the loader's fallback path handles
@@ -258,6 +259,7 @@ class TestSafeWrappersWarnWithTheCause:
             assert capture_dlt_safe(meta, raw_db) is None
 
         assert len(record) == 1
+        assert str(meta) in str(record[0].message)
         assert record[0].filename == __file__
 
     def test_trace_capture_on_a_corrupt_metadata_file_warns(self, tmp_path: Path) -> None:
@@ -265,8 +267,12 @@ class TestSafeWrappersWarnWithTheCause:
         pipelines_dir = tmp_path / "dlt_home"
         _write_trace(pipelines_dir, _sample_trace())
 
-        with pytest.warns(TycoonWarning, match=r"Could not record the dlt trace for pipeline 'sample_pipeline'"):
+        with pytest.warns(
+            TycoonWarning, match=r"Could not record the dlt trace for pipeline 'sample_pipeline'"
+        ) as record:
             assert capture_dlt_trace_safe(meta, "sample_pipeline", pipelines_dir) is None
+
+        assert str(meta) in str(record[0].message)
 
     def test_unreadable_trace_warns_and_captures_nothing(self, tmp_path: Path) -> None:
         meta = metadata_db_path(tmp_path)

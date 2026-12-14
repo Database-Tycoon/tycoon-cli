@@ -418,7 +418,7 @@ def capture_dlt_safe(metadata_db: Path, raw_db: Path) -> None:
     except Exception as exc:
         # Broad on purpose: recording run history must never fail an ingest.
         warnings.warn(
-            f"Could not record dlt loads in run history ({type(exc).__name__}: {exc}); "
+            f"Could not record dlt loads in run history at {metadata_db} ({type(exc).__name__}: {exc}); "
             "the ingest itself was not affected.",
             TycoonWarning,
             stacklevel=2,
@@ -443,7 +443,7 @@ def capture_dlt_trace_safe(
     except Exception as exc:
         # Broad on purpose: recording run history must never fail an ingest.
         warnings.warn(
-            f"Could not record the dlt trace for pipeline '{pipeline_name}' in run history "
+            f"Could not record the dlt trace for pipeline '{pipeline_name}' in run history at {metadata_db} "
             f"({type(exc).__name__}: {exc}); the ingest itself was not affected.",
             TycoonWarning,
             stacklevel=2,

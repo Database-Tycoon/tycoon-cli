@@ -444,7 +444,7 @@ def capture_dbt_safe(
     except Exception as exc:
         # Broad on purpose: recording run history must never fail a dbt run.
         warnings.warn(
-            f"Could not record the dbt run in run history ({type(exc).__name__}: {exc}); "
+            f"Could not record the dbt run in run history at {metadata_db} ({type(exc).__name__}: {exc}); "
             "the dbt command itself was not affected.",
             TycoonWarning,
             stacklevel=2,
@@ -461,7 +461,8 @@ def capture_dbt_manifest_safe(
     except Exception as exc:
         # Broad on purpose: recording schema changes must never fail a dbt run.
         warnings.warn(
-            f"Could not record dbt schema changes in run history ({type(exc).__name__}: {exc}); "
+            f"Could not record dbt schema changes in run history at {metadata_db} "
+            f"({type(exc).__name__}: {exc}); "
             "the dbt command itself was not affected.",
             TycoonWarning,
             stacklevel=2,

@@ -234,15 +234,17 @@ class TestCaptureDbtManifestRoundTrip:
         dbt_dir.mkdir()
         assert capture_dbt_manifest(meta, dbt_dir) is None
 
-    def test_safe_wrapper_swallows_exceptions(self, tmp_path: Path) -> None:
+    def test_safe_wrapper_skips_an_invalid_manifest_silently(self, tmp_path: Path) -> None:
         meta = metadata_db_path(tmp_path)
         ensure_schema(meta)
-        # Passing a path with a bogus manifest shouldn't raise.
         dbt_dir = tmp_path / "dbt_project"
         target = dbt_dir / "target"
         target.mkdir(parents=True)
         (target / "manifest.json").write_text("{not valid json")
-        capture_dbt_manifest_safe(meta, dbt_dir)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert capture_dbt_manifest_safe(meta, dbt_dir) is None
 
 
 def _corrupt_metadata_db(project_root: Path) -> Path:
@@ -270,6 +272,7 @@ class TestSafeWrappersWarnWithTheCause:
             assert capture_dbt_manifest_safe(meta, dbt_dir) is None
 
         assert len(record) == 1
+        assert str(meta) in str(record[0].message)
         assert record[0].filename == __file__
 
     def test_run_capture_on_a_corrupt_metadata_file_warns(self, tmp_path: Path) -> None:
@@ -281,6 +284,7 @@ class TestSafeWrappersWarnWithTheCause:
             assert capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0) is None
 
         assert len(record) == 1
+        assert str(meta) in str(record[0].message)
 
     def test_missing_artifacts_stay_silent(self, tmp_path: Path) -> None:
         meta = _corrupt_metadata_db(tmp_path)
