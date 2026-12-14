@@ -8,6 +8,8 @@ Most people run a new tycoon against a project an older one created. This page s
 - Settings in `tycoon.yml`, including the ones older releases wrote.
 - The warning classes in `tycoon.deprecation`, for code that imports tycoon.
 
+A few other parts of tycoon carry a promise of their own, listed under [Other promised surfaces](#other-promised-surfaces).
+
 ## How a deprecation works
 
 When tycoon is going to remove or rename something on that list:
@@ -24,6 +26,47 @@ WARN <what> is deprecated and will be removed in tycoon <version>. Use <replacem
 ```
 
 Some warnings add the release that deprecated the feature, or a sentence on how to migrate.
+
+## Other promised surfaces
+
+Each promise in this section comes from an accepted design decision record, cited by number. The records are kept in the tycoon-cli repository rather than on this site.
+
+### The `raw_destination` import path
+
+The `_run.py` shim tycoon writes for each installed source imports `tycoon.ingestion.destination.raw_destination`, in every shim written by 0.2.5 or later. Its import path and its signature, one `target` argument that takes a string or a `Path`, are frozen, so shims already on your disk keep working after an upgrade without being regenerated. Source: record 0002.
+
+### Exit codes
+
+From 0.2.7, every command exits with one of these codes. Source: record 0004.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Success, including reports that describe problems in the data, such as stale sources |
+| 1 | tycoon or the project failed |
+| 2 | Invalid arguments or options |
+| The child process's code | Commands that wrap another process, such as `tycoon run` and the dbt-backed `tycoon data transform` commands, exit with that process's code |
+
+No existing failure changes its exit code. A code above 2 can only arrive with a new opt-in flag, never by reassigning an existing failure.
+
+### JSON output
+
+From 0.2.8, a command's `--json` output is one JSON document whose top-level keys are `schema_version`, `command`, `tycoon_version`, `ok`, `data`, `error` and `warnings`. Source: record 0004.
+
+- These keys are frozen. Later releases only add optional keys.
+- `schema_version` is per command. Removing, renaming, retyping or changing the meaning of a field bumps it, and the old version stays available for at least one minor release.
+- An error code listed in the docs is never renamed or reused for another condition.
+
+### The metadata schema
+
+Run history is stored in `.tycoon/metadata.duckdb`, described in the [observability reference](observability.md). Source: record 0005.
+
+- The tables tycoon writes there keep their names and columns.
+- A store written by 0.1.10 or later stays readable.
+- The planned move to time-zone-aware timestamps ([#600](https://github.com/Database-Tycoon/tycoon-cli/issues/600)) runs as a versioned migration that keeps a backup copy of the file.
+
+### The Python API
+
+There is no public Python API yet: the `tycoon` package exports only `__version__`. Anything else you import from tycoon, apart from the surfaces on this page, has no written promise yet.
 
 ## Where warnings appear
 
