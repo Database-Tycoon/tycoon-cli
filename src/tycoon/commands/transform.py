@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+import warnings
 from collections import Counter, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from rich.markup import escape
 from tycoon.config import config
 from tycoon.core.events import SourceFreshnessChecked
 from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_token, resolve_profile
+from tycoon.deprecation import TycoonWarning
 from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 from tycoon.motherduck import has_motherduck_token, missing_token_message
 from tycoon.observability import FRESHNESS_LOG_DIR, freshness_event, metadata_db_path, read_freshness_artifacts
@@ -137,15 +139,11 @@ def _capture_dbt_and_refresh_safe(
     run_results_path = config.dbt_project_dir / "target" / "run_results.json"
     try:
         fresh = run_results_path.stat().st_mtime >= started_at
-    except Exception:
+    except OSError:
         fresh = False
 
     try:
-        from tycoon.observability import (
-            capture_dbt_manifest_safe,
-            capture_dbt_safe,
-            metadata_db_path,
-        )
+        from tycoon.observability import capture_dbt_manifest_safe, capture_dbt_safe
         from tycoon.scaffolding.rill_generator import refresh_usage_dashboards
 
         meta = metadata_db_path(config.root)
@@ -156,15 +154,17 @@ def _capture_dbt_and_refresh_safe(
             capture_dbt_safe(meta, config.dbt_project_dir, command=dbt_cmd, exit_code=exit_code)
         capture_dbt_manifest_safe(meta, config.dbt_project_dir)
         refresh_usage_dashboards(project_root=config.root, rill_dir=config.rill_dir)
-    except Exception:
-        pass
+    except (duckdb.Error, OSError) as exc:
+        warnings.warn(
+            f"Could not refresh the Rill usage dashboards ({type(exc).__name__}: {exc}).",
+            TycoonWarning,
+            stacklevel=2,
+        )
 
     try:
         import json
 
         from tycoon.core.events import DBT_ERROR_STATUSES, DbtRunCompleted
-        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
-        from tycoon.observability import metadata_db_path
 
         if fresh:
             with open(run_results_path, encoding="utf-8") as f:
@@ -197,16 +197,16 @@ def _capture_dbt_and_refresh_safe(
         )
         with DuckDBFileBackend(metadata_db_path(config.root)) as b:
             b.append_event(event)
-    except Exception:
-        pass
+    except (duckdb.Error, OSError, ValueError) as exc:
+        _warn_not_recorded(metadata_db_path(config.root), exc)
 
 
 def _auto_osi_scaffold_safe() -> None:
     """Re-emit dbt_project/semantic/osi.yaml after a successful dbt run.
 
-    Opt-in via ``transform.auto_osi_scaffold: true`` in tycoon.yml. Never
-    raises into the dbt command's own success path — OSI failures are
-    informational only.
+    Opt-in via ``transform.auto_osi_scaffold: true`` in tycoon.yml. A scaffold
+    that fails, or cannot write the file, is reported and leaves dbt's exit
+    code alone.
     """
     project = config.project
     if project is None or not project.transform.auto_osi_scaffold:
@@ -231,8 +231,8 @@ def _auto_osi_scaffold_safe() -> None:
         )
         if result.error:
             info(f"OSI auto-scaffold failed: {result.error}")
-    except Exception:
-        pass
+    except OSError as exc:
+        info(f"OSI auto-scaffold failed: {escape(str(exc))}")
 
 
 def _resolve_for_run(
@@ -487,15 +487,19 @@ def _freshness_tally(event: SourceFreshnessChecked) -> str:
     return f"{len(event.sources)} {noun} checked: {breakdown}"
 
 
+def _warn_not_recorded(metadata_path: Path, exc: Exception) -> None:
+    err_console.print(
+        f"[dim]Warning: this run was not recorded in {escape(str(metadata_path))}: {escape(str(exc))}[/dim]"
+    )
+
+
 def _record_freshness(event: SourceFreshnessChecked, metadata_path: Path) -> bool:
     """Append the event to run history. A failed write warns and leaves dbt's exit code alone."""
     try:
         with DuckDBFileBackend(metadata_path) as backend:
             backend.append_event(event)
     except (duckdb.Error, OSError) as exc:
-        err_console.print(
-            f"[dim]Warning: this run was not recorded in {escape(str(metadata_path))}: {escape(str(exc))}[/dim]"
-        )
+        _warn_not_recorded(metadata_path, exc)
         return False
     return True
 
