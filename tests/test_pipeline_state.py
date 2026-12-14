@@ -18,7 +18,7 @@ import pytest
 from dlt.common.configuration.container import Container
 from dlt.common.configuration.specs.pluggable_run_context import PluggableRunContext
 
-from tycoon.deprecation import TycoonWarning
+from tycoon.cli import app
 from tycoon.ingestion import pipeline_state as ps
 
 MALFORMED_CONFIG_TOML = "[pipelines\nrestore_from_destination = true\n"
@@ -216,12 +216,13 @@ class TestMotherDuckPlan:
         assert plan.action is ps.CarryOver.COPY_UNVERIFIED
         assert "restore_from_destination is off" in plan.reason
 
-    def test_unreadable_restore_setting_copies_with_a_warning(self, tmp_path: Path) -> None:
+    def test_unreadable_restore_setting_stops_before_planning_a_copy(self, tmp_path: Path) -> None:
         project, shared = self._dirs(tmp_path)
-        with _dlt_started_in(tmp_path, MALFORMED_CONFIG_TOML), pytest.warns(TycoonWarning, match=UNREADABLE_SETTING):
-            plan = ps.plan_motherduck_carry_over("github", project, shared)
-        assert plan.action is ps.CarryOver.COPY_UNVERIFIED
-        assert "off or unreadable" in plan.reason
+        with _dlt_started_in(tmp_path, MALFORMED_CONFIG_TOML), pytest.raises(ps.StateCarryOverError) as stopped:
+            ps.plan_motherduck_carry_over("github", project, shared)
+        assert str(stopped.value).startswith(UNREADABLE_SETTING)
+        assert "Nothing was copied" in str(stopped.value)
+        assert not project.exists()
 
     def test_existing_project_state_is_kept(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
@@ -239,28 +240,96 @@ class TestMotherDuckPlan:
 
 
 class TestUnreadableRestoreSetting:
-    """gh-696: a broken dlt config reads as restore off, and says why."""
+    """gh-703: a dlt config tycoon can't read stops the first run before any state is copied."""
 
-    @pytest.mark.parametrize(
-        ("config_toml", "cause"),
-        [
-            (MALFORMED_CONFIG_TOML, "TomlProviderReadException"),
-            ('[pipelines]\nrestore_from_destination = "sometimes"\n', "ConfigValueCannotBeCoercedException"),
-        ],
-        ids=["malformed-toml", "uncoercible-value"],
-    )
-    def test_upgraded_project_with_shared_state_is_told_why(self, tmp_path: Path, config_toml: str, cause: str) -> None:
+    def _shared_state_from_two_projects(self, tmp_path: Path) -> Path:
+        """The shape an older tycoon leaves: both projects ran ``github`` in dlt's shared directory."""
         _run(tmp_path / "a.duckdb", "raw_a", "a", 10)
         _run(tmp_path / "b.duckdb", "raw_b", "b", 5)
         project = tmp_path / "project_a"
         project.mkdir()
+        return project
 
-        with _dlt_started_in(project, config_toml), pytest.warns(TycoonWarning, match=UNREADABLE_SETTING) as caught:
-            plan = _plan(tmp_path / "a.duckdb", "raw_a", project)
+    @pytest.mark.parametrize(
+        ("config_toml", "names", "cause"),
+        [
+            (MALFORMED_CONFIG_TOML, "config.toml", "TomlProviderReadException"),
+            (
+                '[pipelines]\nrestore_from_destination = "sometimes"\n',
+                "dlt's config",
+                "ConfigValueCannotBeCoercedException",
+            ),
+        ],
+        ids=["malformed-toml", "uncoercible-value"],
+    )
+    def test_stops_with_the_file_and_dlts_error(self, tmp_path: Path, config_toml: str, names: str, cause: str) -> None:
+        project = self._shared_state_from_two_projects(tmp_path)
 
-        assert plan.action is ps.CarryOver.COPY_UNVERIFIED
-        assert "off or unreadable" in plan.reason
-        assert cause in str(caught[0].message)
+        with _dlt_started_in(project, config_toml), pytest.raises(ps.StateCarryOverError) as stopped:
+            _plan(tmp_path / "a.duckdb", "raw_a", project)
+
+        message = str(stopped.value)
+        assert message.startswith(f"{UNREADABLE_SETTING} from ")
+        assert names in message
+        assert cause in message
+        assert "Nothing was copied" in message
+        assert not ps.project_dlt_data_dir(project).exists()
+
+    def test_names_the_malformed_file_and_where_dlt_failed(self, tmp_path: Path) -> None:
+        project = self._shared_state_from_two_projects(tmp_path)
+
+        with _dlt_started_in(project, MALFORMED_CONFIG_TOML), pytest.raises(ps.StateCarryOverError) as stopped:
+            _plan(tmp_path / "a.duckdb", "raw_a", project)
+
+        assert f"from {(project / '.dlt' / 'config.toml').resolve()} (" in str(stopped.value)
+        assert "at line 1 col 10" in str(stopped.value)
+
+    @pytest.mark.parametrize("restore", ["true", "false"])
+    def test_once_fixed_the_plan_is_what_a_good_config_gives(self, tmp_path: Path, restore: str) -> None:
+        project = self._shared_state_from_two_projects(tmp_path)
+        good_config = f"[pipelines]\nrestore_from_destination = {restore}\n"
+        with _dlt_started_in(project, good_config):
+            planned_with_a_good_config = _plan(tmp_path / "a.duckdb", "raw_a", project)
+
+        with _dlt_started_in(project, MALFORMED_CONFIG_TOML), pytest.raises(ps.StateCarryOverError):
+            _plan(tmp_path / "a.duckdb", "raw_a", project)
+        with _dlt_started_in(project, good_config):
+            planned_after_the_fix = _plan(tmp_path / "a.duckdb", "raw_a", project)
+
+        assert planned_after_the_fix == planned_with_a_good_config
+        assert planned_after_the_fix.action is not ps.CarryOver.NOT_NEEDED
+
+    def test_once_fixed_the_upgraded_run_loads_no_duplicates(self, tmp_path: Path) -> None:
+        project = self._shared_state_from_two_projects(tmp_path)
+        a_db = tmp_path / "a.duckdb"
+        with _dlt_started_in(project, MALFORMED_CONFIG_TOML), pytest.raises(ps.StateCarryOverError):
+            _run_in_project(project, a_db, "raw_a", "a", 12)
+        assert not (ps.project_pipelines_dir(project) / "github").exists()
+
+        with _dlt_started_in(project, "[pipelines]\nrestore_from_destination = true\n"):
+            plan = _run_in_project(project, a_db, "raw_a", "a", 12)
+
+        assert plan.action is ps.CarryOver.RESTORE_FROM_DESTINATION
+        assert _rows(a_db, "raw_a") == (12, 12)
+
+    def test_doctor_reports_it_and_exits_normally(self, tmp_path: Path, cli_runner) -> None:
+        _run(tmp_path / "b.duckdb", "raw_b", "b", 5)
+        project = tmp_path / "project_a"
+        project.mkdir()
+        (project / "tycoon.yml").write_text(
+            "name: demo\ndatabase:\n  raw: raw.duckdb\nsources:\n  github:\n    type: github\n    schema: raw_github\n"
+        )
+        _run(project / "raw.duckdb", "raw_github", "a", 10)
+        _run(tmp_path / "b.duckdb", "raw_b", "b", 6)
+
+        with _dlt_started_in(project, MALFORMED_CONFIG_TOML):
+            result = cli_runner.invoke(app, ["doctor"])
+
+        assert result.exit_code == 0, result.output
+        output = " ".join(result.output.split())
+        assert f"dlt state for 'github': {UNREADABLE_SETTING}" in output
+        assert "Nothing was copied" in output
+        assert not (ps.project_pipelines_dir(project) / "github").exists()
 
     def test_other_errors_propagate_before_anything_is_copied(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -274,8 +343,8 @@ class TestUnreadableRestoreSetting:
 
         monkeypatch.setattr("dlt.common.configuration.resolve_configuration", broken)
         with pytest.raises(RuntimeError, match="not a config problem"):
-            _plan(tmp_path / "a.duckdb", "raw_a", project)
-        assert not project.exists()
+            _run_in_project(project, tmp_path / "a.duckdb", "raw_a", "a", 12)
+        assert not (ps.project_pipelines_dir(project) / "github").exists()
 
 
 class TestCarryOver:
