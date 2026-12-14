@@ -23,15 +23,17 @@ import typer
 from rich.markup import escape
 from rich.table import Table
 
-from tycoon.commands.context import project_config
-from tycoon.config import TycoonConfig
+from tycoon.config import TycoonConfig, load_config
 from tycoon.core.errors import MetadataStoreMissing
 from tycoon.services.findings import Finding, resolve_run, run_findings, standing_findings
 from tycoon.utils.console import console, error, header, info, warn
 
 
-def _require_project(ctx: typer.Context) -> TycoonConfig:
-    cfg = project_config(ctx)
+def _require_project() -> TycoonConfig:
+    # load_config() is still the only place that checks tycoon.yml's
+    # schema_version (warns when older, exits when newer). #638 moves that
+    # check into the CLI's project guard; until then fire keeps calling it.
+    cfg = load_config()
     if not cfg.has_project_file:
         error("No tycoon.yml found. Run [bold]tycoon init[/bold] first.")
         raise typer.Exit(1)
@@ -58,7 +60,6 @@ def _report_model_errors(models_errored: int, scope: str) -> None:
 
 
 def fire(
-    ctx: typer.Context,
     run: str | None = typer.Option(
         None,
         "--run",
@@ -75,7 +76,7 @@ def fire(
     Models that failed to build are not fires; when there are any, the output
     says so and points at tycoon data history.
     """
-    cfg = _require_project(ctx)
+    cfg = _require_project()
     header("Fires")
 
     if run:
@@ -114,14 +115,14 @@ def fire(
         _report_model_errors(findings.models_errored, "in their latest run")
 
 
-def firehouse(ctx: typer.Context) -> None:
+def firehouse() -> None:
     """Count fire trucks on duty: one per failing test.
 
     Counts the same failing tests as tycoon fire (each test's newest result).
     In the 3D city each one sends a fire truck from the firehouse; a truck
     means a problem awaits a response, never that a fix is running.
     """
-    cfg = _require_project(ctx)
+    cfg = _require_project()
     header("Firehouse")
 
     findings = standing_findings(cfg)

@@ -81,6 +81,29 @@ def test_requires_tycoon_yml(no_project, cli_runner, command):
     assert "No tycoon.yml found" in result.output
 
 
+@pytest.mark.parametrize("command", ["fire", "firehouse"])
+def test_a_project_without_schema_version_is_nudged_to_upgrade(tmp_path, monkeypatch, cli_runner, command):
+    """A tycoon.yml from an older release still gets the upgrade nudge."""
+    (tmp_path / "tycoon.yml").write_text("name: test\nversion: 0.1.0\nsources: {}\n")
+    monkeypatch.chdir(tmp_path)
+
+    result = cli_runner.invoke(app, [command])
+
+    assert result.exit_code == 0
+    assert "Run 'tycoon init --upgrade' to migrate." in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("command", ["fire", "firehouse"])
+def test_a_project_from_a_newer_tycoon_is_refused(tmp_path, monkeypatch, cli_runner, command):
+    (tmp_path / "tycoon.yml").write_text("name: test\nversion: 0.1.0\nschema_version: 99\nsources: {}\n")
+    monkeypatch.chdir(tmp_path)
+
+    result = cli_runner.invoke(app, [command])
+
+    assert result.exit_code == 1
+    assert "schema_version 99 is newer than this tycoon supports" in " ".join(result.output.split())
+
+
 def test_commands_are_registered_at_the_top_level(cli_runner):
     result = cli_runner.invoke(app, ["--help"])
     assert result.exit_code == 0

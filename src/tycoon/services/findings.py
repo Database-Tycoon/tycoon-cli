@@ -66,10 +66,11 @@ def standing_findings(cfg: TycoonConfig) -> Findings | None:
 
 
 def resolve_run(cfg: TycoonConfig, ref: str) -> list[str]:
-    """The invocation ids ``ref`` could name, newest first: none, one, or several when ambiguous.
+    """The invocation ids ``ref`` could name: none, one, or several when ambiguous.
 
     ``ref`` is a dbt invocation id prefix, or a prefix of the id ``tycoon data
-    history`` prints for a dbt run. Raises ``MetadataStoreMissing`` when no run
+    history`` prints for a dbt run. Invocation id matches come newest first;
+    several history ids come in event order, oldest first. Raises ``MetadataStoreMissing`` when no run
     history has been captured; a store that can't be read matches nothing.
     """
     try:

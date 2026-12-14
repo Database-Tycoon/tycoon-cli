@@ -69,9 +69,13 @@ def _capture(
     assert capture_dbt(metadata_db_path(cfg.root), cfg.dbt_project_dir, command=command) == invocation_id
 
 
-def _record_transform_event(cfg: TycoonConfig, at: datetime, command: str = "build") -> str:
+def _record_transform_event(
+    cfg: TycoonConfig, at: datetime, command: str = "build", event_id: str | None = None
+) -> str:
     """The DbtRunCompleted event `tycoon data transform` writes after capturing; returns its history id."""
     event = DbtRunCompleted(source_id="dbt", runtime_id="dbt", command=command, target="dev", timestamp=at)
+    if event_id is not None:
+        event = event.model_copy(update={"event_id": event_id})
     with DuckDBFileBackend(metadata_db_path(cfg.root)) as backend:
         backend.append_event(event)
     return event.event_id
@@ -168,15 +172,12 @@ class TestResolveRun:
         assert resolve_run(cfg, history_id) == []
 
     def test_an_ambiguous_history_prefix_returns_every_candidate(self, cfg):
-        first = _record_transform_event(cfg, datetime.now(tz=UTC))
-        second = _record_transform_event(cfg, datetime.now(tz=UTC))
-        shared = ""
-        for a, b in zip(first, second, strict=True):
-            if a != b:
-                break
-            shared += a
+        now = datetime.now(tz=UTC)
+        _record_transform_event(cfg, now, event_id="abc1-0000")
+        _record_transform_event(cfg, now, event_id="abc2-0000")
+        _record_transform_event(cfg, now, event_id="def3-0000")
 
-        assert sorted(resolve_run(cfg, shared)) == sorted([first, second])
+        assert sorted(resolve_run(cfg, "abc")) == ["abc1-0000", "abc2-0000"]
 
     def test_no_store_raises_store_missing(self, cfg):
         with pytest.raises(MetadataStoreMissing):
