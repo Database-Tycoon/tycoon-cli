@@ -77,12 +77,44 @@ For a dbt invocation, `show` prints:
 
 The schema-changes table comes from v0.1.3's observability v2b. It's only populated when there's a previous snapshot to diff against — the first invocation in a project's history shows nothing here.
 
+## Source freshness runs
+
+[`tycoon data transform freshness`](transform.md#freshness-check-how-recently-sources-were-loaded) adds one row per run, under the `dbt` tool:
+
+```
+│ 2026-12-03 14:22 │ dbt  │ source freshness (f3f89dd1) │   ✗    │ 108ms · 3 sources · 1 warn · 1 error │
+│ 2026-12-03 14:30 │ dbt  │ source freshness (5c1e02aa) │   !    │ 95ms · 2 sources · 1 warn            │
+```
+
+The status column is a red cross when dbt exited non-zero or any source is in error, a yellow `!` when a source warned or no source was checked, and a green tick otherwise. Details give the number of sources checked, then how many warned and how many were in error, or `no sources recorded` when dbt checked nothing or tycoon could not read its results. `--tool dbt` and `--layer` include these rows, and `--source` hides them, as it hides every dbt row.
+
+`show <id>` prints the status (`failed`, `success, with N warnings`, `success, but no sources checked`, or `success, but its results could not be read` with the reason on the Error line), then one row per source:
+
+```
+  Error: dbt exited with code 1: 1 source in error
+                          Sources
+┏━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Source       ┃ Status        ┃ Max loaded at    ┃   Age ┃
+┡━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
+│ raw.orders   │ pass          │ 2026-12-03 14:18 │ 4m00s │
+│ raw.refunds  │ warn          │ 2026-11-29 08:00 │ 4d    │
+│ raw.payments │ runtime error │ —                │     — │
+└──────────────┴───────────────┴──────────────────┴───────┘
+  Error: raw.payments: Runtime Error in source payments (models/sources.yml)
+  Conversion Error: timestamp field value out of range: ...
+```
+
+Max loaded at is shown in local time. When dbt itself failed, for example on an unknown target, `show` prints dbt's error line and no table.
+
+The rows live in the `events` table as `source_freshness_checked`. tycoon 0.1.10 to 0.2.5 skip them, so a project that goes back to an older version keeps the rest of its history.
+
 ## What feeds the history
 
 | Captured from | Tables in `metadata.duckdb` |
 |---|---|
 | `tycoon data sources run` | `dlt_runs`, `dlt_rows_by_table`, `dlt_trace_runs`, `dlt_trace_steps`, `dlt_trace_jobs` |
 | `tycoon data transform run/test/build` | `dbt_runs`, `dbt_nodes`, `dbt_manifest_snapshots`, `dbt_schema_changes` |
+| `tycoon data transform freshness` | `events` (one `source_freshness_checked` row per run) |
 
 `tycoon run dbt ...` (passthrough) is **deliberately not** captured — it would fire on every ad-hoc `dbt show` / `dbt compile`, polluting the history. Only `tycoon data transform <cmd>` triggers a capture.
 
