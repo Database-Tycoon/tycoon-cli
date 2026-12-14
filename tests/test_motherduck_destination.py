@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib.machinery
+import copy
 import importlib.util
 import os
+import pickle
 import secrets
 import sys
 import types
@@ -394,6 +396,21 @@ class TestMissingExtra:
         assert caught.value.code == "environment.missing_extra"
         assert caught.value.extra == "motherduck"
         assert caught.value.fix == "pip install 'database-tycoon[motherduck]'"
+
+    @pytest.mark.parametrize("clone", [pickle.loads, copy.copy, copy.deepcopy], ids=["pickle", "copy", "deepcopy"])
+    def test_it_survives_pickling_and_copying_with_its_extra(self, clone):
+        from tycoon.core.errors import MissingExtra
+
+        original = MissingExtra("needs pyarrow", extra="motherduck", fix="pip install 'database-tycoon[motherduck]'")
+        sent = pickle.dumps(original) if clone is pickle.loads else original
+
+        result = clone(sent)
+
+        assert type(result) is MissingExtra
+        assert str(result) == "needs pyarrow"
+        assert result.message == "needs pyarrow"
+        assert result.extra == "motherduck"
+        assert result.fix == "pip install 'database-tycoon[motherduck]'"
 
     def test_raw_destination_keeps_the_0_2_5_ingestion_error(self, md_token, monkeypatch):
         from tycoon.core.errors import MissingExtra

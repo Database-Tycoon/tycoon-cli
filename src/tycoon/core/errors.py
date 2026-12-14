@@ -8,7 +8,7 @@ message text, and show the ``fix`` when there is one. The base is a
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Any, ClassVar
 
 
 class TycoonError(RuntimeError):
@@ -53,6 +53,10 @@ class MissingExtra(DestinationError):
 
     code = "environment.missing_extra"
 
-    def __init__(self, *args: object, extra: str, fix: str | None = None) -> None:
+    def __init__(self, *args: object, extra: str = "", fix: str | None = None) -> None:
         super().__init__(*args, fix=fix)
         self.extra = extra
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # The default replays only ``args``; the state restores ``extra`` and ``fix``.
+        return (type(self), self.args, self.__dict__)
