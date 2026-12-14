@@ -64,10 +64,10 @@ def analyze_cmd(
         typer.Option(
             "--all",
             help=(
-                "Analyze every registered source. Sources whose raw DB "
-                "doesn't exist yet are skipped with a warning rather than "
-                "failing the run. Mutually exclusive with the source-name "
-                "argument."
+                "Analyze every registered source. A local raw database "
+                "file that doesn't exist yet is skipped with a warning "
+                "rather than failing the run. Mutually exclusive with the "
+                "source-name argument."
             ),
         ),
     ] = False,
