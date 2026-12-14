@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import warnings
 from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
 
+from tycoon.deprecation import TycoonWarning
 from tycoon.observability.store import ensure_schema
 
 # ---------------------------------------------------------------------------
@@ -232,7 +234,14 @@ def _load_trace_dict(pipeline_name: str, pipelines_dir: Path | None = None) -> d
     if callable(to_dict):
         try:
             return to_dict()
-        except Exception:
+        except Exception as exc:
+            # Broad on purpose: a trace that can't be read must never fail an ingest.
+            warnings.warn(
+                f"Could not read the dlt trace for pipeline '{pipeline_name}' ({type(exc).__name__}: {exc}); "
+                "run history will lack this run's step and job details.",
+                TycoonWarning,
+                stacklevel=2,
+            )
             return None
     return obj if isinstance(obj, dict) else None
 
@@ -403,11 +412,17 @@ def capture_dlt_trace(
 
 
 def capture_dlt_safe(metadata_db: Path, raw_db: Path) -> None:
-    """Best-effort wrapper around capture_dlt; swallows all exceptions."""
+    """Best-effort wrapper around capture_dlt; warns instead of raising."""
     try:
         capture_dlt(metadata_db, raw_db)
-    except Exception:
-        pass
+    except Exception as exc:
+        # Broad on purpose: recording run history must never fail an ingest.
+        warnings.warn(
+            f"Could not record dlt loads in run history ({type(exc).__name__}: {exc}); "
+            "the ingest itself was not affected.",
+            TycoonWarning,
+            stacklevel=2,
+        )
 
 
 def capture_dlt_trace_safe(
@@ -415,7 +430,7 @@ def capture_dlt_trace_safe(
     pipeline_name: str | None,
     pipelines_dir: Path | None = None,
 ) -> None:
-    """Best-effort wrapper around capture_dlt_trace; swallows all exceptions.
+    """Best-effort wrapper around capture_dlt_trace; warns instead of raising.
 
     A ``None`` pipeline_name is a no-op — the runner may not always know the
     pipeline name (legacy paths) and we'd rather skip the enrichment than
@@ -425,5 +440,11 @@ def capture_dlt_trace_safe(
         return
     try:
         capture_dlt_trace(metadata_db, pipeline_name, pipelines_dir)
-    except Exception:
-        pass
+    except Exception as exc:
+        # Broad on purpose: recording run history must never fail an ingest.
+        warnings.warn(
+            f"Could not record the dlt trace for pipeline '{pipeline_name}' in run history "
+            f"({type(exc).__name__}: {exc}); the ingest itself was not affected.",
+            TycoonWarning,
+            stacklevel=2,
+        )

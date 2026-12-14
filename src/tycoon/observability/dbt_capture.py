@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import warnings
 from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
 
 from tycoon.core.events import DBT_ERROR_STATUSES
+from tycoon.deprecation import TycoonWarning
 from tycoon.observability.store import ensure_schema
 
 # ---------------------------------------------------------------------------
@@ -436,19 +438,31 @@ def capture_dbt_safe(
     command: str | None = None,
     exit_code: int | None = None,
 ) -> None:
-    """Best-effort wrapper around capture_dbt; swallows all exceptions."""
+    """Best-effort wrapper around capture_dbt; warns instead of raising."""
     try:
         capture_dbt(metadata_db, dbt_project_dir, command, exit_code)
-    except Exception:
-        pass
+    except Exception as exc:
+        # Broad on purpose: recording run history must never fail a dbt run.
+        warnings.warn(
+            f"Could not record the dbt run in run history ({type(exc).__name__}: {exc}); "
+            "the dbt command itself was not affected.",
+            TycoonWarning,
+            stacklevel=2,
+        )
 
 
 def capture_dbt_manifest_safe(
     metadata_db: Path,
     dbt_project_dir: Path,
 ) -> None:
-    """Best-effort wrapper around capture_dbt_manifest; swallows all exceptions."""
+    """Best-effort wrapper around capture_dbt_manifest; warns instead of raising."""
     try:
         capture_dbt_manifest(metadata_db, dbt_project_dir)
-    except Exception:
-        pass
+    except Exception as exc:
+        # Broad on purpose: recording schema changes must never fail a dbt run.
+        warnings.warn(
+            f"Could not record dbt schema changes in run history ({type(exc).__name__}: {exc}); "
+            "the dbt command itself was not affected.",
+            TycoonWarning,
+            stacklevel=2,
+        )

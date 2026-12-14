@@ -8,12 +8,17 @@ pickle format in the test fixtures.
 
 from __future__ import annotations
 
+import pickle
+import warnings
 from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
+import pytest
 
+from tycoon.deprecation import TycoonWarning
 from tycoon.observability import (
+    capture_dlt_safe,
     capture_dlt_trace,
     capture_dlt_trace_from_dict,
     capture_dlt_trace_safe,
@@ -211,6 +216,95 @@ class TestCaptureDltTraceFromDisk:
 
         txn = capture_dlt_trace(meta, "sample_pipeline", pipelines_dir)
         assert txn == "txn-001"
+
+
+class _TraceThatCannotBeRead:
+    """Stands in for a pickled dlt PipelineTrace whose ``asdict()`` fails."""
+
+    def asdict(self) -> dict:
+        raise KeyError("step_info")
+
+
+def _corrupt_metadata_db(project_root: Path) -> Path:
+    meta = metadata_db_path(project_root)
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    meta.write_bytes(b"this is not a duckdb file\n" * 64)
+    return meta
+
+
+def _write_trace(pipelines_dir: Path, trace: object, pipeline_name: str = "sample_pipeline") -> None:
+    pipeline_dir = pipelines_dir / pipeline_name
+    pipeline_dir.mkdir(parents=True)
+    with (pipeline_dir / "trace.pickle").open("wb") as f:
+        pickle.dump(trace, f)
+
+
+def _write_raw_db(raw_db: Path) -> None:
+    con = duckdb.connect(str(raw_db))
+    try:
+        con.execute("CREATE SCHEMA raw_sample")
+        con.execute("CREATE TABLE raw_sample.widgets (id INTEGER)")
+    finally:
+        con.close()
+
+
+class TestSafeWrappersWarnWithTheCause:
+    def test_load_capture_on_a_corrupt_metadata_file_warns(self, tmp_path: Path) -> None:
+        meta = _corrupt_metadata_db(tmp_path)
+        raw_db = tmp_path / "raw.duckdb"
+        _write_raw_db(raw_db)
+
+        with pytest.warns(TycoonWarning, match=r"Could not record dlt loads .*IOException") as record:
+            assert capture_dlt_safe(meta, raw_db) is None
+
+        assert len(record) == 1
+        assert record[0].filename == __file__
+
+    def test_trace_capture_on_a_corrupt_metadata_file_warns(self, tmp_path: Path) -> None:
+        meta = _corrupt_metadata_db(tmp_path)
+        pipelines_dir = tmp_path / "dlt_home"
+        _write_trace(pipelines_dir, _sample_trace())
+
+        with pytest.warns(TycoonWarning, match=r"Could not record the dlt trace for pipeline 'sample_pipeline'"):
+            assert capture_dlt_trace_safe(meta, "sample_pipeline", pipelines_dir) is None
+
+    def test_unreadable_trace_warns_and_captures_nothing(self, tmp_path: Path) -> None:
+        meta = metadata_db_path(tmp_path)
+        ensure_schema(meta)
+        pipelines_dir = tmp_path / "dlt_home"
+        _write_trace(pipelines_dir, _TraceThatCannotBeRead())
+
+        with pytest.warns(TycoonWarning, match=r"Could not read the dlt trace .*KeyError: 'step_info'"):
+            assert capture_dlt_trace(meta, "sample_pipeline", pipelines_dir) is None
+
+        con = duckdb.connect(str(meta), read_only=True)
+        try:
+            assert con.execute("SELECT count(*) FROM dlt_trace_runs").fetchone() == (0,)
+        finally:
+            con.close()
+
+    def test_missing_raw_db_and_trace_stay_silent(self, tmp_path: Path) -> None:
+        meta = _corrupt_metadata_db(tmp_path)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            capture_dlt_safe(meta, tmp_path / "no_raw.duckdb")
+            capture_dlt_trace_safe(meta, "no_pipeline", tmp_path / "dlt_home")
+
+    def test_healthy_trace_capture_stays_silent(self, tmp_path: Path) -> None:
+        meta = metadata_db_path(tmp_path)
+        pipelines_dir = tmp_path / "dlt_home"
+        _write_trace(pipelines_dir, _sample_trace())
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            capture_dlt_trace_safe(meta, "sample_pipeline", pipelines_dir)
+
+        con = duckdb.connect(str(meta), read_only=True)
+        try:
+            assert con.execute("SELECT transaction_id FROM dlt_trace_runs").fetchall() == [("txn-001",)]
+        finally:
+            con.close()
 
 
 class TestTraceParquetExport:
