@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from typing import Self
 
 import duckdb
 from pydantic import TypeAdapter, ValidationError
@@ -183,7 +184,7 @@ class DuckDBSqlBackend:
             raise RuntimeError(f"Backend is not open. Use {type(self).__name__} as a context manager.")
         return self._con
 
-    def __enter__(self) -> DuckDBSqlBackend:
+    def __enter__(self) -> Self:
         self._con = self._connect()
         if not self._read_only:
             self._con.execute(EVENTS_DDL)

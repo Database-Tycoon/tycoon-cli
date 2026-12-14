@@ -264,7 +264,8 @@ def _schema_of(db: Path) -> dict[str, list[tuple]]:
                 "FROM duckdb_constraints() WHERE schema_name = 'main' ORDER BY ALL"
             ).fetchall(),
             "indexes": con.execute(
-                "SELECT table_name, index_name FROM duckdb_indexes() WHERE schema_name = 'main' ORDER BY ALL"
+                "SELECT table_name, index_name, is_unique, expressions FROM duckdb_indexes() "
+                "WHERE schema_name = 'main' ORDER BY ALL"
             ).fetchall(),
         }
 
