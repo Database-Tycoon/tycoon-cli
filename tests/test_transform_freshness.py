@@ -371,7 +371,9 @@ def test_unrecorded_transform_run_says_why_and_keeps_dbt_exit_code(
     result = project.tycoon("data", "transform", "run", *args)
 
     assert result.returncode == dbt_exit_code, _output(result)
-    assert f"Warning: this run was not recorded in {meta}:" in " ".join(result.stderr.split())
+    stderr = " ".join(result.stderr.split())
+    assert f"Warning: this run was not recorded in {meta}:" in stderr
+    assert "WARN Could not refresh the Rill usage dashboards (" in stderr
     meta.chmod(0o644)
     assert project.dbt_runs() == runs_before
 

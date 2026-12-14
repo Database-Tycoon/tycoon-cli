@@ -129,7 +129,10 @@ def _capture_dbt_and_refresh_safe(
     target: str | None = None,
     output_tail: Iterable[str] = (),
 ) -> None:
-    """Best-effort dbt observability capture + Rill dashboard refresh.
+    """Record this dbt invocation and refresh the Rill usage dashboards.
+
+    DuckDB and file errors, and an unreadable run_results.json, are reported
+    on stderr and leave dbt's exit code alone; anything else propagates.
 
     ``exit_code`` is dbt's own; ``None`` means the caller doesn't know it, and
     the run's outcome is then read from the node statuses alone. A failed run
@@ -205,8 +208,8 @@ def _auto_osi_scaffold_safe() -> None:
     """Re-emit dbt_project/semantic/osi.yaml after a successful dbt run.
 
     Opt-in via ``transform.auto_osi_scaffold: true`` in tycoon.yml. A scaffold
-    that fails, or cannot write the file, is reported and leaves dbt's exit
-    code alone.
+    error or a file that cannot be written is printed and leaves dbt's exit
+    code alone. ``result.warnings`` are not printed.
     """
     project = config.project
     if project is None or not project.transform.auto_osi_scaffold:

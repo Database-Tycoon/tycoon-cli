@@ -164,8 +164,10 @@ built-in in-memory OLAP. Dashboards are immediately usable without a dbt run.
 
 Every `tycoon data sources run` mirrors dlt's load history into `.tycoon/metadata.duckdb`.
 Every `tycoon data transform run/test/build` parses `target/run_results.json` and records
-one row per invocation plus one per model/test. Both captures are best-effort — they never
-break the underlying command.
+one row per invocation plus one per model/test. A capture that fails on a DuckDB or file
+error never changes the command's exit code. After a dbt run, tycoon prints the cause on
+stderr, for example `Warning: this run was not recorded in <path>: <cause>`, and exits
+with dbt's own code. Any other error in these steps is not hidden: it stops the command.
 
 Peek at history from the terminal:
 
