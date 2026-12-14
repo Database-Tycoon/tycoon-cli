@@ -1,0 +1,80 @@
+"""`tycoon data status` says why it can't show run history (gh-692).
+
+Each test builds a real project and a real `.tycoon/metadata.duckdb`; the
+corrupt case is a file of garbage bytes, which is what DuckDB sees after a
+truncated copy or a bad sync.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from tycoon.cli import app
+from tycoon.core.events import RunCompleted
+from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+from tycoon.observability import metadata_db_path
+
+_YML = (
+    "name: test\nversion: 0.1.0\nschema_version: 2\n"
+    "database:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\n"
+    "sources:\n  shop:\n    type: rest_api\n    schema: raw_shop\n"
+)
+_MODEL = {
+    "resource_type": "model",
+    "name": "stg_orders",
+    "schema": "main",
+    "original_file_path": "models/staging/stg_orders.sql",
+    "config": {"meta": {}},
+}
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    (tmp_path / "tycoon.yml").write_text(_YML)
+    target = tmp_path / "dbt_project" / "target"
+    target.mkdir(parents=True)
+    (target / "manifest.json").write_text(json.dumps({"nodes": {"model.p.stg_orders": _MODEL}}))
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _warn_lines(stderr: str) -> list[str]:
+    return [line for line in stderr.splitlines() if line.startswith("WARN ")]
+
+
+def test_corrupt_metadata_warns_and_the_view_still_renders(project: Path, cli_runner) -> None:
+    meta = metadata_db_path(project)
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    meta.write_bytes(b"not a duckdb file" * 256)
+
+    result = cli_runner.invoke(app, ["data", "status"])
+
+    assert result.exit_code == 0, result.output
+    warns = _warn_lines(result.stderr)
+    assert any("run history" in w and "IOException" in w and "not a valid DuckDB database file" in w for w in warns)
+    assert any("dbt build history" in w and "IOException" in w for w in warns)
+    assert "shop" in result.stdout
+    assert "last build never" in result.stdout
+
+
+def test_events_without_dbt_tables_is_not_an_error(project: Path, cli_runner) -> None:
+    """A project where only dlt has run: the dbt tables are absent, which is normal."""
+    with DuckDBFileBackend(metadata_db_path(project)) as backend:
+        backend.append_event(
+            RunCompleted(
+                source_id="shop",
+                runtime_id="dlt-managed",
+                timestamp=datetime.now(tz=UTC),
+                rows_loaded={"orders": 3},
+            )
+        )
+
+    result = cli_runner.invoke(app, ["data", "status"])
+
+    assert result.exit_code == 0, result.output
+    assert _warn_lines(result.stderr) == []
+    assert "last build never" in result.stdout
