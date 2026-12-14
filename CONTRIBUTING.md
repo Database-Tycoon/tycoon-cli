@@ -267,12 +267,13 @@ The size and title checks currently appear as **visible, non-blocking CI warning
   that. Only write a comment when *why* is non-obvious — a subtle invariant,
   a workaround for a specific bug, behavior that would surprise a reader.
 - **No unused imports and no half-finished implementations.** Inside internal
-  code, delete freely and leave no compatibility shims: nothing outside the
-  package depends on it. The public surface is different: commands and their
-  options, `tycoon.yml` settings (including ones older releases wrote), and the
-  warning classes in `tycoon.deprecation`. Changing any of those goes through a
-  deprecation, so a project an older tycoon created keeps working and gets
-  told what to change. See the
+  code, delete freely and leave no compatibility shims. The public surface is
+  different: commands and their options, `tycoon.yml` settings (including ones
+  older releases wrote), and the warning classes in `tycoon.deprecation`.
+  Removing or renaming any of those goes through a deprecation, so a project an
+  older tycoon created keeps working and gets told what to change. Files an
+  older release wrote, such as `.tycoon/metadata.duckdb`, must stay readable, so
+  their tables change only with a migration. See the
   [compatibility policy](https://database-tycoon.github.io/tycoon-cli/reference/compatibility/).
 - **Type hints everywhere** — we target `ruff` + `ty` clean. Forward
   references as string literals are fine when needed for circular imports.
