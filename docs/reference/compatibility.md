@@ -29,7 +29,7 @@ Some warnings add the release that deprecated the feature, or a sentence on how 
 
 ## Other promised surfaces
 
-Each promise in this section comes from an accepted design decision record, cited by number. The records are kept in the tycoon-cli repository rather than on this site.
+Each promise in this section comes from an accepted design decision record, cited by number.
 
 ### The `raw_destination` import path
 
@@ -37,14 +37,14 @@ The `_run.py` shim tycoon writes for each installed source imports `tycoon.inges
 
 ### Exit codes
 
-From 0.2.7, every command exits with one of these codes. Source: record 0004.
+Every command exits with one of these codes. Earlier releases already used the same codes; from 0.2.7 they are documented and promised. Source: record 0004.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Success, including reports that describe problems in the data, such as stale sources |
 | 1 | tycoon or the project failed |
 | 2 | Invalid arguments or options |
-| The child process's code | Commands that wrap another process, such as `tycoon run` and the dbt-backed `tycoon data transform` commands, exit with that process's code |
+| The child process's code | Commands that wrap another process, such as `tycoon run`, the dbt-backed `tycoon data transform` commands and the dbt step of `tycoon data run-all`, exit with that process's code |
 
 No existing failure changes its exit code. A code above 2 can only arrive with a new opt-in flag, never by reassigning an existing failure.
 
@@ -58,9 +58,9 @@ From 0.2.8, a command's `--json` output is one JSON document whose top-level key
 
 ### The metadata schema
 
-Run history is stored in `.tycoon/metadata.duckdb`, described in the [observability reference](observability.md). Source: record 0005.
+Run history is stored in `.tycoon/metadata.duckdb`. Source: record 0005.
 
-- The tables tycoon writes there keep their names and columns.
+- The observability tables documented in the [observability reference](observability.md) keep their names and columns.
 - A store written by 0.1.10 or later stays readable.
 - The planned move to time-zone-aware timestamps ([#600](https://github.com/Database-Tycoon/tycoon-cli/issues/600)) runs as a versioned migration that keeps a backup copy of the file.
 
