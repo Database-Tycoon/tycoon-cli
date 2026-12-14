@@ -68,8 +68,7 @@ def _sources_from_backend(metadata_db: Path) -> dict[str, dict]:
         return {}
     except (duckdb.Error, OSError) as exc:
         warnings.warn(
-            f"Could not read the run history in {metadata_db} ({type(exc).__name__}: {exc}); "
-            "the Sources panel shows no syncs.",
+            f"Run history could not be read: {type(exc).__name__}: {exc}. Showing sources without run history.",
             TycoonWarning,
             stacklevel=2,
         )
@@ -127,12 +126,9 @@ def layers() -> None:
 
         try:
             fivetran_sources = classify_fivetran_sources(latest_connector_snapshot(metadata_db))
-        except duckdb.CatalogException:
-            fivetran_sources = []
         except (duckdb.Error, OSError) as exc:
             warnings.warn(
-                f"Could not read the Fivetran connector snapshot in {metadata_db} ({type(exc).__name__}: {exc}); "
-                "the Sources panel shows no Fivetran connectors.",
+                f"Run history could not be read: {type(exc).__name__}: {exc}. Showing sources without run history.",
                 TycoonWarning,
                 stacklevel=2,
             )

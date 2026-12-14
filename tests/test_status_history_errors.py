@@ -16,7 +16,7 @@ import pytest
 from tycoon.cli import app
 from tycoon.core.events import RunCompleted
 from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
-from tycoon.observability import metadata_db_path
+from tycoon.observability import ensure_schema, metadata_db_path
 
 _YML = (
     "name: test\nversion: 0.1.0\nschema_version: 2\n"
@@ -55,8 +55,11 @@ def test_corrupt_metadata_warns_and_the_view_still_renders(project: Path, cli_ru
 
     assert result.exit_code == 0, result.output
     warns = _warn_lines(result.stderr)
-    assert any("run history" in w and "IOException" in w and "not a valid DuckDB database file" in w for w in warns)
-    assert any("dbt build history" in w and "IOException" in w for w in warns)
+    assert len(warns) == 1, warns
+    assert warns[0].startswith("WARN Run history could not be read: IOException")
+    assert "not a valid DuckDB database file" in warns[0]
+    assert "Showing sources without run history." in warns[0]
+    assert warns[0].count(str(metadata_db_path(project))) <= 1
     assert "shop" in result.stdout
     assert "last build never" in result.stdout
 
@@ -78,3 +81,13 @@ def test_events_without_dbt_tables_is_not_an_error(project: Path, cli_runner) ->
     assert result.exit_code == 0, result.output
     assert _warn_lines(result.stderr) == []
     assert "last build never" in result.stdout
+
+
+def test_metadata_from_before_the_events_table_is_not_an_error(project: Path, cli_runner) -> None:
+    """A 0.1.x project: observability tables exist, the events table does not."""
+    ensure_schema(metadata_db_path(project))
+
+    result = cli_runner.invoke(app, ["data", "status"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""

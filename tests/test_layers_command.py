@@ -180,7 +180,9 @@ class TestLayers:
 
         assert result.exit_code == 0, result.output
         warns = [line for line in result.stderr.splitlines() if line.startswith("WARN ")]
-        assert any("run history" in w and "IOException" in w and "not a valid DuckDB database file" in w for w in warns)
+        assert len(warns) == 1, warns
+        assert warns[0].startswith("WARN Run history could not be read: IOException")
+        assert "not a valid DuckDB database file" in warns[0]
         assert "shop" in result.stdout
 
     def test_corrupt_metadata_warns_about_the_fivetran_connectors(self, tmp_path, monkeypatch, cli_runner):
@@ -193,7 +195,16 @@ class TestLayers:
 
         assert result.exit_code == 0, result.output
         warns = [line for line in result.stderr.splitlines() if line.startswith("WARN ")]
-        assert any("Fivetran connector snapshot" in w and "IOException" in w for w in warns)
+        assert len(warns) == 1, warns
+        assert warns[0].startswith("WARN Run history could not be read: IOException")
+
+    def test_metadata_from_before_the_events_table_is_not_an_error(self, project, cli_runner):
+        ensure_schema(metadata_db_path(project))
+
+        result = cli_runner.invoke(app, ["data", "layers"])
+
+        assert result.exit_code == 0, result.output
+        assert result.stderr == ""
 
     def test_events_without_dbt_tables_is_not_an_error(self, project, cli_runner):
         with DuckDBFileBackend(metadata_db_path(project)) as backend:

@@ -75,8 +75,7 @@ def _sources_from_backend(metadata_db: Path) -> dict[str, dict]:
         return {}
     except (duckdb.Error, OSError) as exc:
         warnings.warn(
-            f"Could not read the run history in {metadata_db} ({type(exc).__name__}: {exc}); "
-            "the Sources panel shows no syncs.",
+            f"Run history could not be read: {type(exc).__name__}: {exc}. Showing sources without run history.",
             TycoonWarning,
             stacklevel=2,
         )
@@ -133,8 +132,7 @@ def _query_layer_last_build(metadata_db: Path, unique_ids: list[str]) -> datetim
         return None
     except (duckdb.Error, OSError) as exc:
         warnings.warn(
-            f"Could not read the dbt build history in {metadata_db} ({type(exc).__name__}: {exc}); "
-            "layers show their last build as never.",
+            f"Run history could not be read: {type(exc).__name__}: {exc}. Showing sources without run history.",
             TycoonWarning,
             stacklevel=2,
         )
