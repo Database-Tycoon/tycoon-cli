@@ -173,7 +173,7 @@ class LastBuildAt:
         # dbt's own source-freshness snapshot is per-table truth and beats
         # everything else for the sources it covers.
         for key, verdict in ctx.source_freshness_by_key.items():
-            loaded = _parse_iso(verdict.max_loaded_at)
+            loaded = _parse_max_loaded_at(verdict.max_loaded_at)
             if loaded is not None:
                 result[key] = loaded
         if ctx.runs is None:
@@ -194,13 +194,17 @@ class LastBuildAt:
         return result
 
 
-def _parse_iso(value: str | None) -> datetime | None:
+def _parse_max_loaded_at(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        loaded = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+    # dbt 1.12 writes the UTC minimum when loaded_at_field contains only NULLs.
+    if loaded.replace(tzinfo=None) == datetime.min and not loaded.utcoffset():
+        return None
+    return loaded
 
 
 BUILD_STATUS_VOCABULARY = frozenset({"success", "error", "skipped", "partial"})
