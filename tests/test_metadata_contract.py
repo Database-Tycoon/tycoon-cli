@@ -663,13 +663,14 @@ def test_dbt_reads_return_utc_instants_in_any_time_zone(tmp_path, tz):
 
 
 def _record_dlt_load(meta: Path) -> None:
-    """One mirrored dlt load, as capture_dlt leaves it in dlt_runs."""
+    """One row in dlt_runs, written by name so the test doesn't depend on column order."""
     from tycoon.observability import ensure_schema
 
     ensure_schema(meta)
     with duckdb.connect(str(meta)) as con:
         con.execute(
-            "INSERT INTO dlt_runs VALUES ('raw_chess', '1764000000.1', 0, ?, 'hash', ?)",
+            "INSERT INTO dlt_runs (source_schema, load_id, status, inserted_at, schema_version_hash, captured_at) "
+            "VALUES ('raw_chess', '1764000000.1', 0, ?, 'hash', ?)",
             [_at(1), _at(1)],
         )
 
@@ -736,3 +737,18 @@ class TestCounts:
         with DuckDBFileBackend(dbt_history, read_only=True) as backend:
             assert backend.counts() == MetadataCounts(dlt_loads=1, dbt_invocations=3)
         assert has_any_observability_data(dbt_history) == (True, True)
+
+    def test_an_unreadable_store_raises(self, tmp_path):
+        """A file DuckDB can't open is an error, not "no history", so doctor can say it's unreadable."""
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+        from tycoon.observability import has_any_observability_data
+
+        meta = tmp_path / ".tycoon" / "metadata.duckdb"
+        meta.parent.mkdir(parents=True)
+        meta.write_bytes(b"not a duckdb file")
+
+        with pytest.raises(duckdb.Error):
+            with DuckDBFileBackend(meta, read_only=True) as backend:
+                backend.counts()
+        with pytest.raises(duckdb.Error):
+            has_any_observability_data(meta)
