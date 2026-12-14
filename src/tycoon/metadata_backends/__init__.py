@@ -19,9 +19,13 @@ def open_metadata_backend(location: MetadataLocation, *, read_only: bool = False
     if location.backend == "motherduck":
         if not has_motherduck_token(location.target):
             raise MetadataUnavailable(missing_token_message(location.target), fix=MISSING_TOKEN_FIX)
+        if location.origin == "environment":
+            fix = "Unset TYCOON_METADATA_PATH to keep run history in .tycoon/metadata.duckdb."
+        else:
+            fix = "Remove metadata.backend: motherduck from tycoon.yml to keep run history in .tycoon/metadata.duckdb."
         raise MetadataUnavailable(
             f"Run history on MotherDuck ({display_target(location.target)}) isn't available in this release.",
-            fix="Remove metadata.backend: motherduck from tycoon.yml to keep run history in .tycoon/metadata.duckdb.",
+            fix=fix,
         )
 
     path = location.file

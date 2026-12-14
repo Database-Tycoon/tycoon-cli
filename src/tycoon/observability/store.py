@@ -77,7 +77,7 @@ def has_any_observability_data(metadata_db: Path) -> tuple[bool, bool]:
 
     A store that exists but can't be read raises ``MetadataUnavailable``.
     """
-    location = MetadataLocation(backend="duckdb_file", target=str(metadata_db), origin="default")
+    location = MetadataLocation.default_from_file(metadata_db)
     try:
         with open_metadata_backend(location, read_only=True) as backend:
             counts = backend.counts()
