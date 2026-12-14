@@ -453,11 +453,6 @@ def test_register_dbt_create_e2e(cli_runner, tmp_path, monkeypatch):
     )
 
     _rebind_config(monkeypatch, project)
-    # register.py also imports config at module scope — rebind that too.
-    from tycoon.commands import register as register_mod
-    from tycoon.config import TycoonConfig
-
-    monkeypatch.setattr(register_mod, "config", TycoonConfig(project_root=project))
 
     # The marquee v0.1.6 command — bootstrap dbt from scratch.
     result = cli_runner.invoke(app, ["register", "dbt", "--create"])
