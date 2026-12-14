@@ -2,6 +2,7 @@
 **unknown never renders as stale.**"""
 
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -205,6 +206,29 @@ def test_dbt_source_freshness_verdict_reaches_the_lot(tmp_path):
     assert orders.last_build_age_s == pytest.approx(6 * 3600)  # NOW is 12:00
     # Objects without a verdict stay unknown -- THE RULE holds for freshness.
     assert city.lots["marts.fct_revenue"].freshness_status is None
+
+
+@pytest.mark.parametrize(
+    ("max_loaded_at", "expected_utc"),
+    [
+        ("0001-01-01T00:00:00+00:00", None),
+        ("0001-01-01T00:00:00Z", None),
+        ("0001-01-01T00:00:00", None),
+        ("0001-01-01T00:00:01+00:00", datetime(1, 1, 1, 0, 0, 1)),
+        ("0001-01-01T00:00:00-01:00", datetime(1, 1, 1, 1)),
+    ],
+)
+def test_dbt_all_null_source_sentinel(tmp_path: Path, max_loaded_at: str, expected_utc: datetime | None) -> None:
+    from tests.fixtures.tycoon_factory import write_sources_json
+
+    root = make_tycoon_project(tmp_path / "fx")
+    write_sources_json(root, {"source.fx_dbt.raw.orders": ("error", max_loaded_at)})
+
+    orders = _city(load_context(root)).lots["raw.orders"]
+
+    assert orders.freshness_status == "error"
+    expected_age = (NOW - expected_utc).total_seconds() if expected_utc is not None else None
+    assert orders.last_build_age_s == expected_age
 
 
 def test_missing_sources_json_is_noted_when_sources_exist(tmp_path):
