@@ -2,12 +2,51 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from datetime import datetime
-from typing import Protocol
+from pathlib import Path
+from typing import Literal, Protocol
 
 from pydantic import BaseModel
 
 from tycoon.core.events import BaseEvent
 from tycoon.core.ledger import DbtInvocationSummary, DbtNodeResult, MetadataCounts, NodeStanding
+from tycoon.core.motherduck import display_target
+
+MetadataBackendKind = Literal["duckdb_file", "motherduck"]
+
+_DEFAULT_STORE = Path(".tycoon") / "metadata.duckdb"
+
+
+class MetadataLocation(BaseModel, frozen=True):
+    """Where a project's run history lives, and where that setting came from."""
+
+    backend: MetadataBackendKind
+    target: str  # a file path, or "md:<database>"
+    origin: Literal["default", "tycoon.yml", "environment"]
+    project_root: Path | None = None  # makes display() relative; None prints the target as is
+
+    @property
+    def file(self) -> Path | None:
+        """The store's file, or None when it isn't a local file."""
+        return Path(self.target) if self.backend == "duckdb_file" else None
+
+    def display(self) -> str:
+        """The location, safe to print: never a token, relative to the project root when inside it."""
+        path = self.file
+        if path is None:
+            return display_target(self.target)
+        if self.project_root is not None and path.is_relative_to(self.project_root):
+            return str(path.relative_to(self.project_root))
+        return str(path)
+
+    @classmethod
+    def default(cls, project_root: Path) -> MetadataLocation:
+        """``<root>/.tycoon/metadata.duckdb``, where every tycoon release has kept run history."""
+        return cls(
+            backend="duckdb_file",
+            target=str(project_root / _DEFAULT_STORE),
+            origin="default",
+            project_root=project_root,
+        )
 
 
 class EventFilter(BaseModel):

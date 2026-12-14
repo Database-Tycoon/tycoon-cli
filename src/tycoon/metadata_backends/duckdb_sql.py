@@ -11,16 +11,19 @@ run-history tables to a file that doesn't have them yet.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Self
 
 import duckdb
 from pydantic import TypeAdapter, ValidationError
 
+from tycoon.core.errors import MetadataUnavailable
 from tycoon.core.events import BaseEvent, Event
 from tycoon.core.ledger import DbtInvocationSummary, DbtNodeResult, MetadataCounts, NodeStanding
 from tycoon.core.metadata import EventFilter
+from tycoon.core.motherduck import redact_secrets
 
 EVENT_ADAPTER: TypeAdapter[Event] = TypeAdapter(Event)
 
@@ -41,6 +44,24 @@ def instant(column: str) -> str:
 
 def _utc(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC) if value is not None else None
+
+
+_UNAVAILABLE_FIX = (
+    "Wait for the other tycoon or DuckDB process using it to finish, or check that the file is a DuckDB database."
+)
+
+
+@contextmanager
+def _store_errors_as_unavailable() -> Iterator[None]:
+    """Re-raise a DuckDB failure on the store as MetadataUnavailable, keeping DuckDB's words.
+
+    The message is DuckDB's own text with any MotherDuck token removed, so a
+    caller that prints ``str(exc)`` shows what it showed before.
+    """
+    try:
+        yield
+    except duckdb.Error as exc:
+        raise MetadataUnavailable(redact_secrets(str(exc)), fix=_UNAVAILABLE_FIX) from exc
 
 
 EVENTS_DDL = """
@@ -206,9 +227,10 @@ class DuckDBSqlBackend:
         return self._con
 
     def __enter__(self) -> Self:
-        self._con = self._connect()
-        if not self._read_only:
-            self._con.execute(EVENTS_DDL)
+        with _store_errors_as_unavailable():
+            self._con = self._connect()
+            if not self._read_only:
+                self._con.execute(EVENTS_DDL)
         return self
 
     def __exit__(self, *args: object) -> None:
@@ -251,10 +273,7 @@ class DuckDBSqlBackend:
                 params.append(since)
 
         where = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-        rows = self.connection.execute(
-            f"SELECT payload FROM events {where} ORDER BY timestamp ASC, event_id ASC",
-            params,
-        ).fetchall()
+        rows = self._read(f"SELECT payload FROM events {where} ORDER BY timestamp ASC, event_id ASC", params)
 
         events: list[BaseEvent] = []
         for row in rows:
@@ -278,20 +297,19 @@ class DuckDBSqlBackend:
         )
 
     def read_snapshot(self, kind: str, key: str) -> dict | None:
-        row = self.connection.execute(
-            "SELECT blob FROM snapshots WHERE kind = ? AND key = ?",
-            [kind, key],
-        ).fetchone()
-        if row is None:
-            return None
-        return json.loads(row[0])
+        rows = self._read("SELECT blob FROM snapshots WHERE kind = ? AND key = ?", [kind, key])
+        return json.loads(rows[0][0]) if rows else None
+
+    def _read(self, sql: str, params: list[object] | None = None) -> list[tuple]:
+        with _store_errors_as_unavailable():
+            return self.connection.execute(sql, params or []).fetchall()
 
     def _has_tables(self, *names: str) -> bool:
         """Whether the store holds these tables; an events-only store from 0.1.x does not."""
-        rows = self.connection.execute(
+        rows = self._read(
             "SELECT table_name FROM information_schema.tables "
             "WHERE table_catalog = current_database() AND table_schema = 'main'"
-        ).fetchall()
+        )
         present = {name for (name,) in rows}
         return all(name in present for name in names)
 
@@ -322,13 +340,13 @@ class DuckDBSqlBackend:
             params.append(list(commands))
         clause = f"WHERE {' AND '.join(where)}" if where else ""
         started = instant("r.started_at")
-        rows = self.connection.execute(
+        rows = self._read(
             "SELECT n.node_name, any_value(n.resource_type), arg_max(n.status, r.started_at), "
             f"  max({started}), max({started}) FILTER (WHERE list_contains(?, n.status)) "
             "FROM dbt_runs r JOIN dbt_nodes n ON n.invocation_id = r.invocation_id "
             f"{clause} GROUP BY n.node_name",
             [_SUCCESS_STATUSES, *params],
-        ).fetchall()
+        )
         return {
             unique_id: NodeStanding(
                 unique_id=unique_id,
@@ -362,7 +380,7 @@ class DuckDBSqlBackend:
             where.append(f"{instant('captured_at')} BETWEEN ? AND ?")
             params.extend(bound if bound.tzinfo else bound.replace(tzinfo=UTC) for bound in captured_between)
         clause = f"WHERE {' AND '.join(where)}" if where else ""
-        rows = self.connection.execute(
+        rows = self._read(
             "SELECT invocation_id, command, target_name, "
             f"  {instant('started_at')}, {instant('captured_at')}, "
             "  COALESCE(models_ok, 0), COALESCE(models_error, 0), "
@@ -370,40 +388,30 @@ class DuckDBSqlBackend:
             f"FROM dbt_runs {clause} "
             "ORDER BY started_at DESC, captured_at DESC, invocation_id",
             params,
-        ).fetchall()
+        )
         return [
             DbtInvocationSummary(
-                invocation_id=invocation_id,
-                command=cmd,
-                target=target,
-                started_at=_utc(started_at),
-                captured_at=_utc(captured_at),
-                models_ok=models_ok,
-                models_errored=models_errored,
-                tests_passed=tests_passed,
-                tests_failed=tests_failed,
+                invocation_id=row[0],
+                command=row[1],
+                target=row[2],
+                started_at=_utc(row[3]),
+                captured_at=_utc(row[4]),
+                models_ok=row[5],
+                models_errored=row[6],
+                tests_passed=row[7],
+                tests_failed=row[8],
             )
-            for (
-                invocation_id,
-                cmd,
-                target,
-                started_at,
-                captured_at,
-                models_ok,
-                models_errored,
-                tests_passed,
-                tests_failed,
-            ) in rows
+            for row in rows
         ]
 
     def dbt_node_results(self, invocation_id: str) -> list[DbtNodeResult]:
         if not self._has_tables("dbt_nodes"):
             return []
-        rows = self.connection.execute(
+        rows = self._read(
             "SELECT node_name, COALESCE(resource_type, ''), COALESCE(status, '') "
             "FROM dbt_nodes WHERE invocation_id = ? ORDER BY node_name",
             [invocation_id],
-        ).fetchall()
+        )
         return [
             DbtNodeResult(invocation_id=invocation_id, unique_id=unique_id, resource_type=kind, status=status)
             for unique_id, kind, status in rows
@@ -413,7 +421,7 @@ class DuckDBSqlBackend:
         def rows_in(table: str) -> int:
             if not self._has_tables(table):
                 return 0
-            row = self.connection.execute(f"SELECT count(*) FROM {table}").fetchone()
-            return row[0] if row else 0
+            ((count,),) = self._read(f"SELECT count(*) FROM {table}")
+            return count
 
         return MetadataCounts(dlt_loads=rows_in("dlt_runs"), dbt_invocations=rows_in("dbt_runs"))
