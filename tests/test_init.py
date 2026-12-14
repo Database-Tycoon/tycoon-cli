@@ -488,26 +488,30 @@ class TestTemplateScaffold:
         result = cli_runner.invoke(app, ["init", "--template", "nyc-transit", "--name", "NYC Demo", "--no-venv"])
         assert result.exit_code == 0, result.stdout
         out = " ".join(result.stdout.split())
-        assert "Named the dbt project 'NYC_Demo'" in out
-        assert "'NYC Demo' was not used as is" in out
+        assert "Using 'NYC_Demo' as the dbt project name" in out
+        assert "Your Tycoon project name stays 'NYC Demo'." in out
 
     def test_template_shipped_dbt_project_keeps_its_name(self, cli_runner, tmp_path, monkeypatch):
         """A template's own dbt_project.yml is copied as is: --name does not
-        rename it and no dbt name message is printed. Pins current behaviour
-        until it is decided whether --name should rename it (#676 follow-up)."""
+        rename it and no dbt name message is printed, as confirmed in #676."""
         monkeypatch.chdir(tmp_path)
         result = cli_runner.invoke(app, ["init", "--template", "csv-import", "--name", "rc-demo", "--no-venv"])
         assert result.exit_code == 0, result.stdout
         assert yaml.safe_load((tmp_path / "tycoon.yml").read_text())["name"] == "rc-demo"
         dbt = yaml.safe_load((tmp_path / "dbt_project" / "dbt_project.yml").read_text())
         assert dbt["name"] == "csv_import"
-        assert "Named the dbt project" not in result.stdout
+        profiles = yaml.safe_load((tmp_path / "dbt_project" / "profiles.yml").read_text())
+        assert dbt["profile"] == "csv_import"
+        assert "csv_import" in profiles
+        out = " ".join(result.stdout.split())
+        assert "as the dbt project name" not in out
 
     def test_valid_dbt_name_is_not_reported(self, cli_runner, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         result = cli_runner.invoke(app, ["init", "--template", "nyc-transit", "--name", "nyc_demo", "--no-venv"])
         assert result.exit_code == 0, result.stdout
-        assert "Named the dbt project" not in result.stdout
+        out = " ".join(result.stdout.split())
+        assert "as the dbt project name" not in out
 
 
 class TestSetProjectName:

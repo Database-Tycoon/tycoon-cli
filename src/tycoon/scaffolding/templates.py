@@ -84,6 +84,8 @@ def template_project_name(name: str) -> str:
 
     This is the name ``tycoon init -t <name>`` writes when ``--name`` is
     not passed. Falls back to the template name if the file has none.
+    Reads the name before parameter substitution; bundled templates do
+    not currently use parameter placeholders in their project names.
     Raises ``FileNotFoundError`` like :func:`get_template_path`.
     """
     data = yaml.safe_load((get_template_path(name) / "tycoon.yml").read_text()) or {}
@@ -318,9 +320,9 @@ def _scaffold_dbt_project(
         # dbt rejects the Tycoon name as written; say so instead of
         # letting tycoon.yml and dbt_project.yml disagree silently (#676).
         info(
-            f"Named the dbt project '{escape(profile_name)}': dbt project names "
-            "use only letters, digits and underscores, cannot start with a digit "
-            f"and cannot be a dbt reserved name, so '{escape(name)}' was not used as is."
+            f"Using '{escape(profile_name)}' as the dbt project name "
+            "(dbt allows only letters, digits and underscores, with no leading digit "
+            f"or reserved name). Your Tycoon project name stays '{escape(name)}'."
         )
 
     (dbt_dir / "dbt_project.yml").write_text(
