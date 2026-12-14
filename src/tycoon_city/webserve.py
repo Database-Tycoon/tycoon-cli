@@ -256,7 +256,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._static(path)
         except BrokenPipeError:
             pass
-        except Exception:
+        except Exception:  # deliberate catch-all at the request boundary: log the cause, answer 500, keep serving
             logger.exception("error serving %s", self.path)
             self._respond(500, b"internal error", "text/plain")
 
