@@ -162,9 +162,16 @@ transform:
 Then `tycoon data transform run` and `tycoon data transform build`
 will re-emit the OSI file after a successful dbt run. Default is
 `false` for v0.1.6 — opt in once you've validated the Conservative
-scaffold matches your project conventions. Auto-invocation is
-best-effort: failures never bubble into the dbt command's success
-path.
+scaffold matches your project conventions. A failed scaffold never
+changes dbt's exit code. tycoon prints the cause on stderr as
+`WARN OSI auto-scaffold failed: <cause>`, along with any warning the
+scaffold raised, such as no marts found.
+
+If the warehouse can't be opened or read, for example because a DuckDB
+shell or a notebook holds the file open for writing, `scaffold` and the
+auto-scaffold leave an existing `osi.yaml` as it was and name the
+warehouse and the error. A rewrite replaces the file only once the new
+text is fully written.
 
 ## What's next (deferred)
 
