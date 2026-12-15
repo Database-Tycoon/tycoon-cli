@@ -185,6 +185,32 @@ def classify_dbt_models(manifest: dict[str, Any]) -> list[LayerClassification]:
     return out
 
 
+def sources_without_staging(source_names: Iterable[str], manifest: dict[str, Any]) -> list[str]:
+    """Return registered sources that no staging model reads, in registration order."""
+    source_by_id = {
+        uid: source["source_name"].lower()
+        for uid, source in (manifest.get("sources") or {}).items()
+        if source.get("source_name")
+    }
+    covered: set[str] = set()
+    fallback_names: set[str] = set()
+    for model in filter_by_layer(classify_dbt_models(manifest), Layer.STAGING):
+        node = manifest["nodes"][model.identifier.removeprefix("dbt:")]
+        dependencies = (node.get("depends_on") or {}).get("nodes") or []
+        references = {source_by_id[dep] for dep in dependencies if dep in source_by_id}
+        if references:
+            covered.update(references)
+        else:
+            # Models that read raw tables directly have no dbt source dependency.
+            fallback_names.add(model.name.lower())
+
+    return [
+        name
+        for name in source_names
+        if name.lower() not in covered and not any(name.lower() in model for model in fallback_names)
+    ]
+
+
 def load_manifest(dbt_project_dir: Path) -> dict[str, Any] | None:
     """Read and parse ``<dbt_project_dir>/target/manifest.json``.
 

@@ -14,6 +14,7 @@ from tycoon.layers import (
     classify_fivetran_sources,
     filter_by_layer,
     load_manifest,
+    sources_without_staging,
 )
 
 # -- helpers --------------------------------------------------------------------
@@ -163,6 +164,31 @@ class TestClassifyDbtModelsResourceTypes:
         out = classify_dbt_models(m)
         assert len(out) == 1
         assert out[0].name == "stg_x"
+
+
+def test_staging_coverage_uses_source_names_from_direct_dependencies() -> None:
+    staging = _node("stg_orders", file_path="models/staging/stg_orders.sql")
+    staging["depends_on"] = {"nodes": ["source.p.shop.orders", "source.p.crm.customers"]}
+    mart = _node("sales", file_path="models/marts/sales.sql")
+    mart["depends_on"] = {"nodes": ["source.p.billing.payments"]}
+    manifest = _manifest({"model.p.stg_orders": staging, "model.p.sales": mart})
+    manifest["sources"] = {
+        "source.p.shop.orders": {"source_name": "shop", "name": "orders"},
+        "source.p.crm.customers": {"source_name": "crm", "name": "customers"},
+        "source.p.billing.payments": {"source_name": "billing", "name": "payments"},
+    }
+
+    assert sources_without_staging(["shop", "orders", "CRM", "billing"], manifest) == ["orders", "billing"]
+
+
+def test_staging_coverage_keeps_name_matching_for_models_without_source_dependencies() -> None:
+    manifest = _manifest(
+        {
+            "model.p.stg_shop__orders": _node("stg_shop__orders", file_path="models/staging/stg_shop__orders.sql"),
+        }
+    )
+
+    assert sources_without_staging(["Shop", "crm"], manifest) == ["crm"]
 
 
 class TestLoadManifest:
