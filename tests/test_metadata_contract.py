@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -387,3 +391,267 @@ class TestUpgradeFromV0_2_6:
 
         with DuckDBFileBackend(db, read_only=True) as backend:
             assert [e.event_id for e in backend.query_events()] == ids
+
+
+# ---------------------------------------------------------------------------
+# dbt history, captured through the real capture_dbt path
+# ---------------------------------------------------------------------------
+
+
+def _capture_dbt_run(
+    root: Path,
+    invocation_id: str,
+    started: datetime,
+    statuses: dict[str, str],
+    command: str = "build",
+) -> Path:
+    """Write dbt's run_results.json for one invocation and capture it, as `data transform` does."""
+    from tycoon.observability import capture_dbt, metadata_db_path
+
+    stamp = started.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    target = root / "dbt_project" / "target"
+    target.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "metadata": {"invocation_id": invocation_id, "generated_at": stamp},
+        "args": {"which": command, "target": "dev"},
+        "results": [
+            {
+                "unique_id": uid,
+                "status": status,
+                "timing": [{"name": "execute", "started_at": stamp, "completed_at": stamp}],
+                "execution_time": 0.1,
+            }
+            for uid, status in statuses.items()
+        ],
+        "elapsed_time": 1.0,
+    }
+    (target / "run_results.json").write_text(json.dumps(payload))
+    meta = metadata_db_path(root)
+    assert capture_dbt(meta, root / "dbt_project", command=command) == invocation_id
+    return meta
+
+
+def _at(day: int, hour: int = 10) -> datetime:
+    return datetime(2026, 9, day, hour, tzinfo=UTC)
+
+
+@pytest.fixture
+def dbt_history(tmp_path) -> Path:
+    """Three captured invocations: a green build, a failing build, then a run with no tests."""
+    _capture_dbt_run(
+        tmp_path,
+        "inv-1",
+        _at(1),
+        {"model.p.orders": "success", "test.p.nn_id": "pass", "test.p.uq_id": "pass"},
+    )
+    _capture_dbt_run(
+        tmp_path,
+        "inv-2",
+        _at(2),
+        {"model.p.orders": "error", "test.p.nn_id": "fail", "test.p.uq_id": "pass"},
+    )
+    return _capture_dbt_run(tmp_path, "inv-3", _at(3), {"model.p.customers": "success"}, command="run")
+
+
+class TestDbtNodeStandings:
+    def test_newest_status_wins_and_an_older_success_stays(self, dbt_history):
+        from tycoon.core.ledger import NodeStanding
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        with DuckDBFileBackend(dbt_history, read_only=True) as backend:
+            standings = backend.dbt_node_standings()
+
+        assert standings["model.p.orders"] == NodeStanding(
+            unique_id="model.p.orders",
+            resource_type="model",
+            latest_status="error",
+            latest_at=_at(2),
+            last_success_at=_at(1),
+        )
+        assert standings["test.p.nn_id"].latest_status == "fail"
+        assert standings["test.p.nn_id"].last_success_at == _at(1)
+        assert standings["test.p.uq_id"].last_success_at == _at(2)
+        assert standings["model.p.customers"].latest_at == _at(3)
+
+    def test_filters(self, dbt_history):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        with DuckDBFileBackend(dbt_history, read_only=True) as backend:
+            by_id = backend.dbt_node_standings(["model.p.orders", "model.p.unseen"])
+            tests = backend.dbt_node_standings(resource_type="test")
+            built_by_run = backend.dbt_node_standings(commands=["run"])
+            nothing = backend.dbt_node_standings([])
+
+        assert set(by_id) == {"model.p.orders"}
+        assert set(tests) == {"test.p.nn_id", "test.p.uq_id"}
+        assert set(built_by_run) == {"model.p.customers"}
+        assert nothing == {}
+
+
+class TestDbtInvocations:
+    def test_newest_first_with_totals(self, dbt_history):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        with DuckDBFileBackend(dbt_history, read_only=True) as backend:
+            invocations = backend.dbt_invocations()
+
+        assert [i.invocation_id for i in invocations] == ["inv-3", "inv-2", "inv-1"]
+        failing = invocations[1]
+        assert (failing.command, failing.target, failing.started_at) == ("build", "dev", _at(2))
+        assert (failing.models_ok, failing.models_errored, failing.tests_passed, failing.tests_failed) == (0, 1, 1, 1)
+
+    def test_prefix_is_literal(self, dbt_history):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        with DuckDBFileBackend(dbt_history, read_only=True) as backend:
+            assert [i.invocation_id for i in backend.dbt_invocations(id_prefix="inv-")] == ["inv-3", "inv-2", "inv-1"]
+            assert [i.invocation_id for i in backend.dbt_invocations(id_prefix="inv-2")] == ["inv-2"]
+            assert backend.dbt_invocations(id_prefix="%") == []
+            assert backend.dbt_invocations(id_prefix="inv_") == []
+
+    def test_command_and_capture_window(self, tmp_path):
+        from datetime import timedelta
+
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        before = datetime.now(tz=UTC)
+        meta = _capture_dbt_run(tmp_path, "inv-a", _at(1), {"model.p.orders": "success"})
+        _capture_dbt_run(tmp_path, "inv-b", _at(2), {"model.p.orders": "success"}, command="run")
+        after = datetime.now(tz=UTC)
+
+        with DuckDBFileBackend(meta, read_only=True) as backend:
+            builds = backend.dbt_invocations(command="build")
+            inside = backend.dbt_invocations(captured_between=(before, after))
+            earlier = backend.dbt_invocations(captured_between=(before - timedelta(hours=1), before))
+
+        assert [i.invocation_id for i in builds] == ["inv-a"]
+        assert [i.invocation_id for i in inside] == ["inv-b", "inv-a"]
+        assert earlier == []
+        assert all(before <= i.captured_at <= after for i in inside)
+
+
+class TestDbtNodeResults:
+    def test_results_of_one_invocation(self, dbt_history):
+        from tycoon.core.ledger import DbtNodeResult
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        with DuckDBFileBackend(dbt_history, read_only=True) as backend:
+            results = backend.dbt_node_results("inv-2")
+            unknown = backend.dbt_node_results("inv-unknown")
+
+        assert results == [
+            DbtNodeResult(invocation_id="inv-2", unique_id="model.p.orders", resource_type="model", status="error"),
+            DbtNodeResult(invocation_id="inv-2", unique_id="test.p.nn_id", resource_type="test", status="fail"),
+            DbtNodeResult(invocation_id="inv-2", unique_id="test.p.uq_id", resource_type="test", status="pass"),
+        ]
+        assert unknown == []
+
+
+def test_dbt_reads_on_an_events_only_store_return_empty(tmp_path):
+    """A store from before the run-history tables existed reads as no dbt history."""
+    from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+    db = tmp_path / ".tycoon" / "metadata.duckdb"
+    with DuckDBFileBackend(db) as backend:
+        backend.append_event(RunStarted(source_id="chess", runtime_id="dlt-managed"))
+
+    with DuckDBFileBackend(db, read_only=True) as backend:
+        assert backend.dbt_node_standings() == {}
+        assert backend.dbt_invocations() == []
+        assert backend.dbt_node_results("inv-1") == []
+
+
+def test_dbt_reads_ignore_run_history_in_another_attached_database(tmp_path):
+    """Only the store's own catalog counts: a connection that sees other
+    databases (as a MotherDuck one does) still reads an events-only store as
+    having no dbt history."""
+    from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+    other = _capture_dbt_run(tmp_path / "other", "inv-x", _at(1), {"model.p.orders": "success"})
+    db = tmp_path / ".tycoon" / "metadata.duckdb"
+    with DuckDBFileBackend(db) as backend:
+        backend.append_event(RunStarted(source_id="chess", runtime_id="dlt-managed"))
+
+    class WithAnotherDatabase(DuckDBFileBackend):
+        def _connect(self) -> duckdb.DuckDBPyConnection:
+            con = super()._connect()
+            con.execute(f"ATTACH '{other}' AS other (READ_ONLY)")
+            return con
+
+    with WithAnotherDatabase(db, read_only=True) as backend:
+        assert backend.dbt_node_standings() == {}
+        assert backend.dbt_invocations() == []
+        assert backend.dbt_node_results("inv-x") == []
+
+
+def test_model_builds_on_an_unreadable_store_is_empty(tmp_path):
+    """The layer view still renders when the metadata file isn't a DuckDB database."""
+    from tycoon.observability.dbt_builds import model_builds
+
+    db = tmp_path / ".tycoon" / "metadata.duckdb"
+    db.parent.mkdir(parents=True)
+    db.write_bytes(b"not a duckdb file")
+
+    assert model_builds(db, ["model.p.orders"]) == {}
+
+
+@pytest.mark.parametrize("tz", ["America/New_York", "Asia/Tokyo"])
+def test_dbt_reads_return_utc_instants_in_any_time_zone(tmp_path, tz):
+    """Capture and read in a non-UTC zone; every datetime comes back as the captured instant, in UTC."""
+    started = datetime(2026, 9, 1, 23, 30, tzinfo=UTC)
+    stamp = started.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    target = tmp_path / "dbt_project" / "target"
+    target.mkdir(parents=True)
+    (target / "run_results.json").write_text(
+        json.dumps(
+            {
+                "metadata": {"invocation_id": "inv-tz", "generated_at": stamp},
+                "args": {"which": "build"},
+                "results": [
+                    {
+                        "unique_id": "model.p.orders",
+                        "status": "success",
+                        "timing": [{"name": "execute", "started_at": stamp, "completed_at": stamp}],
+                    }
+                ],
+            }
+        )
+    )
+    script = (
+        "import json, sys\n"
+        "from datetime import UTC, datetime\n"
+        "from pathlib import Path\n"
+        "from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend\n"
+        "from tycoon.observability import capture_dbt, metadata_db_path\n"
+        "root = Path(sys.argv[1])\n"
+        "before = datetime.now(tz=UTC)\n"
+        "capture_dbt(metadata_db_path(root), root / 'dbt_project')\n"
+        "after = datetime.now(tz=UTC)\n"
+        "with DuckDBFileBackend(metadata_db_path(root), read_only=True) as b:\n"
+        "    standing = b.dbt_node_standings()['model.p.orders']\n"
+        "    (inv,) = b.dbt_invocations()\n"
+        "    naive = (before.replace(tzinfo=None), after.replace(tzinfo=None))\n"
+        "    in_naive_window = b.dbt_invocations(captured_between=naive)\n"
+        "times = [standing.latest_at, standing.last_success_at, inv.started_at]\n"
+        "print(json.dumps({\n"
+        "    'times': [t.isoformat() for t in times],\n"
+        "    'captured_in_window': before <= inv.captured_at <= after,\n"
+        "    'naive_window_is_utc': [i.invocation_id for i in in_naive_window] == ['inv-tz'],\n"
+        "    'captured_offset': inv.captured_at.utcoffset().total_seconds(),\n"
+        "}))\n"
+    )
+    # DuckDB fixes its session time zone when the process starts, so a
+    # non-UTC zone can only be exercised from a fresh interpreter.
+    out = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        env={**os.environ, "TZ": tz},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    result = json.loads(out.stdout)
+    assert result["times"] == [started.isoformat()] * 3
+    assert result["captured_in_window"] is True
+    assert result["naive_window_is_utc"] is True
+    assert result["captured_offset"] == 0
