@@ -6,6 +6,9 @@ from pathlib import Path
 
 import duckdb
 
+from tycoon.core.errors import DestinationError
+from tycoon.destinations.duckdb import DuckDBDestination
+
 
 def quote_identifier(identifier: str) -> str:
     """Double-quote a SQL identifier and escape any embedded quotes.
@@ -32,20 +35,12 @@ def get_row_count(db_path: Path, schema: str, table: str) -> int | None:
 
 
 def get_tables(db_path: Path) -> list[tuple[str, str]]:
-    """Return list of (schema, table_name) pairs."""
-    if not db_path.exists():
-        return []
+    """Return list of (schema, table_name) pairs, or [] when the file is missing or unreadable."""
     try:
-        con = duckdb.connect(str(db_path), read_only=True)
-        rows = con.execute(
-            "SELECT table_schema, table_name FROM information_schema.tables "
-            "WHERE table_schema NOT IN ('information_schema', 'pg_catalog') "
-            "ORDER BY table_schema, table_name"
-        ).fetchall()
-        con.close()
-        return rows
-    except duckdb.Error:
+        tables = DuckDBDestination(db_path).list_tables()
+    except DestinationError:
         return []
+    return [(table.schema_name, table.name) for table in tables]
 
 
 def db_file_size_mb(db_path: Path) -> float | None:
