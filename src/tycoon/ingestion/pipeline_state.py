@@ -212,11 +212,14 @@ def _restore_setting(pipeline_name: str) -> bool:
         if broken:
             cause = "; ".join(broken)
         else:
-            cause = "dlt's config ({}: {})".format(type(exc).__name__, str(exc).replace("\n", " "))
+            cause = "dlt's config files or environment variables ({}: {})".format(
+                type(exc).__name__, str(exc).replace("\n", " ")
+            )
         raise StateCarryOverError(
             f"Couldn't read dlt's restore_from_destination setting for '{pipeline_name}' from {cause}. "
-            "Nothing was copied. Fix the config and rerun: tycoon needs that setting to decide whether to "
-            "copy the shared dlt state into the project or let dlt restore the project's own."
+            "Nothing was copied. Fix the config file or environment variable and rerun: tycoon needs that "
+            "setting to decide whether to copy the shared dlt state into the project or let dlt restore the "
+            "project's own."
         ) from exc
 
 

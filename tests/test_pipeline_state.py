@@ -305,7 +305,23 @@ class TestUnreadableRestoreSetting:
             _plan(tmp_path / "a.duckdb", "raw_a", project)
 
         message = str(stopped.value)
-        assert message.startswith(f"{UNREADABLE_SETTING} from dlt's config (ConfigValueCannotBeCoercedException: ")
+        assert message.startswith(
+            f"{UNREADABLE_SETTING} from dlt's config files or environment variables (ConfigValueCannotBeCoercedException: "
+        )
+        assert not ps.project_dlt_data_dir(project).exists()
+
+    def test_a_value_from_the_environment_names_dlts_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        project = self._shared_state_from_two_projects(tmp_path)
+        monkeypatch.setenv("RESTORE_FROM_DESTINATION", "sometimes")
+
+        with _dlt_started_in(project, ""), pytest.raises(ps.StateCarryOverError) as stopped:
+            _plan(tmp_path / "a.duckdb", "raw_a", project)
+
+        message = str(stopped.value)
+        assert "from dlt's config files or environment variables (" in message
+        assert "Fix the config file or environment variable and rerun" in message
         assert not ps.project_dlt_data_dir(project).exists()
 
     @pytest.mark.parametrize("restore", ["true", "false"])
