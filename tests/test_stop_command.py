@@ -1,0 +1,140 @@
+"""`tycoon stop` without a PID file only stops what it is told to (#517)."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+import pytest
+from typer.testing import CliRunner
+
+from tycoon.cli import app
+from tycoon.commands import stop
+
+_YML = "name: t\nversion: 0.1.0\ndatabase:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\nsources: {}\n"
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    (tmp_path / "tycoon.yml").write_text(_YML)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+@pytest.fixture
+def killed(monkeypatch):
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(stop, "_kill_pid", lambda name, pid: calls.append((name, pid)))
+    monkeypatch.setattr(stop, "_command_of", lambda pid: "[bold]rill start[/bold]")
+    return calls
+
+
+def test_lists_listeners_and_stops_nothing_without_force(project, killed, monkeypatch):
+    monkeypatch.setattr(stop, "_listening_pids", lambda port: [4242] if port == stop._SERVER_PORTS["rill"] else [])
+
+    result = CliRunner().invoke(app, ["stop"])
+
+    assert result.exit_code == 1, result.output
+    assert killed == []
+    assert "PID 4242" in result.output
+    assert "[bold]rill start[/bold]" in result.output
+    assert "--force" in result.output
+
+
+def test_force_stops_the_listeners(project, killed, monkeypatch):
+    monkeypatch.setattr(stop, "_listening_pids", lambda port: [4242] if port == stop._SERVER_PORTS["rill"] else [])
+
+    result = CliRunner().invoke(app, ["stop", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert killed == [("rill", 4242)]
+
+
+def test_nothing_listening_is_not_an_error(project, killed, monkeypatch):
+    monkeypatch.setattr(stop, "_listening_pids", lambda port: [])
+
+    result = CliRunner().invoke(app, ["stop"])
+
+    assert result.exit_code == 0, result.output
+    assert killed == []
+    assert "Nothing to stop" in result.output
+
+
+def test_pid_file_path_needs_no_force(project, killed):
+    run_dir = project / ".tycoon" / "run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "pids.json").write_text('{"rill": 4242}')
+
+    result = CliRunner().invoke(app, ["stop", "rill"])
+
+    assert result.exit_code == 0, result.output
+    assert killed == [("rill", 4242)]
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.mark.subprocess_e2e
+def test_real_listener_survives_without_force_and_stops_with_it(tmp_path):
+    binary = shutil.which("tycoon")
+    if not binary:
+        pytest.skip("`tycoon` binary not on PATH. Run via `uv run pytest` so the venv's bin dir is active.")
+    if not shutil.which("lsof"):
+        pytest.skip("lsof is not installed")
+    port = _free_port()
+    listener = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import socket, sys, time\n"
+            "s = socket.socket(); s.bind(('127.0.0.1', int(sys.argv[1]))); s.listen()\n"
+            "print('up', flush=True); time.sleep(60)\n",
+            str(port),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert listener.stdout.readline().strip() == "up"
+        (tmp_path / "project").mkdir()
+        (tmp_path / "project" / "tycoon.yml").write_text(_YML)
+        # Point `rill` at the test's port, so the real 9009 is never touched.
+        hooks = tmp_path / "hooks"
+        hooks.mkdir()
+        (hooks / "sitecustomize.py").write_text(
+            f"import tycoon.commands.stop as s\ns._SERVER_PORTS = {{'rill': {port}, 'quack': {port}}}\n"
+        )
+        env = {**os.environ, "PYTHONPATH": str(hooks), "HOME": str(tmp_path / "home")}
+
+        def run(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [binary, "stop", "rill", *args],
+                cwd=tmp_path / "project",
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+        refused = run()
+        assert refused.returncode == 1, refused.stdout + refused.stderr
+        assert f"PID {listener.pid}" in refused.stdout + refused.stderr
+        assert listener.poll() is None
+
+        forced = run("--force")
+        assert forced.returncode == 0, forced.stdout + forced.stderr
+        for _ in range(50):
+            if listener.poll() is not None:
+                break
+            time.sleep(0.1)
+        assert listener.poll() is not None
+    finally:
+        if listener.poll() is None:
+            listener.kill()

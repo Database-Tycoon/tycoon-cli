@@ -51,13 +51,19 @@ tycoon stop [SERVICES]...
 
 Arguments:
   SERVICES...       Specific server(s) to stop. Defaults to all (rill, quack).
+
+Options:
+  --force           With no PID file, also stop whatever is listening on the servers' ports.
 ```
 
-Sends SIGTERM to every tracked PID and waits for clean shutdown. If the PID file is missing, it falls back to finding the processes by port.
+Sends SIGTERM to every PID that `tycoon start` recorded in `.tycoon/run/pids.json` and waits for clean shutdown.
+
+Without that file, tycoon can't tell its own servers from another project's Rill or an unrelated program on port 9009 or 9494. It lists what is listening on those ports, stops nothing, and exits 1. Rerun with `--force` to stop them.
 
 ```bash
 tycoon stop                  # all services
 tycoon stop rill             # one service
+tycoon stop --force          # no PID file: stop whatever listens on 9009 and 9494
 ```
 
 ## Service detection
