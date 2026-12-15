@@ -422,6 +422,29 @@ class TestDoctorSchedulesRow:
         out = capsys.readouterr().out
         assert "none installed" in out
 
+    @pytest.mark.skipif(
+        sys.platform not in ("darwin",) and not sys.platform.startswith("linux"), reason="needs launchd or systemd"
+    )
+    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root ignores directory permissions")
+    def test_names_the_cause_when_the_schedule_directory_is_unreadable(self, tmp_path, monkeypatch, capsys):
+        from tycoon.commands import doctor
+
+        # Relies on Path.exists() raising PermissionError for an unreadable parent
+        # directory; Python 3.14 returns False instead, so revisit this test then.
+        home = tmp_path / "home"
+        parent = home / ("Library" if sys.platform == "darwin" else ".config")
+        parent.mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+        parent.chmod(0)
+        try:
+            doctor._check_schedules()
+        finally:
+            parent.chmod(0o700)
+        out = capsys.readouterr().out
+        assert "could not enumerate" in out
+        assert "PermissionError" in out
+        assert "unsupported platform" not in out
+
 
 class TestAddCommandPrefixStrip:
     """The `add` CLI command should tolerate a redundant leading `tycoon`."""

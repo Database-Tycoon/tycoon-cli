@@ -8,13 +8,21 @@ from __future__ import annotations
 
 import importlib
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import dlt
 import duckdb
 import pytest
+from dlt.common.configuration.container import Container
+from dlt.common.configuration.specs.pluggable_run_context import PluggableRunContext
 
+from tycoon.deprecation import TycoonWarning
 from tycoon.ingestion import pipeline_state as ps
+
+MALFORMED_CONFIG_TOML = "[pipelines\nrestore_from_destination = true\n"
+UNREADABLE_SETTING = "Couldn't read dlt's restore_from_destination setting for 'github'"
 
 
 @pytest.fixture(autouse=True)
@@ -69,6 +77,27 @@ def _run_in_project(project_root: Path, raw_db: Path, dataset: str, project: str
         ps.carry_over(plan)
         _run(raw_db, dataset, project, upto)
     return plan
+
+
+@contextmanager
+def _dlt_started_in(project: Path, config_toml: str) -> Iterator[None]:
+    """Make dlt read ``project``'s ``.dlt/config.toml`` as a ``tycoon`` process started there would.
+
+    dlt reads its config files once per process, when it first builds its run
+    context, so the cached context is dropped here and put back afterwards.
+    """
+    (project / ".dlt").mkdir(parents=True, exist_ok=True)
+    (project / ".dlt" / "config.toml").write_text(config_toml)
+    container = Container()
+    previous = container[PluggableRunContext]
+    cwd = Path.cwd()
+    del container[PluggableRunContext]
+    os.chdir(project)
+    try:
+        yield
+    finally:
+        os.chdir(cwd)
+        container[PluggableRunContext] = previous
 
 
 class TestLocations:
@@ -187,16 +216,12 @@ class TestMotherDuckPlan:
         assert plan.action is ps.CarryOver.COPY_UNVERIFIED
         assert "restore_from_destination is off" in plan.reason
 
-    def test_unreadable_restore_setting_copies_with_a_warning(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        def unreadable(_name: str) -> bool:
-            raise ValueError("bad config.toml")
-
-        monkeypatch.setattr(ps, "restores_from_destination", unreadable)
+    def test_unreadable_restore_setting_copies_with_a_warning(self, tmp_path: Path) -> None:
         project, shared = self._dirs(tmp_path)
-        plan = ps.plan_motherduck_carry_over("github", project, shared)
+        with _dlt_started_in(tmp_path, MALFORMED_CONFIG_TOML), pytest.warns(TycoonWarning, match=UNREADABLE_SETTING):
+            plan = ps.plan_motherduck_carry_over("github", project, shared)
         assert plan.action is ps.CarryOver.COPY_UNVERIFIED
+        assert "off or unreadable" in plan.reason
 
     def test_existing_project_state_is_kept(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("RESTORE_FROM_DESTINATION", "false")
@@ -211,6 +236,46 @@ class TestMotherDuckPlan:
         plan = ps.plan_motherduck_carry_over("github", tmp_path / "project", tmp_path / "shared")
         assert plan.action is ps.CarryOver.NOT_NEEDED
         assert "no shared dlt state" in plan.reason
+
+
+class TestUnreadableRestoreSetting:
+    """gh-696: a broken dlt config reads as restore off, and says why."""
+
+    @pytest.mark.parametrize(
+        ("config_toml", "cause"),
+        [
+            (MALFORMED_CONFIG_TOML, "TomlProviderReadException"),
+            ('[pipelines]\nrestore_from_destination = "sometimes"\n', "ConfigValueCannotBeCoercedException"),
+        ],
+        ids=["malformed-toml", "uncoercible-value"],
+    )
+    def test_upgraded_project_with_shared_state_is_told_why(self, tmp_path: Path, config_toml: str, cause: str) -> None:
+        _run(tmp_path / "a.duckdb", "raw_a", "a", 10)
+        _run(tmp_path / "b.duckdb", "raw_b", "b", 5)
+        project = tmp_path / "project_a"
+        project.mkdir()
+
+        with _dlt_started_in(project, config_toml), pytest.warns(TycoonWarning, match=UNREADABLE_SETTING) as caught:
+            plan = _plan(tmp_path / "a.duckdb", "raw_a", project)
+
+        assert plan.action is ps.CarryOver.COPY_UNVERIFIED
+        assert "off or unreadable" in plan.reason
+        assert cause in str(caught[0].message)
+
+    def test_other_errors_propagate_before_anything_is_copied(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _run(tmp_path / "a.duckdb", "raw_a", "a", 10)
+        _run(tmp_path / "b.duckdb", "raw_b", "b", 5)
+        project = tmp_path / "project_a"
+
+        def broken(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("not a config problem")
+
+        monkeypatch.setattr("dlt.common.configuration.resolve_configuration", broken)
+        with pytest.raises(RuntimeError, match="not a config problem"):
+            _plan(tmp_path / "a.duckdb", "raw_a", project)
+        assert not project.exists()
 
 
 class TestCarryOver:

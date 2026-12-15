@@ -24,6 +24,7 @@ from tycoon.scaffolding.templates import (
     list_templates,
     scaffold_blank_project,
     scaffold_from_template,
+    template_project_name,
 )
 from tycoon.utils.console import console, error, header, info, next_steps, success, warn
 from tycoon.venv import UV_INSTALL_HINT, create_venv, find_uv
@@ -591,7 +592,7 @@ def init_cmd(
         typer.Option(
             "--name",
             "-n",
-            help="Project name (defaults to current directory name).",
+            help="Project name (defaults to the template's name, or the current directory name without a template).",
         ),
     ] = None,
     list_templates_flag: Annotated[
@@ -683,12 +684,21 @@ def init_cmd(
             )
             raise typer.Exit(1)
 
+    if template and not name:
+        # A template keeps its own name unless --name is passed, so report
+        # that name rather than the directory's (#676).
+        try:
+            project_name = template_project_name(template)
+        except FileNotFoundError as exc:
+            error(str(exc))
+            raise typer.Exit(1)
+
     header(f"Initializing tycoon project: {project_name}")
 
     if template:
         parameters = _parse_param_pairs(param or [])
         try:
-            scaffold_from_template(target, template, parameters=parameters)
+            scaffold_from_template(target, template, parameters=parameters, project_name=name)
         except FileNotFoundError as exc:
             error(str(exc))
             raise typer.Exit(1)

@@ -13,7 +13,8 @@ from __future__ import annotations
 import typer
 from rich.table import Table
 
-from tycoon.config import config
+from tycoon.commands.context import project_config
+from tycoon.config import TycoonConfig
 from tycoon.ingestion.fivetran_client import (
     FivetranAPIError,
     build_client_from_config,
@@ -33,8 +34,8 @@ app = typer.Typer(
 )
 
 
-def _require_fivetran_configured() -> None:
-    project = config.project
+def _require_fivetran_configured(cfg: TycoonConfig) -> None:
+    project = cfg.project
     if project is None:
         error("No tycoon.yml found. Run [bold]tycoon init[/bold] first.")
         raise typer.Exit(1)
@@ -57,17 +58,18 @@ def _require_fivetran_configured() -> None:
 
 
 @app.command()
-def sync() -> None:
+def sync(ctx: typer.Context) -> None:
     """Pull connector metadata from Fivetran and snapshot it locally."""
-    _require_fivetran_configured()
+    cfg = project_config(ctx)
+    _require_fivetran_configured(cfg)
     header("Fivetran metadata sync")
 
-    project = config.project
+    project = cfg.project
     assert project is not None and project.stack.ingestion_metadata is not None
 
     try:
         with build_client_from_config(project.stack.ingestion_metadata) as client:
-            result = sync_fivetran_metadata(client, metadata_db_path(config.root))
+            result = sync_fivetran_metadata(client, metadata_db_path(cfg.root))
     except FivetranAPIError as exc:
         error(f"Fivetran sync failed: {exc}")
         raise typer.Exit(1) from exc
@@ -79,12 +81,13 @@ def sync() -> None:
 
 
 @app.command(name="list")
-def list_cmd() -> None:
+def list_cmd(ctx: typer.Context) -> None:
     """Print the latest snapshot of every connector."""
-    _require_fivetran_configured()
+    cfg = project_config(ctx)
+    _require_fivetran_configured(cfg)
     header("Fivetran connectors")
 
-    rows = latest_connector_snapshot(metadata_db_path(config.root))
+    rows = latest_connector_snapshot(metadata_db_path(cfg.root))
     if not rows:
         info("No snapshots yet. Run [bold]tycoon data fivetran sync[/bold] to fetch the current state.")
         return

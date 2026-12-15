@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Annotated
 
@@ -13,6 +14,7 @@ import duckdb
 import typer
 
 from tycoon.config import TycoonConfig, load_config
+from tycoon.deprecation import TycoonWarning
 from tycoon.ingestion.catalog import get_entry
 from tycoon.observability import metadata_db_path
 from tycoon.utils.console import console, error, header, info, next_steps, warn
@@ -41,7 +43,12 @@ def _raw_db_tables(raw_db: Path, schema_name: str) -> list[dict]:
         for table_name, column_name, data_type in rows:
             tables.setdefault(table_name, []).append({"column": column_name, "type": data_type})
         return [{"table": t, "columns": cols} for t, cols in tables.items()]
-    except Exception:
+    except (duckdb.Error, OSError) as exc:
+        warnings.warn(
+            f"Could not read the schema of '{schema_name}' from {raw_db} ({type(exc).__name__}: {exc}).",
+            TycoonWarning,
+            stacklevel=2,
+        )
         return []
 
 
@@ -58,7 +65,12 @@ def _sample_rows(raw_db: Path, schema_name: str, table_name: str, limit: int = 1
             columns = [d[0] for d in cursor.description or ()]
             rows = cursor.fetchall()
         return [dict(zip(columns, row)) for row in rows]
-    except Exception:
+    except (duckdb.Error, OSError) as exc:
+        warnings.warn(
+            f"Could not read sample rows from '{schema_name}.{table_name}' ({type(exc).__name__}: {exc}).",
+            TycoonWarning,
+            stacklevel=2,
+        )
         return None
 
 
@@ -87,8 +99,14 @@ def _source_health(meta_db: Path, schema_name: str) -> dict:
                 health["last_run"] = str(row[1]) if row[1] else None
                 health["last_status"] = "completed" if row[2] == 0 else f"status {row[2]}"
                 health["total_rows"] = row[3]
-    except Exception:
+    except duckdb.CatalogException:
         pass
+    except (duckdb.Error, OSError) as exc:
+        warnings.warn(
+            f"Could not read run history from {meta_db} ({type(exc).__name__}: {exc}).",
+            TycoonWarning,
+            stacklevel=2,
+        )
     return health
 
 

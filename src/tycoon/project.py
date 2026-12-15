@@ -748,3 +748,33 @@ def migrate_project(project_root: Path) -> bool:
             ryaml.dump(raw, f)
 
     return changed
+
+
+def set_project_name(project_root: Path, name: str) -> None:
+    """Set ``name`` in tycoon.yml, keeping comments and blank lines.
+
+    ruamel writes YAML 1.2, where a bare ``yes`` or ``on`` is a string, but
+    ``load_project`` reads with PyYAML (YAML 1.1), where those are booleans.
+    The name is quoted whenever PyYAML would not read the bare form back as
+    the same string, so ``--name yes`` round-trips instead of failing
+    validation on the next load.
+    """
+    from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+    from tycoon.yaml_merge import roundtrip_yaml
+
+    path = project_root / PROJECT_FILENAME
+    if not path.exists():
+        return
+    text = path.read_text()
+    ryaml = roundtrip_yaml(text)
+    raw = ryaml.load(text)
+    if not isinstance(raw, dict):
+        return
+    try:
+        reads_back = yaml.safe_load(name) == name
+    except yaml.YAMLError:
+        reads_back = False
+    raw["name"] = name if reads_back else DoubleQuotedScalarString(name)
+    with path.open("w") as f:
+        ryaml.dump(raw, f)

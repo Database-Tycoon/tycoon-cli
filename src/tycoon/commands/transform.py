@@ -7,17 +7,23 @@ import shutil
 import subprocess
 import sys
 import time
-from collections import deque
-from collections.abc import Iterable
+from collections import Counter, deque
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import typer
+from rich.markup import escape
 
 from tycoon.config import config
+from tycoon.core.events import SourceFreshnessChecked
 from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_token, resolve_profile
+from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 from tycoon.motherduck import has_motherduck_token, missing_token_message
-from tycoon.utils.console import console, error, header, info, next_steps, success
+from tycoon.observability import FRESHNESS_LOG_DIR, freshness_event, metadata_db_path, read_freshness_artifacts
+from tycoon.utils.console import console, err_console, error, header, info, next_steps, success, warn
 
 app = typer.Typer(
     help="Run dbt transformations against the local DuckDB warehouse.",
@@ -41,6 +47,9 @@ _PROFILES_DIR_OPTION = typer.Option(
     help="Directory containing profiles.yml. Default: tycoon.yml's `dbt_profiles_dir`, then <dbt_project_dir>, then $DBT_PROFILES_DIR, then ~/.dbt.",
 )
 _SELECT_OPTION = typer.Option(None, "--select", "-s", help="dbt model selection syntax (e.g. 'staging+').")
+_SOURCE_SELECT_OPTION = typer.Option(
+    None, "--select", "-s", help="dbt source selection syntax (e.g. 'source:raw' or 'source:raw.orders')."
+)
 _FULL_REFRESH_FLAG = typer.Option(False, "--full-refresh", help="Drop and recreate incremental models.")
 
 
@@ -279,25 +288,38 @@ def _refuse_motherduck_without_token(raw_target: dict[str, Any]) -> None:
         raise typer.Exit(1)
 
 
-def _run_dbt(
-    dbt_cmd: str,
+@dataclass(frozen=True)
+class _DbtInvocation:
+    exit_code: int
+    output_tail: list[str]
+    target: str
+    started_at: float
+    finished_at: float
+
+
+def _invoke_dbt(
+    subcommand: Sequence[str],
+    *,
     profile: str | None,
     profiles_dir: Path | None,
     target: str | None,
     select: str | None,
     full_refresh: bool,
     extra: list[str] | None = None,
-) -> int:
-    """Invoke dbt as a subprocess from the configured dbt project directory."""
+) -> _DbtInvocation:
+    """Resolve the profile, refuse a MotherDuck target with no token, and stream dbt.
+
+    ``subcommand`` is one or more words (``["run"]``, ``["source", "freshness"]``);
+    the resolved options follow it, and ``extra`` comes last.
+    """
     dbt = _dbt_executable()
-    project_dir = config.dbt_project_dir
 
     resolved_dir, resolved_profile, resolved_target, raw_target = _resolve_for_run(
         profile=profile, profiles_dir=profiles_dir, target=target
     )
     _refuse_motherduck_without_token(raw_target)
 
-    cmd = [dbt, dbt_cmd, "--target", resolved_target]
+    cmd = [dbt, *subcommand, "--target", resolved_target]
     if resolved_dir is not None:
         cmd += ["--profiles-dir", str(resolved_dir)]
     if resolved_profile:
@@ -312,17 +334,53 @@ def _run_dbt(
     console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
 
     started_at = time.time()
-    returncode, output_tail = _stream_dbt(cmd, project_dir)
+    returncode, output_tail = _stream_dbt(cmd, config.dbt_project_dir)
+    return _DbtInvocation(
+        exit_code=returncode,
+        output_tail=output_tail,
+        target=resolved_target,
+        started_at=started_at,
+        finished_at=time.time(),
+    )
+
+
+def _run_dbt(
+    dbt_cmd: str,
+    profile: str | None,
+    profiles_dir: Path | None,
+    target: str | None,
+    select: str | None,
+    full_refresh: bool,
+    extra: list[str] | None = None,
+) -> int:
+    """Invoke dbt as a subprocess from the configured dbt project directory."""
+    invocation = _invoke_dbt(
+        [dbt_cmd],
+        profile=profile,
+        profiles_dir=profiles_dir,
+        target=target,
+        select=select,
+        full_refresh=full_refresh,
+        extra=extra,
+    )
     _capture_dbt_and_refresh_safe(
         dbt_cmd,
-        started_at=started_at,
-        exit_code=returncode,
-        target=resolved_target,
-        output_tail=output_tail,
+        started_at=invocation.started_at,
+        exit_code=invocation.exit_code,
+        target=invocation.target,
+        output_tail=invocation.output_tail,
     )
-    if returncode == 0 and dbt_cmd in {"run", "build"}:
+    if invocation.exit_code == 0 and dbt_cmd in {"run", "build"}:
         _auto_osi_scaffold_safe()
-    return returncode
+    return invocation.exit_code
+
+
+def _require_dbt_project() -> Path:
+    """Return the dbt project directory, or exit 1 when it does not exist."""
+    if not config.dbt_project_dir.exists():
+        error(f"dbt project directory not found: {config.dbt_project_dir}")
+        raise typer.Exit(1)
+    return config.dbt_project_dir
 
 
 @app.command()
@@ -336,9 +394,7 @@ def run(
     """Execute dbt run — build all models (or a selection) in the warehouse."""
     header("dbt run")
 
-    if not config.dbt_project_dir.exists():
-        error(f"dbt project directory not found: {config.dbt_project_dir}")
-        raise typer.Exit(1)
+    _require_dbt_project()
 
     rc = _run_dbt(
         "run",
@@ -370,9 +426,7 @@ def test(
     """Execute dbt test — run data quality tests against built models."""
     header("dbt test")
 
-    if not config.dbt_project_dir.exists():
-        error(f"dbt project directory not found: {config.dbt_project_dir}")
-        raise typer.Exit(1)
+    _require_dbt_project()
 
     rc = _run_dbt(
         "test",
@@ -401,9 +455,7 @@ def build(
     """Execute dbt build — run + test all models (or a selection)."""
     header("dbt build")
 
-    if not config.dbt_project_dir.exists():
-        error(f"dbt project directory not found: {config.dbt_project_dir}")
-        raise typer.Exit(1)
+    _require_dbt_project()
 
     rc = _run_dbt(
         "build",
@@ -421,6 +473,90 @@ def build(
         raise typer.Exit(rc)
 
 
+_FRESHNESS_STATUS_ORDER = ("pass", "warn", "error", "runtime error")
+
+
+def _freshness_tally(event: SourceFreshnessChecked) -> str:
+    """``3 sources checked: 1 pass, 1 warn, 1 runtime error``, mildest status first."""
+    counts = Counter(source.status.lower() for source in event.sources)
+    ordered = [s for s in _FRESHNESS_STATUS_ORDER if s in counts] + [
+        s for s in counts if s not in _FRESHNESS_STATUS_ORDER
+    ]
+    noun = "source" if len(event.sources) == 1 else "sources"
+    breakdown = ", ".join(f"{counts[status]} {status}" for status in ordered)
+    return f"{len(event.sources)} {noun} checked: {breakdown}"
+
+
+def _record_freshness(event: SourceFreshnessChecked, metadata_path: Path) -> bool:
+    """Append the event to run history. A failed write warns and leaves dbt's exit code alone."""
+    try:
+        with DuckDBFileBackend(metadata_path) as backend:
+            backend.append_event(event)
+    except (duckdb.Error, OSError) as exc:
+        err_console.print(
+            f"[dim]Warning: this run was not recorded in {escape(str(metadata_path))}: {escape(str(exc))}[/dim]"
+        )
+        return False
+    return True
+
+
+@app.command()
+def freshness(
+    target: str | None = _TARGET_OPTION,
+    profile: str | None = _PROFILE_OPTION,
+    profiles_dir: Path | None = _PROFILES_DIR_OPTION,
+    select: str | None = _SOURCE_SELECT_OPTION,
+) -> None:
+    """Execute dbt source freshness: check how recently each source was loaded."""
+    header("dbt source freshness")
+
+    project_dir = _require_dbt_project()
+    root = config.root
+    log_dir = root / FRESHNESS_LOG_DIR
+
+    invocation = _invoke_dbt(
+        ["source", "freshness"],
+        profile=profile,
+        profiles_dir=profiles_dir,
+        target=target,
+        select=select,
+        full_refresh=False,
+        extra=["--log-format-file", "json", "--log-path", str(log_dir)],
+    )
+    artifacts = read_freshness_artifacts(
+        project_dir / "target" / "sources.json", log_dir, started_at=invocation.started_at
+    )
+    event = freshness_event(
+        artifacts,
+        target=invocation.target,
+        select=select,
+        exit_code=invocation.exit_code,
+        started_at=invocation.started_at,
+        finished_at=invocation.finished_at,
+        output_error=_dbt_error_summary([], invocation.output_tail),
+    )
+    recorded = _record_freshness(event, metadata_db_path(root))
+
+    if invocation.exit_code != 0:
+        if event.sources:
+            error(f"{_freshness_tally(event)}.")
+        error(f"dbt source freshness exited with code {invocation.exit_code}.")
+    elif event.error:
+        # dbt checked the sources, but its results could not be read, so a
+        # missing count here says nothing about the project's freshness blocks.
+        warn(f"dbt exited 0, but tycoon could not read all of its results: {escape(event.error)}")
+    elif not event.sources:
+        warn("No sources checked. Give a source a `loaded_at_field` and a `freshness` block, or widen --select.")
+    elif event.warned:
+        warn(f"{_freshness_tally(event)}.")
+    else:
+        success(f"{_freshness_tally(event)}.")
+    if recorded:
+        info(f"Details: [bold]tycoon data history show {event.event_id[:8]}[/bold]")
+    if invocation.exit_code != 0:
+        raise typer.Exit(invocation.exit_code)
+
+
 @app.command()
 def docs(
     target: str | None = _TARGET_OPTION,
@@ -431,9 +567,7 @@ def docs(
     """Generate and serve dbt documentation in the browser."""
     header("dbt docs")
 
-    if not config.dbt_project_dir.exists():
-        error(f"dbt project directory not found: {config.dbt_project_dir}")
-        raise typer.Exit(1)
+    _require_dbt_project()
 
     console.print("[bold]Generating dbt docs...[/bold]")
     gen_rc = _run_dbt(
