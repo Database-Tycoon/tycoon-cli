@@ -72,7 +72,8 @@ def capture_dbt(
     top-level success flag.
 
     Returns the invocation_id on successful capture, or None if
-    run_results.json is missing / malformed / duplicate.
+    run_results.json is missing / malformed / duplicate. Entries that are not
+    node results (not an object, or no string ``status``) are skipped.
     """
     results_path = dbt_project_dir / "target" / "run_results.json"
     if not results_path.exists():
@@ -83,9 +84,14 @@ def capture_dbt(
     except (OSError, json.JSONDecodeError):
         return None
 
-    metadata = data.get("metadata", {}) or {}
-    args = data.get("args", {}) or {}
-    results = data.get("results", []) or []
+    if not isinstance(data, dict):
+        return None
+    metadata = data.get("metadata") or {}
+    args = data.get("args") or {}
+    results = data.get("results") or []
+    if not (isinstance(metadata, dict) and isinstance(args, dict) and isinstance(results, list)):
+        return None
+    results = [r for r in results if isinstance(r, dict) and isinstance(r.get("status"), str)]
 
     invocation_id = metadata.get("invocation_id")
     if not invocation_id:
@@ -362,8 +368,8 @@ def capture_dbt_manifest(
     except (OSError, json.JSONDecodeError):
         return None
 
-    metadata = manifest.get("metadata") or {}
-    invocation_id = metadata.get("invocation_id")
+    metadata = manifest.get("metadata") if isinstance(manifest, dict) else None
+    invocation_id = metadata.get("invocation_id") if isinstance(metadata, dict) else None
     if not invocation_id:
         return None
 
@@ -432,38 +438,55 @@ def capture_dbt_manifest(
 # ---------------------------------------------------------------------------
 
 
+_CAPTURE_ERRORS = (duckdb.Error, OSError, ValueError)
+"""Failures a capture can expect after dbt has finished; anything else propagates."""
+
+
 def capture_dbt_safe(
     metadata_db: Path,
     dbt_project_dir: Path,
     command: str | None = None,
     exit_code: int | None = None,
-) -> None:
-    """Best-effort wrapper around capture_dbt; warns instead of raising."""
+    *,
+    store_failure_reported: bool = False,
+) -> duckdb.Error | OSError | ValueError | None:
+    """Run capture_dbt; on an expected failure, warn with the cause and return it.
+
+    ``store_failure_reported`` means the caller has already told the user that
+    ``metadata_db`` could not be opened or written, so a DuckDB or file error is
+    returned without a second warning.
+    """
     try:
         capture_dbt(metadata_db, dbt_project_dir, command, exit_code)
-    except Exception as exc:
-        # Broad on purpose: recording run history must never fail a dbt run.
-        warnings.warn(
-            f"Could not record the dbt run in run history at {metadata_db} ({type(exc).__name__}: {exc}); "
-            "the dbt command itself was not affected.",
-            TycoonWarning,
-            stacklevel=2,
-        )
+    except _CAPTURE_ERRORS as exc:
+        _warn_unless_reported(exc, f"the dbt run in run history at {metadata_db}", store_failure_reported)
+        return exc
+    return None
 
 
 def capture_dbt_manifest_safe(
     metadata_db: Path,
     dbt_project_dir: Path,
-) -> None:
-    """Best-effort wrapper around capture_dbt_manifest; warns instead of raising."""
+    *,
+    store_failure_reported: bool = False,
+) -> duckdb.Error | OSError | ValueError | None:
+    """Run capture_dbt_manifest; on an expected failure, warn with the cause and return it.
+
+    ``store_failure_reported`` works as in :func:`capture_dbt_safe`.
+    """
     try:
         capture_dbt_manifest(metadata_db, dbt_project_dir)
-    except Exception as exc:
-        # Broad on purpose: recording schema changes must never fail a dbt run.
-        warnings.warn(
-            f"Could not record dbt schema changes in run history at {metadata_db} "
-            f"({type(exc).__name__}: {exc}); "
-            "the dbt command itself was not affected.",
-            TycoonWarning,
-            stacklevel=2,
-        )
+    except _CAPTURE_ERRORS as exc:
+        _warn_unless_reported(exc, f"dbt schema changes in run history at {metadata_db}", store_failure_reported)
+        return exc
+    return None
+
+
+def _warn_unless_reported(exc: Exception, what: str, store_failure_reported: bool) -> None:
+    if store_failure_reported and isinstance(exc, (duckdb.Error, OSError)):
+        return
+    warnings.warn(
+        f"Could not record {what} ({type(exc).__name__}: {exc}); the dbt command itself was not affected.",
+        TycoonWarning,
+        stacklevel=3,
+    )

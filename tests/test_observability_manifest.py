@@ -269,7 +269,7 @@ class TestSafeWrappersWarnWithTheCause:
         (dbt_dir / "target" / "manifest.json").write_text(json.dumps(_manifest()))
 
         with pytest.warns(TycoonWarning, match=r"Could not record dbt schema changes .*IOException") as record:
-            assert capture_dbt_manifest_safe(meta, dbt_dir) is None
+            assert isinstance(capture_dbt_manifest_safe(meta, dbt_dir), duckdb.IOException)
 
         assert len(record) == 1
         assert str(meta) in str(record[0].message)
@@ -281,7 +281,7 @@ class TestSafeWrappersWarnWithTheCause:
         _write_run_results(dbt_dir)
 
         with pytest.warns(TycoonWarning, match=r"Could not record the dbt run .*IOException") as record:
-            assert capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0) is None
+            assert isinstance(capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0), duckdb.IOException)
 
         assert len(record) == 1
         assert str(meta) in str(record[0].message)

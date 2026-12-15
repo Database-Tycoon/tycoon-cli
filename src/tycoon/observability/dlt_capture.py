@@ -234,8 +234,8 @@ def _load_trace_dict(pipeline_name: str, pipelines_dir: Path | None = None) -> d
     if callable(to_dict):
         try:
             return to_dict()
-        except Exception as exc:
-            # Broad on purpose: a trace that can't be read must never fail an ingest.
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            # What PipelineTrace.asdict() raises on step data from another dlt version.
             warnings.warn(
                 f"Could not read the dlt trace for pipeline '{pipeline_name}' ({type(exc).__name__}: {exc}); "
                 "run history will lack this run's step and job details.",
@@ -415,8 +415,7 @@ def capture_dlt_safe(metadata_db: Path, raw_db: Path) -> None:
     """Best-effort wrapper around capture_dlt; warns instead of raising."""
     try:
         capture_dlt(metadata_db, raw_db)
-    except Exception as exc:
-        # Broad on purpose: recording run history must never fail an ingest.
+    except (duckdb.Error, OSError, ValueError) as exc:
         warnings.warn(
             f"Could not record dlt loads in run history at {metadata_db} ({type(exc).__name__}: {exc}); "
             "the ingest itself was not affected.",
@@ -440,8 +439,7 @@ def capture_dlt_trace_safe(
         return
     try:
         capture_dlt_trace(metadata_db, pipeline_name, pipelines_dir)
-    except Exception as exc:
-        # Broad on purpose: recording run history must never fail an ingest.
+    except (duckdb.Error, OSError, ValueError) as exc:
         warnings.warn(
             f"Could not record the dlt trace for pipeline '{pipeline_name}' in run history at {metadata_db} "
             f"({type(exc).__name__}: {exc}); the ingest itself was not affected.",
