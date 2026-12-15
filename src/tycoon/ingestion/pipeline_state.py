@@ -19,11 +19,14 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+
+from tycoon.deprecation import TycoonWarning
 
 DLT_DATA_DIR_ENV = "DLT_DATA_DIR"
 
@@ -172,10 +175,23 @@ def _settled_plan(pipeline_name: str, shared: Path, project: Path) -> StatePlan 
 
 
 def _restores_or_off(pipeline_name: str) -> bool:
-    """``restores_from_destination``, read as off when dlt's config can't be resolved."""
+    """``restores_from_destination``, read as off with a warning when dlt's config is broken.
+
+    dlt raises ``ConfigurationException`` for every config problem, including
+    a ``.dlt/config.toml`` it can't read or parse. Anything else is a bug and
+    propagates, which stops a run before any state is copied.
+    """
+    from dlt.common.configuration.exceptions import ConfigurationException
+
     try:
         return restores_from_destination(pipeline_name)
-    except Exception:
+    except ConfigurationException as exc:
+        warnings.warn(
+            f"Couldn't read dlt's restore_from_destination setting for '{pipeline_name}', "
+            f"so it is treated as off ({type(exc).__name__}: {exc})",
+            TycoonWarning,
+            stacklevel=3,
+        )
         return False
 
 
