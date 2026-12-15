@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import os
 import secrets
+import subprocess
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import duckdb
 import pytest
 import yaml
 
+from tycoon.deprecation import TycoonWarning
 from tycoon.scaffolding.osi_generator import (
     GENERATED_DESCRIPTION,
     OSI_VERSION,
@@ -486,12 +491,13 @@ class TestMotherDuckTarget:
         assert "fake-secret-123" not in result.error
         assert not out.exists()
 
-    def test_introspection_failure_on_local_file_is_a_redacted_warning(self, warehouse, tmp_path, monkeypatch):
+    def test_introspection_failure_on_local_file_sets_redacted_error(self, warehouse, tmp_path, monkeypatch):
         monkeypatch.setattr(duckdb, "connect", lambda *_a, **_k: _FailingConnection())
-        result = scaffold_osi(warehouse_db=warehouse, out_path=tmp_path / "osi.yaml", project_name="demo")
-        assert result.error is None
-        assert any("Could not read warehouse" in w for w in result.warnings)
-        assert "fake-secret-123" not in "\n".join(result.warnings)
+        out = tmp_path / "osi.yaml"
+        result = scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
+        assert result.error and "Could not read warehouse" in result.error
+        assert "fake-secret-123" not in result.error
+        assert not out.exists()
 
     def test_open_failure_sets_error_and_writes_nothing(self, tmp_path, monkeypatch):
         def boom(*_a, **_k):
@@ -639,7 +645,7 @@ class TestAutoScaffoldMotherDuck:
         assert calls == []
         assert "Export MOTHERDUCK_TOKEN" in " ".join(capsys.readouterr().out.split())
 
-    def test_open_failure_is_reported(self, tmp_path, monkeypatch, capsys):
+    def test_open_failure_is_reported(self, tmp_path, monkeypatch):
         from tycoon.commands.transform import _auto_osi_scaffold_safe
 
         monkeypatch.setenv("MOTHERDUCK_TOKEN", "invalid-token-for-test")
@@ -649,11 +655,12 @@ class TestAutoScaffoldMotherDuck:
             raise duckdb.Error("token expired")
 
         monkeypatch.setattr(duckdb, "connect", fake_connect)
-        _auto_osi_scaffold_safe()
-        out = " ".join(capsys.readouterr().out.split())
-        assert "auto-scaffold failed" in out
-        assert "token expired" in out
-        assert "invalid-token-for-test" not in out
+        with pytest.warns(TycoonWarning) as record:
+            _auto_osi_scaffold_safe()
+        message = " ".join(str(w.message) for w in record)
+        assert "OSI auto-scaffold failed" in message
+        assert "token expired" in message
+        assert "invalid-token-for-test" not in message
 
     def test_md_with_token_attempts_the_scaffold(self, tmp_path, monkeypatch):
         from tycoon.commands.transform import _auto_osi_scaffold_safe
@@ -667,7 +674,8 @@ class TestAutoScaffoldMotherDuck:
             raise duckdb.Error("rejected")
 
         monkeypatch.setattr(duckdb, "connect", fake_connect)
-        _auto_osi_scaffold_safe()
+        with pytest.warns(TycoonWarning, match="OSI auto-scaffold failed"):
+            _auto_osi_scaffold_safe()
         assert calls
         assert not (tmp_path / "dbt_project" / "semantic" / "osi.yaml").exists()
 
@@ -681,5 +689,115 @@ class TestAutoScaffoldMotherDuck:
         con = duckdb.connect(str(tmp_path / "data" / "wh.duckdb"))
         con.execute("CREATE TABLE mart_a (id INTEGER)")
         con.close()
-        _auto_osi_scaffold_safe()
+        with pytest.warns(TycoonWarning, match="No dbt manifest"):
+            _auto_osi_scaffold_safe()
         assert (tmp_path / "dbt_project" / "semantic" / "osi.yaml").exists()
+
+
+_PYTHON = sys.executable
+
+
+@contextmanager
+def _held_for_writing(db: Path) -> Iterator[None]:
+    """Hold ``db`` open for writing from a second process, as a DuckDB shell or a notebook would."""
+    holder = subprocess.Popen(
+        [
+            _PYTHON,
+            "-c",
+            f"import duckdb, time; c = duckdb.connect({str(db)!r}); print('held', flush=True); time.sleep(60)",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+        yield
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def _squash(text: str) -> str:
+    """``text`` without whitespace, so a match survives Rich wrapping a long path mid-word."""
+    return "".join(text.split())
+
+
+class TestUnreadableWarehouseKeepsOsiYaml:
+    """A project with a generated osi.yaml from an earlier run keeps it when the warehouse can't be read (#707)."""
+
+    @pytest.fixture
+    def project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        from tests.fixtures.tycoon_factory import make_tycoon_project
+
+        root = make_tycoon_project(tmp_path / "project", with_manifest=False, with_metadata=False)
+        monkeypatch.chdir(root)
+        return root
+
+    def _scaffold(self, cli_runner):
+        from tycoon.cli import app
+
+        return cli_runner.invoke(app, ["semantics", "scaffold"])
+
+    def _osi_yaml(self, project: Path) -> Path:
+        return project / "dbt" / "semantic" / "osi.yaml"
+
+    def _good_osi_yaml(self, project: Path, cli_runner) -> bytes:
+        result = self._scaffold(cli_runner)
+        assert result.exit_code == 0, result.output
+        good = self._osi_yaml(project).read_bytes()
+        assert b"name: fct_revenue" in good
+        return good
+
+    def test_warehouse_held_by_another_process(self, project, cli_runner):
+        good = self._good_osi_yaml(project, cli_runner)
+        warehouse = project / "data" / "fx.duckdb"
+
+        with _held_for_writing(warehouse):
+            result = self._scaffold(cli_runner)
+
+        assert result.exit_code == 1
+        stderr = _squash(result.stderr)
+        assert _squash(f"Could not open warehouse {warehouse} (IOException:") in stderr
+        assert "lock" in stderr
+        assert _squash(f"{self._osi_yaml(project)} was left as it was.") in stderr
+        assert self._osi_yaml(project).read_bytes() == good
+
+    def test_corrupt_warehouse(self, project, cli_runner):
+        good = self._good_osi_yaml(project, cli_runner)
+        warehouse = project / "data" / "fx.duckdb"
+        warehouse.write_bytes(b"not a duckdb database" * 512)
+
+        result = self._scaffold(cli_runner)
+
+        assert result.exit_code == 1
+        assert "Couldnotopenwarehouse" in _squash(result.stderr)
+        assert self._osi_yaml(project).read_bytes() == good
+
+    def test_auto_scaffold_after_transform_run_warns_and_keeps_dbt_exit_code(
+        self, project, cli_runner, tmp_path, monkeypatch
+    ):
+        from tycoon.cli import app
+
+        good = self._good_osi_yaml(project, cli_runner)
+        tycoon_yml = project / "tycoon.yml"
+        tycoon_yml.write_text(tycoon_yml.read_text() + "\ntransform:\n  auto_osi_scaffold: true\n")
+        (project / "dbt" / "dbt_project.yml").write_text("name: fx_dbt\nprofile: fx\nversion: '1'\n")
+        (project / "dbt" / "profiles.yml").write_text(
+            "fx:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: ../data/fx.duckdb\n"
+        )
+        # dbt is an external tool: a stub stands in for it. transform prefers the dbt next to the running Python.
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "dbt").write_text("#!/bin/sh\nexit 0\n")
+        (bin_dir / "dbt").chmod(0o755)
+        monkeypatch.setattr(sys, "executable", str(bin_dir / "python"))
+        warehouse = project / "data" / "fx.duckdb"
+
+        with _held_for_writing(warehouse):
+            result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+        assert result.exit_code == 0, result.output
+        stderr = _squash(result.stderr)
+        assert _squash(f"WARN OSI auto-scaffold failed: Could not open warehouse {warehouse} (IOException:") in stderr
+        assert _squash(f"{self._osi_yaml(project)} was left as it was.") in stderr
+        assert self._osi_yaml(project).read_bytes() == good

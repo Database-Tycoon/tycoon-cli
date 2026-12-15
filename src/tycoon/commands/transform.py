@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+import warnings
 from collections import Counter, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -20,9 +21,11 @@ from rich.markup import escape
 from tycoon.config import config
 from tycoon.core.events import SourceFreshnessChecked
 from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_token, resolve_profile
+from tycoon.deprecation import TycoonWarning
 from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 from tycoon.motherduck import has_motherduck_token, missing_token_message
 from tycoon.observability import FRESHNESS_LOG_DIR, freshness_event, metadata_db_path, read_freshness_artifacts
+from tycoon.scaffolding.osi_generator import scaffold_osi
 from tycoon.utils.console import console, err_console, error, header, info, next_steps, success, warn
 
 app = typer.Typer(
@@ -204,9 +207,10 @@ def _capture_dbt_and_refresh_safe(
 def _auto_osi_scaffold_safe() -> None:
     """Re-emit dbt_project/semantic/osi.yaml after a successful dbt run.
 
-    Opt-in via ``transform.auto_osi_scaffold: true`` in tycoon.yml. Never
-    raises into the dbt command's own success path — OSI failures are
-    informational only.
+    Opt-in via ``transform.auto_osi_scaffold: true`` in tycoon.yml. A failed
+    scaffold and the scaffold's warnings are reported as warnings on stderr and
+    leave dbt's exit code alone; errors other than DuckDB, file and value
+    errors propagate.
     """
     project = config.project
     if project is None or not project.transform.auto_osi_scaffold:
@@ -219,20 +223,23 @@ def _auto_osi_scaffold_safe() -> None:
             "Export MOTHERDUCK_TOKEN, then run `tycoon semantics scaffold`."
         )
         return
+    out_path = config.dbt_project_dir / "semantic" / "osi.yaml"
     try:
-        from tycoon.scaffolding.osi_generator import scaffold_osi
-
-        out_path = config.dbt_project_dir / "semantic" / "osi.yaml"
         result = scaffold_osi(
             warehouse_db=target,
             out_path=out_path,
             project_name=project.name,
             dbt_project_dir=config.dbt_project_dir,
         )
-        if result.error:
-            info(f"OSI auto-scaffold failed: {result.error}")
-    except Exception:
-        pass
+    except (duckdb.Error, OSError, ValueError) as exc:
+        warnings.warn(
+            f"OSI auto-scaffold failed for {out_path} ({type(exc).__name__}: {exc})", TycoonWarning, stacklevel=2
+        )
+        return
+    if result.error:
+        warnings.warn(f"OSI auto-scaffold failed: {result.error}", TycoonWarning, stacklevel=2)
+    for message in result.warnings:
+        warnings.warn(message, TycoonWarning, stacklevel=2)
 
 
 def _resolve_for_run(

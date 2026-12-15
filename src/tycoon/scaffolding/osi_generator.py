@@ -65,6 +65,7 @@ from tycoon.layers import (
     filter_by_layer,
     load_manifest,
 )
+from tycoon.utils.files import replace_text
 
 # The schema treats the version field as a `const`, so any other string fails
 # validation. 0.3.0.dev0 is an unreleased upstream version: refresh the vendored
@@ -99,7 +100,7 @@ class ScaffoldResult:
 
 
 class WarehouseOpenError(Exception):
-    """A MotherDuck warehouse could not be opened or read; the message is redacted and safe to print."""
+    """The warehouse could not be opened or read; the message is redacted and safe to print."""
 
 
 def _is_motherduck(target: Path | str) -> bool:
@@ -117,8 +118,9 @@ def scaffold_osi(
     """Read marts from ``warehouse_db`` and write an OSI YAML to ``out_path``.
 
     ``warehouse_db`` is a local DuckDB file path or an ``md:`` connection
-    string. When a MotherDuck warehouse cannot be opened, ``error`` is set
-    and ``out_path`` is left untouched.
+    string. When the warehouse cannot be opened or read, ``error`` is set
+    and ``out_path`` is left untouched. A rewrite replaces ``out_path`` only
+    once the new text is fully written.
 
     If ``out_path`` exists and the user removed the sentinel line, the
     file is preserved (return ``skipped_due_to_sentinel=True``) unless
@@ -148,7 +150,8 @@ def scaffold_osi(
     try:
         datasets, ds_warnings = _build_datasets(warehouse_db, mart_set=mart_set)
     except WarehouseOpenError as exc:
-        return ScaffoldResult(out_path=out_path, error=str(exc))
+        outcome = "was left as it was" if out_path.exists() else "was not written"
+        return ScaffoldResult(out_path=out_path, error=f"{exc}. {out_path} {outcome}.")
     warnings = list(discovery_warnings) + list(ds_warnings)
 
     if not datasets:
@@ -170,7 +173,7 @@ def scaffold_osi(
     yaml_body = yaml.dump(doc, default_flow_style=False, sort_keys=False)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(SENTINEL_LINE + "\n" + yaml_body)
+    replace_text(out_path, SENTINEL_LINE + "\n" + yaml_body)
 
     return ScaffoldResult(
         out_path=out_path,
@@ -230,7 +233,8 @@ def _build_datasets(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Introspect DuckDB and return (datasets, warnings).
 
-    Connects read-only for a local file. Iterates schemas, finds mart tables, pulls
+    Connects read-only for a local file. Raises ``WarehouseOpenError`` when
+    the warehouse cannot be opened or read. Iterates schemas, finds mart tables, pulls
     column names + types, classifies each column as measure-eligible /
     dimension / time-dimension.
 
@@ -248,7 +252,7 @@ def _build_datasets(
     try:
         con = duckdb.connect(str(warehouse_db)) if is_md else duckdb.connect(str(warehouse_db), read_only=True)
     except duckdb.Error as exc:
-        return _warehouse_failure("Could not open warehouse", exc, is_md=is_md)
+        raise _warehouse_error("Could not open warehouse", warehouse_db, exc) from None
 
     try:
         db_name = _resolve_db_name(con)
@@ -279,19 +283,17 @@ def _build_datasets(
                 continue
             out.append(_build_dataset_entry(db_name, schema, table, cols))
     except duckdb.Error as exc:
-        return _warehouse_failure("Could not read warehouse", exc, is_md=is_md)
+        raise _warehouse_error("Could not read warehouse", warehouse_db, exc) from None
     finally:
         con.close()
 
     return out, warnings
 
 
-def _warehouse_failure(prefix: str, exc: duckdb.Error, *, is_md: bool) -> tuple[list[dict[str, Any]], list[str]]:
-    """Turn a DuckDB error into a redacted message: raised for MotherDuck, a warning for a local file."""
-    message = f"{prefix}: {redact_secrets(str(exc))}"
-    if is_md:
-        raise WarehouseOpenError(message) from None
-    return [], [message]
+def _warehouse_error(prefix: str, warehouse_db: Path | str, exc: duckdb.Error) -> WarehouseOpenError:
+    """A redacted error naming the warehouse and the DuckDB error behind the failure."""
+    target = display_target(str(warehouse_db))
+    return WarehouseOpenError(f"{prefix} {target} ({type(exc).__name__}: {redact_secrets(str(exc))})")
 
 
 def _resolve_db_name(con: duckdb.DuckDBPyConnection) -> str:
