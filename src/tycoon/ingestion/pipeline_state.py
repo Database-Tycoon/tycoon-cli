@@ -172,7 +172,7 @@ def _settled_plan(pipeline_name: str, shared: Path, project: Path) -> StatePlan 
 
 
 def _unparseable_toml(paths: list[str]) -> list[str]:
-    """Each existing file in ``paths`` that tomlkit can't parse, with tomlkit's error.
+    """Each existing file in ``paths`` that isn't UTF-8 or that tomlkit can't parse, with the error.
 
     dlt reports every candidate path when one of its TOML files fails, so this
     finds the one the user has to fix.
@@ -186,6 +186,8 @@ def _unparseable_toml(paths: list[str]) -> list[str]:
             tomlkit.parse(candidate.read_text(encoding="utf-8"))
         except OSError:
             continue
+        except UnicodeDecodeError as exc:
+            broken.append(f"{candidate.resolve()} (not UTF-8: {exc.reason} at byte {exc.start})")
         except ParseError as exc:
             broken.append(f"{candidate.resolve()} ({exc})")
     return broken

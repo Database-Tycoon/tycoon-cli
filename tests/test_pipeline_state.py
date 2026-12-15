@@ -282,6 +282,21 @@ class TestUnreadableRestoreSetting:
         assert str(project / ".dlt") not in message
         assert not ps.project_dlt_data_dir(project).exists()
 
+    def test_names_a_file_that_is_not_utf8(self, tmp_path: Path) -> None:
+        project = self._shared_state_from_two_projects(tmp_path)
+
+        with _dlt_started_in(project, ""), pytest.raises(ps.StateCarryOverError) as stopped:
+            latin1 = "# caf\u00e9\n[pipelines]\nrestore_from_destination = true\n".encode("latin-1")
+            (project / ".dlt" / "config.toml").write_bytes(latin1)
+            _plan(tmp_path / "a.duckdb", "raw_a", project)
+
+        message = str(stopped.value)
+        not_utf8 = (project / ".dlt" / "config.toml").resolve()
+        assert message.startswith(
+            f"{UNREADABLE_SETTING} from {not_utf8} (not UTF-8: invalid continuation byte at byte 5)"
+        )
+        assert not ps.project_dlt_data_dir(project).exists()
+
     def test_a_value_dlt_cant_read_names_dlts_error(self, tmp_path: Path) -> None:
         project = self._shared_state_from_two_projects(tmp_path)
         uncoercible = '[pipelines]\nrestore_from_destination = "sometimes"\n'
