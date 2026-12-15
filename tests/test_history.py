@@ -36,8 +36,7 @@ def _seed_metadata(
 ) -> Path:
     """Seed .tycoon/metadata.duckdb with rows in the OLD observability schema.
 
-    Used only by TestStatusRunsColumn, which still reads ``dlt_runs`` via
-    ``_query_run_counts()``. All history tests use ``_seed_events()`` instead.
+    Used only by TestStatusRunsColumn. All history tests use ``_seed_events()`` instead.
     """
     from tycoon.observability import ensure_schema, metadata_db_path
 
