@@ -231,9 +231,9 @@ tycoon data query --db .tycoon/metadata.duckdb \
 
 ## Best-effort capture
 
-A capture never changes the command's exit code when it fails on a DuckDB, file or value error. It prints a `WARN` line on stderr that names the cause instead. A missing or malformed `trace.pickle`, `run_results.json` or `manifest.json` produces a no-op: the row just doesn't appear in the trace tables, and nothing is printed.
+A capture never changes the command's exit code when it fails on a DuckDB, file or value error. It prints a `WARN` line on stderr that names the cause instead. A missing or malformed `run_results.json` or `manifest.json`, or a missing `trace.pickle`, produces a no-op: the row just doesn't appear in the capture tables, and nothing is printed.
 
-After an ingest, the dlt load and trace captures each print their own warning, for example `WARN Could not record dlt loads in run history at <path> (<cause>); the ingest itself was not affected.`
+After an ingest, the dlt load and trace captures each print their own warning, for example `WARN Could not record dlt loads in run history at <path> (<cause>); the ingest itself was not affected.` A `trace.pickle` that dlt cannot turn into a dict, which is what a trace written by another dlt version does, prints `WARN Could not read the dlt trace for pipeline '<name>' (<cause>); ...` and the ingest carries on. A `trace.pickle` that cannot be unpickled at all is skipped without a warning for now.
 
 After `tycoon data transform run`, `test` or `build`, and the dbt build in `tycoon data run-all`, tycoon adds the run to run history, captures `dbt_runs`, `dbt_nodes` and the manifest tables, and refreshes the Rill usage dashboards. Each step reports the failures it expects on stderr while the command keeps dbt's own exit code:
 

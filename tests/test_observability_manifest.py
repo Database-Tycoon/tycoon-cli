@@ -286,6 +286,50 @@ class TestSafeWrappersWarnWithTheCause:
         assert len(record) == 1
         assert str(meta) in str(record[0].message)
 
+    def test_a_store_failure_the_caller_reported_is_returned_without_a_warning(self, tmp_path: Path) -> None:
+        meta = _corrupt_metadata_db(tmp_path)
+        dbt_dir = tmp_path / "dbt_project"
+        _write_run_results(dbt_dir)
+        (dbt_dir / "target" / "manifest.json").write_text(json.dumps(_manifest()))
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            run_error = capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0, store_failure_reported=True)
+            manifest_error = capture_dbt_manifest_safe(meta, dbt_dir, store_failure_reported=True)
+
+        assert isinstance(run_error, duckdb.IOException)
+        assert isinstance(manifest_error, duckdb.IOException)
+
+    def test_a_reported_store_failure_does_not_hide_another_duckdb_error(self, tmp_path: Path) -> None:
+        meta = metadata_db_path(tmp_path)
+        dbt_dir = tmp_path / "dbt_project"
+        (dbt_dir / "target").mkdir(parents=True)
+        run_results = {"metadata": {"invocation_id": "inv-bad-elapsed"}, "elapsed_time": "abc", "results": []}
+        (dbt_dir / "target" / "run_results.json").write_text(json.dumps(run_results))
+
+        with pytest.warns(TycoonWarning, match=r"Could not record the dbt run .*ConversionException"):
+            error = capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0, store_failure_reported=True)
+
+        assert isinstance(error, duckdb.ConversionException)
+
+    def test_a_manifest_whose_nodes_are_a_list_is_skipped_silently(self, tmp_path: Path) -> None:
+        meta = metadata_db_path(tmp_path)
+        ensure_schema(meta)
+        dbt_dir = tmp_path / "dbt_project"
+        (dbt_dir / "target").mkdir(parents=True)
+        manifest = {"metadata": {"invocation_id": "inv-list-nodes"}, "nodes": ["model.demo.a"]}
+        (dbt_dir / "target" / "manifest.json").write_text(json.dumps(manifest))
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert capture_dbt_manifest_safe(meta, dbt_dir) is None
+
+        con = duckdb.connect(str(meta), read_only=True)
+        try:
+            assert con.execute("SELECT count(*) FROM dbt_manifest_snapshots").fetchone() == (0,)
+        finally:
+            con.close()
+
     def test_missing_artifacts_stay_silent(self, tmp_path: Path) -> None:
         meta = _corrupt_metadata_db(tmp_path)
         dbt_dir = tmp_path / "dbt_project"

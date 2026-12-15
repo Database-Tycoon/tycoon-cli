@@ -102,6 +102,26 @@ def test_an_entry_with_a_non_string_status_is_skipped_and_the_run_recorded(cli_r
     assert run.duration_seconds == 2.5
 
 
+def test_a_node_without_a_unique_id_still_records_the_run_quietly(cli_runner, project):
+    _dbt_writes(
+        project,
+        {
+            "metadata": {"invocation_id": "inv-null-id"},
+            "elapsed_time": 1.0,
+            "args": {},
+            "results": [{"unique_id": None, "status": "success"}],
+        },
+    )
+
+    result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+    assert result.exit_code == 0, result.output
+    assert "not recorded" not in result.output
+    assert "Could not record" not in result.output
+    [run] = _dbt_runs(project)
+    assert run.models_run == 1
+
+
 def test_odd_entries_in_a_run_dbt_identified_still_record_the_run(cli_runner, project):
     _dbt_writes(
         project,
@@ -185,7 +205,13 @@ read_only_needs_non_root = pytest.mark.skipif(
 @read_only_needs_non_root
 def test_a_read_only_store_is_reported_on_one_line(cli_runner, project):
     _dbt_writes(
-        project, {"elapsed_time": 1.0, "args": {}, "results": [{"unique_id": "model.fx.a", "status": "success"}]}
+        project,
+        {
+            "metadata": {"invocation_id": "inv-ro"},
+            "elapsed_time": 1.0,
+            "args": {},
+            "results": [{"unique_id": "model.fx.a", "status": "success"}],
+        },
     )
     meta = _store_is_read_only(project)
 

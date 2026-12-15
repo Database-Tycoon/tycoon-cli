@@ -26,6 +26,7 @@ from tycoon.deprecation import TycoonWarning
 from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 from tycoon.motherduck import has_motherduck_token, missing_token_message
 from tycoon.observability import FRESHNESS_LOG_DIR, freshness_event, metadata_db_path, read_freshness_artifacts
+from tycoon.observability.dbt_capture import is_metadata_store_failure
 from tycoon.utils.console import console, err_console, error, header, info, next_steps, success, warn
 
 app = typer.Typer(
@@ -196,7 +197,7 @@ def _capture_dbt_and_refresh_safe(
     # The first step to report a metadata store it cannot open or write is the only one to
     # say so. The run-history line goes first; when dbt exited 0 without writing
     # run_results.json there is no run to record, and a capture reports it instead.
-    store_failure_reported = _is_store_failure(store_error)
+    store_failure_reported = is_metadata_store_failure(store_error)
 
     refresh_error: duckdb.Error | OSError | None = None
     try:
@@ -217,26 +218,22 @@ def _capture_dbt_and_refresh_safe(
                 exit_code=exit_code,
                 store_failure_reported=store_failure_reported,
             )
-            store_failure_reported = store_failure_reported or _is_store_failure(capture_error)
+            store_failure_reported = store_failure_reported or is_metadata_store_failure(capture_error)
         capture_error = capture_dbt_manifest_safe(
             meta, config.dbt_project_dir, store_failure_reported=store_failure_reported
         )
-        store_failure_reported = store_failure_reported or _is_store_failure(capture_error)
+        store_failure_reported = store_failure_reported or is_metadata_store_failure(capture_error)
         refresh_usage_dashboards(project_root=config.root, rill_dir=config.rill_dir)
     except (duckdb.Error, OSError) as exc:
         refresh_error = exc
 
-    same_cause = isinstance(refresh_error, duckdb.Error) and store_failure_reported
+    same_cause = isinstance(refresh_error, duckdb.IOException) and store_failure_reported
     if refresh_error is not None and not same_cause:
         warnings.warn(
             f"Could not refresh the Rill usage dashboards ({type(refresh_error).__name__}: {refresh_error}).",
             TycoonWarning,
             stacklevel=2,
         )
-
-
-def _is_store_failure(exc: Exception | None) -> bool:
-    return isinstance(exc, (duckdb.Error, OSError))
 
 
 def _record_dbt_run(
