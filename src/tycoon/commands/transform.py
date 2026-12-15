@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -122,6 +123,40 @@ def _dbt_error_summary(results: list[dict], output_tail: Iterable[str]) -> str |
     return _clip(lines[-1])
 
 
+@dataclass(frozen=True)
+class _RunResults:
+    elapsed_seconds: float
+    target: str | None
+    node_results: list[dict[str, Any]]
+
+
+def _read_run_results(path: Path) -> _RunResults:
+    """Read dbt's run_results.json, skipping entries that are not node results.
+
+    Raises ``ValueError`` when the file is not JSON or its top level is not shaped like dbt's.
+    """
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} is not a JSON object")
+    args = data.get("args") or {}
+    if not isinstance(args, dict):
+        raise ValueError(f"{path.name}: `args` is not an object")
+    results = data.get("results") or []
+    if not isinstance(results, list):
+        raise ValueError(f"{path.name}: `results` is not a list")
+    try:
+        elapsed = float(data.get("elapsed_time") or 0.0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{path.name}: `elapsed_time` is not a number") from exc
+    target = args.get("target")
+    return _RunResults(
+        elapsed_seconds=elapsed,
+        target=target if isinstance(target, str) else None,
+        node_results=[r for r in results if isinstance(r, dict) and isinstance(r.get("status"), str)],
+    )
+
+
 def _capture_dbt_and_refresh_safe(
     dbt_cmd: str,
     *,
@@ -130,7 +165,12 @@ def _capture_dbt_and_refresh_safe(
     target: str | None = None,
     output_tail: Iterable[str] = (),
 ) -> None:
-    """Best-effort dbt observability capture + Rill dashboard refresh.
+    """Record this dbt invocation and refresh the Rill usage dashboards.
+
+    DuckDB and file errors, and a run_results.json that is unreadable or not shaped like
+    dbt's, are reported on stderr and leave dbt's exit code alone; anything else propagates.
+    A metadata store that cannot be opened or written is reported once, by the run-history
+    line: a DuckDB error from the dashboard refresh in the same call is not reported again.
 
     ``exit_code`` is dbt's own; ``None`` means the caller doesn't know it, and
     the run's outcome is then read from the node statuses alone. A failed run
@@ -140,18 +180,17 @@ def _capture_dbt_and_refresh_safe(
     run_results_path = config.dbt_project_dir / "target" / "run_results.json"
     try:
         fresh = run_results_path.stat().st_mtime >= started_at
-    except Exception:
+    except OSError:
         fresh = False
 
+    meta = metadata_db_path(config.root)
+    refresh_error: duckdb.Error | OSError | None = None
     try:
-        from tycoon.observability import (
-            capture_dbt_manifest_safe,
-            capture_dbt_safe,
-            metadata_db_path,
-        )
+        from tycoon.observability import capture_dbt_manifest_safe, capture_dbt_safe
         from tycoon.scaffolding.rill_generator import refresh_usage_dashboards
 
-        meta = metadata_db_path(config.root)
+        # The *_safe captures never raise, so only the refresh can reach the handler below.
+
         # A stale run_results.json belongs to an earlier invocation, which may
         # never have gone through tycoon; recording it here would file it as
         # this command's run, with this run's outcome lost.
@@ -159,31 +198,58 @@ def _capture_dbt_and_refresh_safe(
             capture_dbt_safe(meta, config.dbt_project_dir, command=dbt_cmd, exit_code=exit_code)
         capture_dbt_manifest_safe(meta, config.dbt_project_dir)
         refresh_usage_dashboards(project_root=config.root, rill_dir=config.rill_dir)
-    except Exception:
-        pass
+    except (duckdb.Error, OSError) as exc:
+        refresh_error = exc
+
+    store_error = _record_dbt_run(
+        dbt_cmd,
+        metadata_path=meta,
+        run_results_path=run_results_path if fresh else None,
+        started_at=started_at,
+        exit_code=exit_code,
+        target=target,
+        output_tail=output_tail,
+    )
+    same_cause = isinstance(refresh_error, duckdb.Error) and isinstance(store_error, (duckdb.Error, OSError))
+    if refresh_error is not None and not same_cause:
+        warnings.warn(
+            f"Could not refresh the Rill usage dashboards ({type(refresh_error).__name__}: {refresh_error}).",
+            TycoonWarning,
+            stacklevel=2,
+        )
+
+
+def _record_dbt_run(
+    dbt_cmd: str,
+    *,
+    metadata_path: Path,
+    run_results_path: Path | None,
+    started_at: float,
+    exit_code: int | None,
+    target: str | None,
+    output_tail: Iterable[str],
+) -> duckdb.Error | OSError | ValueError | None:
+    """Append a ``DbtRunCompleted`` event, or print why the run was not recorded and return the cause.
+
+    ``run_results_path`` is None when dbt wrote no run_results.json for this invocation; a run
+    that also exited 0 is then not recorded at all.
+    """
+    from tycoon.core.events import DBT_ERROR_STATUSES, DbtRunCompleted
 
     try:
-        import json
-
-        from tycoon.core.events import DBT_ERROR_STATUSES, DbtRunCompleted
-        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
-        from tycoon.observability import metadata_db_path
-
-        if fresh:
-            with open(run_results_path, encoding="utf-8") as f:
-                run_results = json.load(f)
-            elapsed = float(run_results.get("elapsed_time") or 0.0)
-            args = run_results.get("args") or {}
-            target = args.get("target") or target
-            results = run_results.get("results") or []
+        if run_results_path is not None:
+            run_results = _read_run_results(run_results_path)
+            elapsed = run_results.elapsed_seconds
+            target = run_results.target or target
+            results = run_results.node_results
         elif exit_code not in (None, 0):
             elapsed = time.time() - started_at
             results = []
         else:
-            return
+            return None
 
         models_run = len(results)
-        models_errored = sum(1 for r in results if (r.get("status") or "").lower() in DBT_ERROR_STATUSES)
+        models_errored = sum(1 for r in results if r["status"].lower() in DBT_ERROR_STATUSES)
         failed = models_errored > 0 or exit_code not in (None, 0)
 
         event = DbtRunCompleted(
@@ -198,10 +264,12 @@ def _capture_dbt_and_refresh_safe(
             exit_code=exit_code,
             error=_dbt_error_summary(results, output_tail) if failed else None,
         )
-        with DuckDBFileBackend(metadata_db_path(config.root)) as b:
+        with DuckDBFileBackend(metadata_path) as b:
             b.append_event(event)
-    except Exception:
-        pass
+    except (duckdb.Error, OSError, ValueError) as exc:
+        _warn_not_recorded(metadata_path, exc)
+        return exc
+    return None
 
 
 def _auto_osi_scaffold_safe() -> None:
@@ -496,15 +564,19 @@ def _freshness_tally(event: SourceFreshnessChecked) -> str:
     return f"{len(event.sources)} {noun} checked: {breakdown}"
 
 
+def _warn_not_recorded(metadata_path: Path, exc: Exception) -> None:
+    err_console.print(
+        f"[dim]Warning: this run was not recorded in {escape(str(metadata_path))}: {escape(str(exc))}[/dim]"
+    )
+
+
 def _record_freshness(event: SourceFreshnessChecked, metadata_path: Path) -> bool:
     """Append the event to run history. A failed write warns and leaves dbt's exit code alone."""
     try:
         with DuckDBFileBackend(metadata_path) as backend:
             backend.append_event(event)
     except (duckdb.Error, OSError) as exc:
-        err_console.print(
-            f"[dim]Warning: this run was not recorded in {escape(str(metadata_path))}: {escape(str(exc))}[/dim]"
-        )
+        _warn_not_recorded(metadata_path, exc)
         return False
     return True
 

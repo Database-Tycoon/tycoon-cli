@@ -19,14 +19,11 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-
-from tycoon.deprecation import TycoonWarning
 
 DLT_DATA_DIR_ENV = "DLT_DATA_DIR"
 
@@ -174,25 +171,61 @@ def _settled_plan(pipeline_name: str, shared: Path, project: Path) -> StatePlan 
     return StatePlan(pipeline_name, CarryOver.NOT_NEEDED, reason, shared, project)
 
 
-def _restores_or_off(pipeline_name: str) -> bool:
-    """``restores_from_destination``, read as off with a warning when dlt's config is broken.
+def _unparseable_toml(paths: list[str]) -> list[str]:
+    """Each existing file in ``paths`` that isn't UTF-8 or that tomlkit can't parse, with the error.
 
-    dlt raises ``ConfigurationException`` for every config problem, including
-    a ``.dlt/config.toml`` it can't read or parse. Anything else is a bug and
-    propagates, which stops a run before any state is copied.
+    dlt reports every candidate path when one of its TOML files fails, so this
+    finds the one the user has to fix.
+    """
+    # tomlkit comes with dlt rather than as a tycoon dependency. Without it, the
+    # caller falls back to dlt's own message instead of failing on the import.
+    try:
+        import tomlkit
+        from tomlkit.exceptions import ParseError
+    except ImportError:
+        return []
+
+    broken = []
+    for candidate in map(Path, paths):
+        try:
+            tomlkit.parse(candidate.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        except UnicodeDecodeError as exc:
+            broken.append(f"{candidate.resolve()} (not UTF-8: {exc.reason} at byte {exc.start})")
+        except ParseError as exc:
+            broken.append(f"{candidate.resolve()} ({exc})")
+    return broken
+
+
+def _restore_setting(pipeline_name: str) -> bool:
+    """``restores_from_destination``, or ``StateCarryOverError`` when dlt can't read its config.
+
+    Treating an unreadable setting as off would copy the shared state, and dlt
+    then fails on the same config before it loads. Once the config is fixed,
+    the project already has that copy, so dlt never restores its own state
+    (gh-703). dlt raises ``ConfigurationException`` for every config problem,
+    including a ``.dlt/config.toml`` it can't read or parse.
     """
     from dlt.common.configuration.exceptions import ConfigurationException
+    from dlt.common.configuration.providers.toml import TomlProviderReadException
 
     try:
         return restores_from_destination(pipeline_name)
     except ConfigurationException as exc:
-        warnings.warn(
-            f"Couldn't read dlt's restore_from_destination setting for '{pipeline_name}', "
-            f"so it is treated as off ({type(exc).__name__}: {exc})",
-            TycoonWarning,
-            stacklevel=3,
-        )
-        return False
+        broken = _unparseable_toml(exc.full_paths) if isinstance(exc, TomlProviderReadException) else []
+        if broken:
+            cause = "; ".join(broken)
+        else:
+            cause = "dlt's config files or environment variables ({}: {})".format(
+                type(exc).__name__, str(exc).replace("\n", " ")
+            )
+        raise StateCarryOverError(
+            f"Couldn't read dlt's restore_from_destination setting for '{pipeline_name}' from {cause}. "
+            "Nothing was copied. Fix the config file or environment variable and rerun: tycoon needs that "
+            "setting to decide whether to copy the shared dlt state into the project or let dlt restore the "
+            "project's own."
+        ) from exc
 
 
 def plan_carry_over(
@@ -205,8 +238,9 @@ def plan_carry_over(
     """Decide what the project's first run in its own directory starts from.
 
     Read-only, so ``tycoon doctor`` can report the plan without acting on it.
-    Raises ``StateCarryOverError`` when the raw database can't be read,
-    since guessing could reload or skip rows.
+    Raises ``StateCarryOverError`` when the raw database or dlt's
+    ``restore_from_destination`` setting can't be read, since guessing could
+    reload or skip rows.
     """
     shared = shared_pipelines / pipeline_name
     project = project_pipelines / pipeline_name
@@ -240,7 +274,7 @@ def plan_carry_over(
         )
     if destination.version_hash == _shared_version_hash(shared):
         return plan(CarryOver.COPY, "the shared state matches what this project last loaded")
-    if _restores_or_off(pipeline_name):
+    if _restore_setting(pipeline_name):
         return plan(
             CarryOver.RESTORE_FROM_DESTINATION,
             "the shared state doesn't match what this project last loaded, so dlt restores "
@@ -249,7 +283,7 @@ def plan_carry_over(
     return plan(
         CarryOver.COPY_UNVERIFIED,
         "the shared state doesn't match what this project last loaded, and restore_from_destination "
-        "is off or unreadable, so the shared state is copied as is, which is what the run would have used before",
+        "is off, so the shared state is copied as is, which is what the run would have used before",
     )
 
 
@@ -260,7 +294,8 @@ def plan_motherduck_carry_over(pipeline_name: str, project_pipelines: Path, shar
     could start a browser sign-in, so the plan rests on dlt's restore
     setting alone: with it on, dlt restores the project's own state from
     MotherDuck; with it off, the shared state is copied as the local path
-    does when it can't verify.
+    does when it can't verify. Raises ``StateCarryOverError`` when that
+    setting can't be read.
     """
     shared = shared_pipelines / pipeline_name
     project = project_pipelines / pipeline_name
@@ -271,14 +306,14 @@ def plan_motherduck_carry_over(pipeline_name: str, project_pipelines: Path, shar
     settled = _settled_plan(pipeline_name, shared, project)
     if settled is not None:
         return settled
-    if _restores_or_off(pipeline_name):
+    if _restore_setting(pipeline_name):
         return plan(
             CarryOver.RESTORE_FROM_DESTINATION,
             "the raw database is on MotherDuck, so dlt restores this project's own state from it instead",
         )
     return plan(
         CarryOver.COPY_UNVERIFIED,
-        "the raw database is on MotherDuck and restore_from_destination is off or unreadable, so the "
+        "the raw database is on MotherDuck and restore_from_destination is off, so the "
         "shared state is copied as is, which is what the run would have used before",
     )
 

@@ -1,4 +1,4 @@
-"""`tycoon data transform freshness`, driven through the installed `tycoon` binary.
+"""`tycoon data transform freshness` and `run`, driven through the installed `tycoon` binary.
 
 Every test copies one csv-import project that was initialised, ingested and
 built once per module, then runs the real command against real dbt and real
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tycoon.core.events import SourceFreshnessChecked
+from tycoon.core.events import DbtRunCompleted, SourceFreshnessChecked
 from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 
 pytestmark = pytest.mark.subprocess_e2e
@@ -95,6 +95,10 @@ class Project:
     def events(self) -> list[SourceFreshnessChecked]:
         with DuckDBFileBackend(self.root / ".tycoon" / "metadata.duckdb", read_only=True) as backend:
             return [e for e in backend.query_events() if isinstance(e, SourceFreshnessChecked)]
+
+    def dbt_runs(self) -> list[DbtRunCompleted]:
+        with DuckDBFileBackend(self.root / ".tycoon" / "metadata.duckdb", read_only=True) as backend:
+            return [e for e in backend.query_events() if isinstance(e, DbtRunCompleted)]
 
     @property
     def freshness_log_dir(self) -> Path:
@@ -353,3 +357,36 @@ def test_unwritable_metadata_warns_and_keeps_dbt_exit_code(project: Project) -> 
     assert "Details:" not in result.stdout
     meta.chmod(0o644)
     assert project.events() == []
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can write a read-only file")
+@pytest.mark.parametrize(("args", "dbt_exit_code"), [((), 0), (("--target", "nosuchtarget"), 2)])
+def test_unrecorded_transform_run_says_why_and_keeps_dbt_exit_code(
+    project: Project, args: tuple[str, ...], dbt_exit_code: int
+) -> None:
+    runs_before = project.dbt_runs()
+    meta = project.root / ".tycoon" / "metadata.duckdb"
+    meta.chmod(0o444)
+
+    result = project.tycoon("data", "transform", "run", *args)
+
+    assert result.returncode == dbt_exit_code, _output(result)
+    stderr = " ".join(result.stderr.split())
+    assert f"Warning: this run was not recorded in {meta}:" in stderr
+    # The dashboard refresh fails on the same read-only file; that cause is reported once.
+    assert stderr.count("not recorded") == 1
+    assert "Could not refresh the Rill usage dashboards" not in stderr
+    meta.chmod(0o644)
+    assert project.dbt_runs() == runs_before
+
+
+def test_osi_scaffold_that_cannot_write_reports_the_cause(project: Project) -> None:
+    tycoon_yml = project.root / "tycoon.yml"
+    tycoon_yml.write_text(tycoon_yml.read_text() + "\ntransform:\n  auto_osi_scaffold: true\n")
+    (project.root / "dbt_project" / "semantic").write_text("a file where the OSI directory should be\n")
+
+    result = project.tycoon("data", "transform", "run")
+
+    assert result.returncode == 0, _output(result)
+    assert "OSI auto-scaffold failed: [Errno 17] File exists:" in _output(result)
+    assert project.dbt_runs()[-1].exit_code == 0
