@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib.machinery
+import copy
 import importlib.util
 import os
+import pickle
 import secrets
 import sys
 import types
@@ -369,3 +371,56 @@ def test_rows_land_in_a_real_motherduck_database(scheme, tmp_path, monkeypatch):
         assert name.startswith(prefix)
         admin.execute(f'DROP DATABASE IF EXISTS "{name}"')
         admin.close()
+
+
+class TestMissingExtra:
+    """A caller branching on the error's code can tell a missing extra from any other destination failure."""
+
+    MESSAGE = (
+        "Loading into MotherDuck needs pyarrow, which tycoon does not install by default. "
+        "Install the motherduck extra into the environment tycoon runs in "
+        "(pip install 'database-tycoon[motherduck]') and run again."
+    )
+
+    def test_destination_raises_it_with_the_extra_and_the_install_command(self, md_token, monkeypatch):
+        from tycoon.core.errors import DestinationError, DestinationUnavailable, MissingExtra
+        from tycoon.destinations import build_destination
+
+        _pyarrow(monkeypatch, installed=False)
+
+        with pytest.raises(MissingExtra) as caught:
+            build_destination("md:x").dlt_destination()
+
+        assert isinstance(caught.value, DestinationError)
+        assert not isinstance(caught.value, DestinationUnavailable)
+        assert caught.value.code == "environment.missing_extra"
+        assert caught.value.extra == "motherduck"
+        assert caught.value.fix == "pip install 'database-tycoon[motherduck]'"
+
+    @pytest.mark.parametrize("clone", [pickle.loads, copy.copy, copy.deepcopy], ids=["pickle", "copy", "deepcopy"])
+    def test_it_survives_pickling_and_copying_with_its_extra(self, clone):
+        from tycoon.core.errors import MissingExtra
+
+        original = MissingExtra("needs pyarrow", extra="motherduck", fix="pip install 'database-tycoon[motherduck]'")
+        sent = pickle.dumps(original) if clone is pickle.loads else original
+
+        result = clone(sent)
+
+        assert type(result) is MissingExtra
+        assert str(result) == "needs pyarrow"
+        assert result.message == "needs pyarrow"
+        assert result.extra == "motherduck"
+        assert result.fix == "pip install 'database-tycoon[motherduck]'"
+
+    def test_raw_destination_keeps_the_0_2_5_ingestion_error(self, md_token, monkeypatch):
+        from tycoon.core.errors import MissingExtra
+
+        _pyarrow(monkeypatch, installed=False)
+
+        with pytest.raises(IngestionError) as caught:
+            raw_destination("md:x")
+
+        assert str(caught.value) == self.MESSAGE
+        assert caught.value.fix == "pip install 'database-tycoon[motherduck]'"
+        assert caught.value.code == "ingestion.failed"
+        assert isinstance(caught.value.__cause__, MissingExtra)
