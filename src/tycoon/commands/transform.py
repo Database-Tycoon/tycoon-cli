@@ -20,7 +20,7 @@ import typer
 from rich.markup import escape
 
 from tycoon.config import config
-from tycoon.core.errors import MetadataError
+from tycoon.core.errors import MetadataError, failure_summary
 from tycoon.core.events import SourceFreshnessChecked
 from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_token, resolve_profile
 from tycoon.deprecation import TycoonWarning
@@ -167,10 +167,11 @@ def _capture_dbt_and_refresh_safe(
 ) -> None:
     """Record this dbt invocation and refresh the Rill usage dashboards.
 
-    DuckDB and file errors, and a run_results.json that is unreadable or not shaped like
-    dbt's, are reported on stderr and leave dbt's exit code alone; anything else propagates.
-    A metadata store that cannot be opened or written is reported once, by the run-history
-    line: a DuckDB error from the dashboard refresh in the same call is not reported again.
+    DuckDB, file and run-history (``MetadataError``) errors, and a run_results.json that is
+    unreadable or not shaped like dbt's, are reported on stderr and leave dbt's exit code alone;
+    anything else propagates. A metadata store that cannot be opened or written is reported
+    once, by the run-history line: a DuckDB or run-history error from the dashboard refresh in
+    the same call is not reported again.
 
     ``exit_code`` is dbt's own; ``None`` means the caller doesn't know it, and
     the run's outcome is then read from the node statuses alone. A failed run
@@ -184,7 +185,7 @@ def _capture_dbt_and_refresh_safe(
         fresh = False
 
     meta = metadata_db_path(config.root)
-    refresh_error: duckdb.Error | OSError | None = None
+    refresh_error: duckdb.Error | OSError | MetadataError | None = None
     try:
         from tycoon.observability import capture_dbt_manifest_safe, capture_dbt_safe
         from tycoon.scaffolding.rill_generator import refresh_usage_dashboards
@@ -198,7 +199,7 @@ def _capture_dbt_and_refresh_safe(
             capture_dbt_safe(meta, config.dbt_project_dir, command=dbt_cmd, exit_code=exit_code)
         capture_dbt_manifest_safe(meta, config.dbt_project_dir)
         refresh_usage_dashboards(project_root=config.root, rill_dir=config.rill_dir)
-    except (duckdb.Error, OSError) as exc:
+    except (duckdb.Error, OSError, MetadataError) as exc:
         refresh_error = exc
 
     store_error = _record_dbt_run(
@@ -210,10 +211,12 @@ def _capture_dbt_and_refresh_safe(
         target=target,
         output_tail=output_tail,
     )
-    same_cause = isinstance(refresh_error, duckdb.Error) and isinstance(store_error, (duckdb.Error, OSError))
+    same_cause = isinstance(refresh_error, (duckdb.Error, MetadataError)) and isinstance(
+        store_error, (duckdb.Error, OSError, MetadataError)
+    )
     if refresh_error is not None and not same_cause:
         warnings.warn(
-            f"Could not refresh the Rill usage dashboards ({type(refresh_error).__name__}: {refresh_error}).",
+            f"Could not refresh the Rill usage dashboards ({failure_summary(refresh_error)}).",
             TycoonWarning,
             stacklevel=2,
         )
@@ -228,7 +231,7 @@ def _record_dbt_run(
     exit_code: int | None,
     target: str | None,
     output_tail: Iterable[str],
-) -> duckdb.Error | OSError | ValueError | None:
+) -> duckdb.Error | OSError | MetadataError | ValueError | None:
     """Append a ``DbtRunCompleted`` event, or print why the run was not recorded and return the cause.
 
     ``run_results_path`` is None when dbt wrote no run_results.json for this invocation; a run
@@ -266,7 +269,7 @@ def _record_dbt_run(
         )
         with DuckDBFileBackend(metadata_path) as b:
             b.append_event(event)
-    except (duckdb.Error, OSError, ValueError) as exc:
+    except (duckdb.Error, OSError, MetadataError, ValueError) as exc:
         _warn_not_recorded(metadata_path, exc)
         return exc
     return None
