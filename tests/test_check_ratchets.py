@@ -189,6 +189,27 @@ def test_file_names_with_line_breaks_or_invalid_utf8_are_counted(ratchets, repo,
     assert "::error" not in capsys.readouterr().out
 
 
+def test_a_developer_color_grep_setting_does_not_garble_file_names(ratchets, repo, tmp_path, monkeypatch):
+    _config(SYS_EXIT)
+    base = _commit(repo, "base", {"src/tycoon/a.py": "sys.exit(1)\n"})
+    head = _commit(repo, "pr", {"src/tycoon/a.py": "sys.exit(1)\n", "src/tycoon/b.py": "sys.exit(1)\n"})
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "color.grep")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
+
+    code, report = _run(ratchets, monkeypatch, tmp_path, base, head)
+
+    assert code == 0
+    assert ratchets.count_lines(head, ratchets.load_config(Path(".github/ratchets.yml")).ratchets[0]) == {
+        "src/tycoon/a.py": 1,
+        "src/tycoon/b.py": 1,
+    }
+    assert "| `exits_in_src` | 1 | 2 | :warning: +1 |" in report
+    assert "- `src/tycoon/b.py`: 0 → 1" in report
+    assert "a.py" not in report
+    assert "\x1b" not in report
+
+
 def test_a_base_with_no_merge_base_is_compared_directly_with_a_warning(ratchets, repo, tmp_path, monkeypatch, capsys):
     _config(SYS_EXIT)
     base = _commit(repo, "base", {"src/tycoon/a.py": "\n"})

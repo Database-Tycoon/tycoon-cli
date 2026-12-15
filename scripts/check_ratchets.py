@@ -195,8 +195,10 @@ def merge_base(base_sha: str, head_sha: str) -> str:
 def count_lines(rev: str, ratchet: Ratchet) -> dict[str, int]:
     """Matching lines per file at `rev`, as `git grep -E -c` counts them."""
     result = subprocess.run(
-        # -z ends each path with a NUL instead of C-quoting unusual names.
-        ["git", "grep", "-z", "-E", "-c", "-e", ratchet.pattern, rev, "--", *ratchet.paths],
+        # -z ends each path with a NUL instead of C-quoting unusual names, and
+        # --no-color overrides a developer's color.grep=always, whose escape
+        # codes would wrap the `rev:` prefix and every path.
+        ["git", "grep", "--no-color", "-z", "-E", "-c", "-e", ratchet.pattern, rev, "--", *ratchet.paths],
         capture_output=True,
     )
     # git grep exits 1 for "no match" and 128 for a bad revision or regex.
