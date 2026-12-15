@@ -116,30 +116,46 @@ class TestSecretsHardening:
 
 
 class TestServeAndProbes:
-    def test_serve_command_shape(self, tmp_path):
-        cmd = quack.serve_command(tmp_path / "wh.duckdb", "SEKRIT")
-        assert cmd[0] == "duckdb"
-        assert "INSTALL quack FROM core_nightly" in cmd[2]
-        assert "quack_serve('quack:localhost', token => 'SEKRIT')" in cmd[2]
-        assert cmd[-1].endswith("wh.duckdb")
+    def test_start_server_rejects_a_token_it_would_put_in_sql(self, tmp_path):
+        with pytest.raises(quack.QuackTokenError):
+            quack.start_server(tmp_path / "wh.duckdb", "x'; DROP", tmp_path / "quack.log")
+
+    def test_start_server_reports_the_cause_when_the_server_exits(self, tmp_path):
+        # A warehouse in a missing directory fails at connect, before Quack loads,
+        # so this runs the same with or without the extension.
+        log = tmp_path / "run" / "quack.log"
+        with pytest.raises(quack.QuackStartError, match="didn't start: .*full log"):
+            quack.start_server(tmp_path / "missing" / "wh.duckdb", "SEKRIT", log, timeout=60)
+        assert log.read_text().strip()
 
     def test_is_server_running_delegates_to_port_check(self):
         with patch("tycoon.quack.is_port_in_use", return_value=True) as p:
             assert quack.is_server_running() is True
             p.assert_called_once_with(quack.QUACK_PORT)
 
-    def test_extension_available_false_without_binary(self):
-        with patch("shutil.which", return_value=None):
-            assert quack.extension_available() is False
+    def test_is_server_running_sees_an_ipv6_only_listener(self):
+        import socket
 
-    def test_extension_available_true_on_clean_load(self):
+        try:
+            listener = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            listener.bind(("::1", 0))
+        except OSError:
+            pytest.skip("no IPv6 loopback")
+        with listener:
+            listener.listen()
+            port = listener.getsockname()[1]
+            with patch("tycoon.quack.is_port_in_use", return_value=False):
+                assert quack.is_server_running(port) is True
+
+    def test_extension_available_probes_tycoons_own_duckdb(self):
         ok = MagicMock(returncode=0)
-        with patch("shutil.which", return_value="/usr/bin/duckdb"), patch("subprocess.run", return_value=ok):
+        with patch("subprocess.run", return_value=ok) as run:
             assert quack.extension_available() is True
+        assert run.call_args.args[0][0] == sys.executable
 
     def test_extension_available_false_on_load_failure(self):
         bad = MagicMock(returncode=1)
-        with patch("shutil.which", return_value="/usr/bin/duckdb"), patch("subprocess.run", return_value=bad):
+        with patch("subprocess.run", return_value=bad):
             assert quack.extension_available() is False
 
 
@@ -168,6 +184,8 @@ class TestStartPreflight:
 
     def test_quack_kept_and_token_ensured_when_available(self, tmp_path, monkeypatch):
         self._bind(tmp_path, monkeypatch)
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "warehouse.duckdb").touch()
         from tycoon.commands.start import _preflight_checks
 
         targets = ["quack"]
@@ -175,6 +193,77 @@ class TestStartPreflight:
             _preflight_checks(targets)
         assert "quack" in targets
         assert quack.load_token(tmp_path) is not None
+
+    def test_quack_skipped_before_the_probe_when_the_warehouse_is_on_motherduck(self, tmp_path, monkeypatch):
+        (tmp_path / "tycoon.yml").write_text(
+            "name: t\nversion: 0.1.0\ndatabase:\n  raw: data/raw.duckdb\n  warehouse: md:wh\nsources: {}\n"
+        )
+        self._bind(tmp_path, monkeypatch)
+        from tycoon.commands.start import _preflight_checks
+
+        targets = ["quack"]
+        with patch("tycoon.quack.extension_available") as probe:
+            _preflight_checks(targets)
+        assert targets == []
+        probe.assert_not_called()
+
+    def test_quack_skipped_when_the_warehouse_file_does_not_exist_yet(self, tmp_path, monkeypatch):
+        self._bind(tmp_path, monkeypatch)
+        from tycoon.commands.start import _preflight_checks
+
+        targets = ["quack"]
+        with patch("tycoon.quack.extension_available") as probe:
+            _preflight_checks(targets)
+        assert targets == []
+        probe.assert_not_called()
+
+
+class TestStartServerStep:
+    def _bind(self, tmp_path, monkeypatch):
+        from tycoon.commands import start as start_mod
+        from tycoon.config import TycoonConfig
+
+        monkeypatch.setattr(start_mod, "config", TycoonConfig(project_root=tmp_path))
+        quack.ensure_token(tmp_path)
+
+    def test_a_server_that_fails_to_start_is_reported_and_skipped(self, tmp_path, monkeypatch):
+        self._bind(tmp_path, monkeypatch)
+        from tycoon.commands.start import _start_server
+
+        failure = quack.QuackStartError("The Quack server didn't start: [boom] (full log: x)")
+        with (
+            patch("tycoon.quack.is_server_running", return_value=False),
+            patch("tycoon.quack.start_server", side_effect=failure),
+            patch("tycoon.commands.start.error") as error,
+        ):
+            assert _start_server("quack") is None
+        # Escaped, so Rich prints the brackets instead of reading them as markup.
+        assert "\\[boom]" in error.call_args.args[0]
+
+    def test_a_busy_port_is_reported_and_skipped(self, tmp_path, monkeypatch):
+        self._bind(tmp_path, monkeypatch)
+        from tycoon.commands.start import _start_server
+
+        with (
+            patch("tycoon.quack.is_server_running", return_value=True),
+            patch("tycoon.quack.start_server") as start_server,
+        ):
+            assert _start_server("quack") is None
+        start_server.assert_not_called()
+
+    def test_serves_the_warehouse_file_with_the_project_token(self, tmp_path, monkeypatch):
+        self._bind(tmp_path, monkeypatch)
+        from tycoon.commands.start import _start_server
+
+        with (
+            patch("tycoon.quack.is_server_running", return_value=False),
+            patch("tycoon.quack.start_server", return_value="proc") as start_server,
+        ):
+            assert _start_server("quack") == "proc"
+        db_path, token, log_path = start_server.call_args.args
+        assert db_path == tmp_path / "data" / "warehouse.duckdb"
+        assert token == quack.load_token(tmp_path)
+        assert log_path == tmp_path / ".tycoon" / "run" / "quack.log"
 
 
 # ---------------------------------------------------------------------------
@@ -251,3 +340,28 @@ class TestRealRoundTrip:
         finally:
             srv.execute(f"CALL quack_stop('{quack.QUACK_URI}');")
             srv.close()
+
+
+class TestRealServer:
+    def test_start_server_serves_the_warehouse_to_a_client(self, tmp_path):
+        if not quack.extension_available():
+            pytest.skip("quack extension not available (core_nightly)")
+        if quack.is_server_running():
+            pytest.skip(f"port {quack.QUACK_PORT} already in use")
+
+        import duckdb
+
+        db = tmp_path / "wh.duckdb"
+        with duckdb.connect(str(db)) as con:
+            con.execute("CREATE TABLE orders AS SELECT 42 AS id;")
+        token = quack.generate_token()
+        proc = quack.start_server(db, token, tmp_path / "quack.log")
+        try:
+            con = quack.connect(token)
+            assert con.execute("SELECT id FROM orders;").fetchall() == [(42,)]
+            con.close()
+            assert quack.is_server_running()
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=10)
+        assert proc.returncode == 0

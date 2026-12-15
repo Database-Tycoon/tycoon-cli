@@ -9,6 +9,7 @@ import threading
 from pathlib import Path
 
 import typer
+from rich.markup import escape
 
 from tycoon.config import config
 from tycoon.utils.console import console, error, header, info, success, warn
@@ -66,8 +67,12 @@ def start_cmd(
     if pids:
         write_pids(pids)
 
+    if not procs:
+        error("No servers started.")
+        raise typer.Exit(1)
+
     console.print()
-    _print_urls(targets)
+    _print_urls(list(procs))
     console.print()
     info("Press [bold]Ctrl-C[/bold] or run [bold]tycoon stop[/bold] to shut down.")
 
@@ -113,7 +118,13 @@ def _preflight_checks(targets: list[str]) -> None:
     if "quack" in targets:
         from tycoon import quack
 
-        if not quack.extension_available():
+        if config.local_db is None:
+            info("Quack serves a local warehouse file, and this warehouse is on MotherDuck. Skipping Quack.")
+            targets.remove("quack")
+        elif not config.local_db.exists():
+            info(f"No warehouse at {config.local_db} yet. Skipping Quack; run `tycoon data transform run` first.")
+            targets.remove("quack")
+        elif not quack.extension_available():
             info("Quack extension unavailable (needs duckdb core_nightly) — serving the warehouse in file mode.")
             targets.remove("quack")
         else:
@@ -132,7 +143,16 @@ def _start_server(name: str) -> subprocess.Popen | None:
     if name == "quack":
         from tycoon import quack
 
-        return quack.start_server(config.root, port=PORTS["quack"])
+        if quack.is_server_running():
+            warn(f"Something is already listening on port {PORTS['quack']}, so Quack was not started.")
+            return None
+        token = quack.load_token(config.root)
+        assert token is not None and config.local_db is not None  # set by _preflight_checks
+        try:
+            return quack.start_server(config.local_db, token, config.root / ".tycoon" / "run" / "quack.log")
+        except quack.QuackStartError as exc:
+            error(escape(str(exc)))
+            return None
 
     return None
 
