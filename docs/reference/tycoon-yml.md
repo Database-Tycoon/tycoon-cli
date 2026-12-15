@@ -249,7 +249,7 @@ transform:
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `auto_scaffold` | bool | `true` | After `tycoon data sources run <name>`, automatically run `tycoon data analyze` if no staging models exist for that source yet. |
-| `auto_osi_scaffold` | bool | `false` | After a successful `tycoon data transform run/build`, auto-emit `dbt_project/semantic/osi.yaml` via `tycoon semantics scaffold`. Best-effort — never breaks the underlying transform on failure. See [the `tycoon semantics` docs](../commands/semantics.md). |
+| `auto_osi_scaffold` | bool | `false` | After a successful `tycoon data transform run/build`, auto-emit `dbt_project/semantic/osi.yaml` via `tycoon semantics scaffold`. If the file can't be written, tycoon prints `OSI auto-scaffold failed: <cause>` and keeps dbt's exit code. Any other error stops the command. See [the `tycoon semantics` docs](../commands/semantics.md). |
 
 ## Things that aren't in `tycoon.yml`
 
