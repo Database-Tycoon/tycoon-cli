@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -121,6 +122,40 @@ def _dbt_error_summary(results: list[dict], output_tail: Iterable[str]) -> str |
     return _clip(lines[-1])
 
 
+@dataclass(frozen=True)
+class _RunResults:
+    elapsed_seconds: float
+    target: str | None
+    node_results: list[dict[str, Any]]
+
+
+def _read_run_results(path: Path) -> _RunResults:
+    """Read dbt's run_results.json, skipping entries that are not node results.
+
+    Raises ``ValueError`` when the file is not JSON or its top level is not shaped like dbt's.
+    """
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} is not a JSON object")
+    args = data.get("args") or {}
+    if not isinstance(args, dict):
+        raise ValueError(f"{path.name}: `args` is not an object")
+    results = data.get("results") or []
+    if not isinstance(results, list):
+        raise ValueError(f"{path.name}: `results` is not a list")
+    try:
+        elapsed = float(data.get("elapsed_time") or 0.0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{path.name}: `elapsed_time` is not a number") from exc
+    target = args.get("target")
+    return _RunResults(
+        elapsed_seconds=elapsed,
+        target=target if isinstance(target, str) else None,
+        node_results=[r for r in results if isinstance(r, dict) and isinstance(r.get("status"), str)],
+    )
+
+
 def _capture_dbt_and_refresh_safe(
     dbt_cmd: str,
     *,
@@ -131,8 +166,9 @@ def _capture_dbt_and_refresh_safe(
 ) -> None:
     """Record this dbt invocation and refresh the Rill usage dashboards.
 
-    DuckDB and file errors, and an unreadable or oddly shaped run_results.json, are reported
-    on stderr and leave dbt's exit code alone; anything else propagates.
+    DuckDB and file errors, and a run_results.json that is unreadable or not shaped like
+    dbt's, are reported on stderr and leave dbt's exit code alone; anything else propagates.
+    Entries in ``results`` that are not node results are skipped, and the run is still recorded.
 
     ``exit_code`` is dbt's own; ``None`` means the caller doesn't know it, and
     the run's outcome is then read from the node statuses alone. A failed run
@@ -165,18 +201,13 @@ def _capture_dbt_and_refresh_safe(
         )
 
     try:
-        import json
-
         from tycoon.core.events import DBT_ERROR_STATUSES, DbtRunCompleted
 
         if fresh:
-            with open(run_results_path, encoding="utf-8") as f:
-                run_results = json.load(f)
-            elapsed = float(run_results.get("elapsed_time") or 0.0)
-            args = run_results.get("args") or {}
-            target = args.get("target") or target
-            # Skip entries that are not node results, so an odd file still records the run.
-            results = [r for r in run_results.get("results") or [] if isinstance(r, dict)]
+            run_results = _read_run_results(run_results_path)
+            elapsed = run_results.elapsed_seconds
+            target = run_results.target or target
+            results = run_results.node_results
         elif exit_code not in (None, 0):
             elapsed = time.time() - started_at
             results = []
@@ -201,8 +232,7 @@ def _capture_dbt_and_refresh_safe(
         )
         with DuckDBFileBackend(metadata_db_path(config.root)) as b:
             b.append_event(event)
-    except (duckdb.Error, OSError, ValueError, AttributeError, TypeError) as exc:
-        # AttributeError and TypeError: run_results.json is valid JSON of another shape.
+    except (duckdb.Error, OSError, ValueError) as exc:
         _warn_not_recorded(metadata_db_path(config.root), exc)
 
 
