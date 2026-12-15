@@ -193,6 +193,31 @@ class TestHistoryList:
         assert "aardvark" not in result.stdout
 
 
+class TestHistoryOnAStoreWithoutEvents:
+    """A store only dbt has written to (``ensure_schema`` alone) has no events table: no runs yet, not an error."""
+
+    @pytest.fixture
+    def dbt_only_store(self, history_project):
+        from tycoon.observability import ensure_schema, metadata_db_path
+
+        ensure_schema(metadata_db_path(history_project))
+        return history_project
+
+    def test_list_says_no_runs_without_a_warning(self, dbt_only_store, cli_runner):
+        result = cli_runner.invoke(app, ["data", "history"])
+
+        assert result.exit_code == 0, result.output
+        assert "No runs captured yet" in result.output
+        assert "could not read run history" not in result.output
+
+    def test_show_says_no_run_found_without_a_warning(self, dbt_only_store, cli_runner):
+        result = cli_runner.invoke(app, ["data", "history", "show", "abc"])
+
+        assert result.exit_code == 1, result.output
+        assert "No run found matching prefix 'abc'" in result.output
+        assert "could not read run detail" not in result.output
+
+
 class TestHistorySourceFilter:
     """`--source` filters dlt runs by source_id; hides dbt runs entirely."""
 
