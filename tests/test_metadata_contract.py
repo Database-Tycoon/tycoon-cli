@@ -846,6 +846,25 @@ class TestOpenMetadataBackend:
         assert raised.value.code == "metadata.unavailable"
         assert isinstance(raised.value.__cause__, duckdb.Error)
         assert str(raised.value) == str(raised.value.__cause__)
+        assert raised.value.fix
+
+    def test_a_read_that_does_not_match_the_stores_schema_offers_no_fix(self, tmp_path):
+        """Waiting or checking the file type doesn't help when a table lacks a column this version reads."""
+        from tycoon.core.errors import MetadataUnavailable
+        from tycoon.core.metadata import MetadataLocation
+        from tycoon.metadata_backends import open_metadata_backend
+
+        location = MetadataLocation.default(tmp_path)
+        location.file.parent.mkdir(parents=True)
+        with duckdb.connect(str(location.file)) as con:
+            con.execute("CREATE TABLE events (event_id TEXT)")
+
+        with pytest.raises(MetadataUnavailable) as raised:
+            with open_metadata_backend(location, read_only=True) as backend:
+                backend.query_events()
+
+        assert isinstance(raised.value.__cause__, duckdb.BinderException)
+        assert raised.value.fix is None
 
     def test_a_store_another_process_holds_for_writing_is_unavailable(self, locked_store):
         from tycoon.core.errors import MetadataUnavailable

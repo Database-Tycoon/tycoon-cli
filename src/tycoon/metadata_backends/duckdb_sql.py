@@ -46,7 +46,7 @@ def _utc(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC) if value is not None else None
 
 
-_UNAVAILABLE_FIX = (
+_LOCKED_OR_UNREADABLE_FIX = (
     "Wait for the other tycoon or DuckDB process using it to finish, or check that the file is a DuckDB database."
 )
 
@@ -56,12 +56,16 @@ def _store_errors_as_unavailable() -> Iterator[None]:
     """Re-raise a DuckDB failure on the store as MetadataUnavailable, keeping DuckDB's words.
 
     The message is DuckDB's own text with any MotherDuck token removed, so a
-    caller that prints ``str(exc)`` shows what it showed before.
+    caller that prints ``str(exc)`` shows what it showed before. Only a failure
+    to open or read the file (DuckDB's ``IOException``: a lock held elsewhere,
+    or a file that isn't DuckDB) carries a fix; a schema mismatch has no
+    single fix to suggest.
     """
     try:
         yield
     except duckdb.Error as exc:
-        raise MetadataUnavailable(redact_secrets(str(exc)), fix=_UNAVAILABLE_FIX) from exc
+        fix = _LOCKED_OR_UNREADABLE_FIX if isinstance(exc, duckdb.IOException) else None
+        raise MetadataUnavailable(redact_secrets(str(exc)), fix=fix) from exc
 
 
 EVENTS_DDL = """
