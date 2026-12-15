@@ -265,6 +265,10 @@ class DuckDBSqlBackend:
         )
 
     def query_events(self, filter: EventFilter | None = None) -> list[BaseEvent]:
+        if not self._has_tables("events"):
+            # A read-only open never creates the table, and a store only dbt has
+            # written to has none: no history yet, not an unreadable store.
+            return []
         where_clauses: list[str] = []
         params: list[object] = []
 

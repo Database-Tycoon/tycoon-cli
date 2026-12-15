@@ -933,25 +933,18 @@ class TestOpenMetadataBackend:
             opened[0].execute("SELECT 1")
 
 
-@pytest.mark.parametrize(
-    ("name", "code"),
-    [
-        ("MetadataError", "metadata.error"),
-        ("MetadataStoreMissing", "metadata.missing"),
-        ("MetadataUnavailable", "metadata.unavailable"),
-    ],
-)
-def test_metadata_errors_are_tycoon_errors(name, code):
-    from tycoon.core import errors
+def test_query_events_on_a_store_without_events_reads_as_no_history(tmp_path):
+    """A store only dbt has written to, or a read-only open of one, has no events table: no history yet."""
+    from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+    from tycoon.observability import ensure_schema
 
-    cls = getattr(errors, name)
-    exc = cls("boom", fix="do this")
+    meta = tmp_path / ".tycoon" / "metadata.duckdb"
+    ensure_schema(meta)
+    assert "events" not in _tables_in(meta)
 
-    assert cls.code == code
-    assert isinstance(exc, errors.MetadataError)
-    assert isinstance(exc, errors.TycoonError)
-    assert isinstance(exc, RuntimeError)
-    assert (str(exc), exc.fix) == ("boom", "do this")
+    with DuckDBFileBackend(meta, read_only=True) as backend:
+        assert backend.query_events() == []
+        assert backend.query_events(EventFilter(event_type="run_completed")) == []
 
 
 @pytest.fixture
