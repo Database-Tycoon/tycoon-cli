@@ -233,7 +233,7 @@ tycoon data query --db .tycoon/metadata.duckdb \
 
 A capture that fails on a DuckDB or file error never changes the command's exit code. A missing `trace.pickle` or `manifest.json` produces a no-op: the row just doesn't appear in the trace tables.
 
-After `tycoon data transform run`, `test` or `build`, and the dbt build in `tycoon run`, tycoon reports the failures it expects on stderr and exits with dbt's own code:
+After `tycoon data transform run`, `test` or `build`, and the dbt build in `tycoon data run-all`, tycoon reports the failures it expects on stderr and exits with dbt's own code:
 
 - A run it could not write to `.tycoon/metadata.duckdb`: `Warning: this run was not recorded in <path>: <cause>`.
 - A failed refresh of the Rill usage dashboards: `WARN Could not refresh the Rill usage dashboards (<cause>).`
