@@ -189,6 +189,29 @@ def test_file_names_with_line_breaks_or_invalid_utf8_are_counted(ratchets, repo,
     assert "::error" not in capsys.readouterr().out
 
 
+def test_file_names_cannot_break_out_of_their_code_span(ratchets, repo, tmp_path, monkeypatch):
+    _config(SYS_EXIT)
+    base = _commit(repo, "base", {"src/tycoon/a.py": "\n"})
+    blob = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"], input=b"sys.exit(1)\n", capture_output=True, check=True
+    ).stdout.strip()
+    for name in (b"tick`ed.py", b"two``ticks.py", b"`edge`", b"x\n# heading\r\n- injected.py"):
+        subprocess.run(
+            ["git", "update-index", "--add", "--cacheinfo", b"100644," + blob + b",src/tycoon/" + name], check=True
+        )
+    repo("commit", "-qm", "pr")
+    head = repo("rev-parse", "HEAD")
+
+    _code, report = _run(ratchets, monkeypatch, tmp_path, base, head)
+
+    assert "- ``src/tycoon/tick`ed.py``: 0 → 1" in report
+    assert "- ```src/tycoon/two``ticks.py```: 0 → 1" in report
+    assert "- `` src/tycoon/`edge` ``: 0 → 1" in report
+    assert "- `src/tycoon/x\\n# heading\\r\\n- injected.py`: 0 → 1" in report
+    assert "\n# heading" not in report
+    assert "\r" not in report
+
+
 def test_a_developer_color_grep_setting_does_not_garble_file_names(ratchets, repo, tmp_path, monkeypatch):
     _config(SYS_EXIT)
     base = _commit(repo, "base", {"src/tycoon/a.py": "sys.exit(1)\n"})

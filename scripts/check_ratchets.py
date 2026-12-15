@@ -286,7 +286,7 @@ def render(counts: list[Count], *, mode: str, base: str, head: str) -> str:
         out += ["### Rises", ""]
         for c in rises:
             out += [f"**`{c.ratchet.name}`** went up by {c.change}. {c.ratchet.why}", ""]
-            out += [f"- `{path}`: {before} → {after}" for path, before, after in c.rising_files()]
+            out += [f"- {_code(path)}: {before} → {after}" for path, before, after in c.rising_files()]
             out.append("")
     if falls:
         out += ["### Progress", ""]
@@ -302,6 +302,22 @@ def render(counts: list[Count], *, mode: str, base: str, head: str) -> str:
             "**Result:** :warning: a ratchet went up. This check is in **warn** mode, so it is not blocking yet."
         )
     return "\n".join(out) + "\n"
+
+
+def _code(text: str) -> str:
+    """`text` as a Markdown code span that nothing in it can end early.
+
+    A file name is chosen by the PR author and lands in a bot comment. Line
+    breaks are shown as `\\n` and `\\r` so they can't start a new block, and
+    the fence is one backtick longer than the longest run inside (CommonMark).
+    Padding keeps a leading or trailing backtick or space from merging with
+    the fence or being stripped.
+    """
+    text = text.replace("\r", "\\r").replace("\n", "\\n")
+    fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+    if text[:1] in ("`", " ") or text[-1:] in ("`", " "):
+        text = f" {text} "
+    return f"{fence}{text}{fence}"
 
 
 def annotations(counts: list[Count], *, mode: str) -> list[str]:
