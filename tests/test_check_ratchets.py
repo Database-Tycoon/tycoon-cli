@@ -349,6 +349,21 @@ def test_the_report_is_appended_to_the_job_summary(ratchets, repo, tmp_path, mon
     assert summary.read_text().startswith("earlier step\n## Ratchet check\n")
 
 
+def test_a_comment_after_a_key_with_no_value_is_ignored(ratchets, repo, tmp_path, monkeypatch):
+    _write(".github/ratchets.yml", "mode: warn  # for now\n\nratchets:  # being reduced\n" + SYS_EXIT)
+    base = _commit(repo, "base", {"src/tycoon/a.py": "\n"})
+    head = _commit(repo, "pr", {"src/tycoon/a.py": "sys.exit(1)\n"})
+
+    code, report = _run(ratchets, monkeypatch, tmp_path, base, head)
+
+    assert code == 0
+    assert "| `exits_in_src` | 0 | 1 | :warning: +1 |" in report
+    config = ratchets.load_config(Path(".github/ratchets.yml"))
+    expected = yaml.safe_load(Path(".github/ratchets.yml").read_text())
+    assert config.mode == expected["mode"] == "warn"
+    assert [r.name for r in config.ratchets] == [r["name"] for r in expected["ratchets"]] == ["exits_in_src"]
+
+
 @pytest.mark.parametrize(
     ("config", "error"),
     [

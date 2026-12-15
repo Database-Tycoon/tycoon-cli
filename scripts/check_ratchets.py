@@ -158,7 +158,9 @@ def _value(text: str, where: str) -> str | list[str]:
         if not all(isinstance(i, str) for i in items):
             raise ConfigError(f"{where}: lists can't be nested")
         return items
-    return re.split(r"\s+#", text, maxsplit=1)[0].strip()
+    # A plain value ends at ` #`. The key regexes eat the space before the
+    # value, so a `#` at the start is a comment too: `ratchets:  # ...`.
+    return re.split(r"(?:^|\s+)#", text, maxsplit=1)[0].strip()
 
 
 def _ratchet(fields: dict[str, str | list[str]], path: Path) -> Ratchet:
