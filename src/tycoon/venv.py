@@ -16,9 +16,10 @@ a python-build-standalone CPython if the machine only has an unsupported one
 reproducible later by anyone with just ``uv sync`` (no ``tycoon setup``
 required, no dependency on this module at all).
 
-Everything that shells out goes through ``subprocess.run`` at module scope so
-tests can patch ``tycoon.venv.subprocess.run`` (mirroring the source_installer
-pattern) without ever creating a real environment.
+Everything that shells out runs the ``uv`` found on ``PATH``, so tests replace
+that executable rather than any function here: the ``fake_uv`` fixture in
+``tests/test_setup.py`` puts a stand-in ``uv`` first on ``PATH`` that records
+its arguments without ever creating a real environment.
 """
 
 from __future__ import annotations
@@ -201,8 +202,8 @@ def create_venv(
        than only when it differs from the default, skipped entirely when
        ``install_spec`` is None (``--no-install``).
 
-    Pure orchestration — all I/O is ``subprocess.run`` or small file writes,
-    so it's exercised in tests with ``subprocess.run`` patched.
+    Pure orchestration: all I/O is a ``uv`` subprocess or a small file write,
+    so tests exercise it against a stand-in ``uv`` on ``PATH``.
     """
     try:
         parsed = parse_python_version(python_version)
