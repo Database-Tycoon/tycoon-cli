@@ -131,7 +131,7 @@ def _capture_dbt_and_refresh_safe(
 ) -> None:
     """Record this dbt invocation and refresh the Rill usage dashboards.
 
-    DuckDB and file errors, and an unreadable run_results.json, are reported
+    DuckDB and file errors, and an unreadable or oddly shaped run_results.json, are reported
     on stderr and leave dbt's exit code alone; anything else propagates.
 
     ``exit_code`` is dbt's own; ``None`` means the caller doesn't know it, and
@@ -175,7 +175,8 @@ def _capture_dbt_and_refresh_safe(
             elapsed = float(run_results.get("elapsed_time") or 0.0)
             args = run_results.get("args") or {}
             target = args.get("target") or target
-            results = run_results.get("results") or []
+            # Skip entries that are not node results, so an odd file still records the run.
+            results = [r for r in run_results.get("results") or [] if isinstance(r, dict)]
         elif exit_code not in (None, 0):
             elapsed = time.time() - started_at
             results = []
@@ -200,7 +201,8 @@ def _capture_dbt_and_refresh_safe(
         )
         with DuckDBFileBackend(metadata_db_path(config.root)) as b:
             b.append_event(event)
-    except (duckdb.Error, OSError, ValueError) as exc:
+    except (duckdb.Error, OSError, ValueError, AttributeError, TypeError) as exc:
+        # AttributeError and TypeError: run_results.json is valid JSON of another shape.
         _warn_not_recorded(metadata_db_path(config.root), exc)
 
 

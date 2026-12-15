@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -388,3 +389,22 @@ def test_osi_scaffold_that_cannot_write_reports_the_cause(project: Project) -> N
     assert result.returncode == 0, _output(result)
     assert "OSI auto-scaffold failed: [Errno 17] File exists:" in _output(result)
     assert project.dbt_runs()[-1].exit_code == 0
+
+
+def test_run_results_with_odd_entries_still_records_the_run(project: Project) -> None:
+    from tycoon.commands.transform import _capture_dbt_and_refresh_safe
+    from tycoon.config import TycoonConfig, activated
+
+    runs_before = project.dbt_runs()
+    started_at = time.time()
+    run_results = project.root / "dbt_project" / "target" / "run_results.json"
+    run_results.write_text(json.dumps({"elapsed_time": 1.0, "args": {}, "results": ["oops"]}))
+    os.utime(run_results, (started_at + 1, started_at + 1))
+
+    with activated(TycoonConfig(project_root=project.root)):
+        _capture_dbt_and_refresh_safe("run", started_at=started_at, exit_code=0)
+
+    runs = project.dbt_runs()
+    assert len(runs) == len(runs_before) + 1
+    assert runs[-1].models_run == 0
+    assert runs[-1].exit_code == 0
