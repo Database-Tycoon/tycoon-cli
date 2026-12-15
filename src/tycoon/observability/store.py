@@ -6,6 +6,7 @@ from pathlib import Path
 
 import duckdb
 
+from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 from tycoon.metadata_backends.duckdb_sql import OBSERVABILITY_DDL
 
 # ---------------------------------------------------------------------------
@@ -75,23 +76,9 @@ def export_to_parquet(metadata_db: Path, parquet_dir: Path) -> dict[str, Path]:
 
 
 def has_any_observability_data(metadata_db: Path) -> tuple[bool, bool]:
-    """Return (has_dlt, has_dbt) based on row counts in the metadata DB."""
+    """Return (has_dlt, has_dbt): whether any dlt load or dbt run has been captured."""
     if not metadata_db.exists():
         return False, False
-    con = duckdb.connect(str(metadata_db), read_only=True)
-    try:
-        ensure_exists = con.execute(
-            "SELECT table_name FROM information_schema.tables WHERE table_schema='main'"
-        ).fetchall()
-        names = {r[0] for r in ensure_exists}
-        dlt_rows = 0
-        dbt_rows = 0
-        if "dlt_runs" in names:
-            row = con.execute("SELECT count(*) FROM dlt_runs").fetchone()
-            dlt_rows = row[0] if row else 0
-        if "dbt_runs" in names:
-            row = con.execute("SELECT count(*) FROM dbt_runs").fetchone()
-            dbt_rows = row[0] if row else 0
-        return dlt_rows > 0, dbt_rows > 0
-    finally:
-        con.close()
+    with DuckDBFileBackend(metadata_db, read_only=True) as backend:
+        counts = backend.counts()
+    return counts.dlt_loads > 0, counts.dbt_invocations > 0

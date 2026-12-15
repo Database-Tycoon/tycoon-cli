@@ -655,3 +655,100 @@ def test_dbt_reads_return_utc_instants_in_any_time_zone(tmp_path, tz):
     assert result["captured_in_window"] is True
     assert result["naive_window_is_utc"] is True
     assert result["captured_offset"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Store counts, and has_any_observability_data on top of them
+# ---------------------------------------------------------------------------
+
+
+def _record_dlt_load(meta: Path) -> None:
+    """One row in dlt_runs, written by name so the test doesn't depend on column order."""
+    from tycoon.observability import ensure_schema
+
+    ensure_schema(meta)
+    with duckdb.connect(str(meta)) as con:
+        con.execute(
+            "INSERT INTO dlt_runs (source_schema, load_id, status, inserted_at, schema_version_hash, captured_at) "
+            "VALUES ('raw_chess', '1764000000.1', 0, ?, 'hash', ?)",
+            [_at(1), _at(1)],
+        )
+
+
+class TestCounts:
+    def test_a_missing_file_has_no_history(self, tmp_path):
+        from tycoon.observability import has_any_observability_data
+
+        assert has_any_observability_data(tmp_path / ".tycoon" / "metadata.duckdb") == (False, False)
+
+    def test_an_events_only_store_counts_zero(self, tmp_path):
+        from tycoon.core.ledger import MetadataCounts
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+        from tycoon.observability import has_any_observability_data
+
+        meta = tmp_path / ".tycoon" / "metadata.duckdb"
+        with DuckDBFileBackend(meta) as backend:
+            backend.append_event(RunStarted(source_id="chess", runtime_id="dlt-managed"))
+
+        with DuckDBFileBackend(meta, read_only=True) as backend:
+            assert backend.counts() == MetadataCounts(dlt_loads=0, dbt_invocations=0)
+        assert has_any_observability_data(meta) == (False, False)
+
+    def test_empty_run_history_tables_count_zero(self, tmp_path):
+        from tycoon.core.ledger import MetadataCounts
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+        from tycoon.observability import ensure_schema, has_any_observability_data
+
+        meta = tmp_path / ".tycoon" / "metadata.duckdb"
+        ensure_schema(meta)
+
+        with DuckDBFileBackend(meta, read_only=True) as backend:
+            assert backend.counts() == MetadataCounts(dlt_loads=0, dbt_invocations=0)
+        assert has_any_observability_data(meta) == (False, False)
+
+    def test_dbt_runs_only(self, dbt_history):
+        from tycoon.core.ledger import MetadataCounts
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+        from tycoon.observability import has_any_observability_data
+
+        with DuckDBFileBackend(dbt_history, read_only=True) as backend:
+            assert backend.counts() == MetadataCounts(dlt_loads=0, dbt_invocations=3)
+        assert has_any_observability_data(dbt_history) == (False, True)
+
+    def test_dlt_loads_only(self, tmp_path):
+        from tycoon.core.ledger import MetadataCounts
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+        from tycoon.observability import has_any_observability_data
+
+        meta = tmp_path / ".tycoon" / "metadata.duckdb"
+        _record_dlt_load(meta)
+
+        with DuckDBFileBackend(meta, read_only=True) as backend:
+            assert backend.counts() == MetadataCounts(dlt_loads=1, dbt_invocations=0)
+        assert has_any_observability_data(meta) == (True, False)
+
+    def test_both(self, dbt_history):
+        from tycoon.core.ledger import MetadataCounts
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+        from tycoon.observability import has_any_observability_data
+
+        _record_dlt_load(dbt_history)
+
+        with DuckDBFileBackend(dbt_history, read_only=True) as backend:
+            assert backend.counts() == MetadataCounts(dlt_loads=1, dbt_invocations=3)
+        assert has_any_observability_data(dbt_history) == (True, True)
+
+    def test_an_unreadable_store_raises(self, tmp_path):
+        """A file DuckDB can't open is an error, not "no history", so doctor can say it's unreadable."""
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+        from tycoon.observability import has_any_observability_data
+
+        meta = tmp_path / ".tycoon" / "metadata.duckdb"
+        meta.parent.mkdir(parents=True)
+        meta.write_bytes(b"not a duckdb file")
+
+        with pytest.raises(duckdb.Error):
+            with DuckDBFileBackend(meta, read_only=True) as backend:
+                backend.counts()
+        with pytest.raises(duckdb.Error):
+            has_any_observability_data(meta)

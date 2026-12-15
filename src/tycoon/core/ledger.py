@@ -40,3 +40,10 @@ class DbtNodeResult(BaseModel, frozen=True):
     unique_id: str
     resource_type: str
     status: str  # dbt's word: success, error, fail, pass, warn, skipped
+
+
+class MetadataCounts(BaseModel, frozen=True):
+    """How much run history the store holds. A table the store lacks counts as zero."""
+
+    dlt_loads: int
+    dbt_invocations: int

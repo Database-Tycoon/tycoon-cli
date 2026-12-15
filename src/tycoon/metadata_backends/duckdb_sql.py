@@ -19,7 +19,7 @@ import duckdb
 from pydantic import TypeAdapter, ValidationError
 
 from tycoon.core.events import BaseEvent, Event
-from tycoon.core.ledger import DbtInvocationSummary, DbtNodeResult, NodeStanding
+from tycoon.core.ledger import DbtInvocationSummary, DbtNodeResult, MetadataCounts, NodeStanding
 from tycoon.core.metadata import EventFilter
 
 EVENT_ADAPTER: TypeAdapter[Event] = TypeAdapter(Event)
@@ -408,3 +408,12 @@ class DuckDBSqlBackend:
             DbtNodeResult(invocation_id=invocation_id, unique_id=unique_id, resource_type=kind, status=status)
             for unique_id, kind, status in rows
         ]
+
+    def counts(self) -> MetadataCounts:
+        def rows_in(table: str) -> int:
+            if not self._has_tables(table):
+                return 0
+            row = self.connection.execute(f"SELECT count(*) FROM {table}").fetchone()
+            return row[0] if row else 0
+
+        return MetadataCounts(dlt_loads=rows_in("dlt_runs"), dbt_invocations=rows_in("dbt_runs"))
