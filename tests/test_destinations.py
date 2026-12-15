@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import importlib
 import importlib.machinery
 import importlib.util
 import os
+import pickle
 import secrets
 import subprocess
 import sys
@@ -540,6 +542,20 @@ def test_motherduck_token_missing_is_a_destination_unavailable():
     assert exc.code == "motherduck.token_missing"
 
 
+@pytest.mark.parametrize("clone", [pickle.loads, copy.copy, copy.deepcopy], ids=["pickle", "copy", "deepcopy"])
+def test_motherduck_token_missing_survives_pickling_and_copying(clone):
+    original = MotherDuckTokenMissing("md:db?motherduck_token=${MD}")
+    sent = pickle.dumps(original) if clone is pickle.loads else original
+
+    result = clone(sent)
+
+    assert type(result) is MotherDuckTokenMissing
+    assert str(result) == str(original)
+    assert result.message == original.message
+    assert result.target == "md:db"
+    assert result.fix == original.fix
+
+
 def test_only_the_adapter_builds_dlts_motherduck_destination():
     src = Path(__file__).resolve().parents[1] / "src" / "tycoon"
     callers = sorted(
@@ -547,6 +563,15 @@ def test_only_the_adapter_builds_dlts_motherduck_destination():
     )
 
     assert callers == ["destinations/motherduck.py"]
+
+
+def test_only_the_adapter_builds_dlts_duckdb_destination():
+    src = Path(__file__).resolve().parents[1] / "src" / "tycoon"
+    callers = sorted(
+        str(path.relative_to(src)) for path in src.rglob("*.py") if "dlt.destinations.duckdb(" in path.read_text()
+    )
+
+    assert callers == ["destinations/duckdb.py"]
 
 
 @pytest.mark.e2e
