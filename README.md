@@ -164,8 +164,7 @@ built-in in-memory OLAP. Dashboards are immediately usable without a dbt run.
 
 Every `tycoon data sources run` mirrors dlt's load history into `.tycoon/metadata.duckdb`.
 Every `tycoon data transform run/test/build` parses `target/run_results.json` and records
-one row per invocation plus one per model/test. These captures are best-effort: a failure
-never changes the command's exit code, and it is not reported on stderr yet.
+one row per invocation plus one per model/test.
 
 After a dbt run, tycoon also adds the run to run history and refreshes the Rill usage
 dashboards. When either fails on a DuckDB or file error, tycoon prints the cause on stderr,
