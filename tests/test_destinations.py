@@ -549,6 +549,15 @@ def test_only_the_adapter_builds_dlts_motherduck_destination():
     assert callers == ["destinations/motherduck.py"]
 
 
+def test_only_the_adapter_builds_dlts_duckdb_destination():
+    src = Path(__file__).resolve().parents[1] / "src" / "tycoon"
+    callers = sorted(
+        str(path.relative_to(src)) for path in src.rglob("*.py") if "dlt.destinations.duckdb(" in path.read_text()
+    )
+
+    assert callers == ["destinations/duckdb.py"]
+
+
 @pytest.mark.e2e
 @pytest.mark.skipif(not os.environ.get("MOTHERDUCK_TOKEN"), reason="MOTHERDUCK_TOKEN not set")
 def test_ping_reaches_a_real_motherduck_account():
