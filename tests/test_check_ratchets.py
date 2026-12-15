@@ -263,6 +263,34 @@ def test_a_pattern_with_no_matches_counts_zero(ratchets, repo, tmp_path, monkeyp
     assert "::error" not in capsys.readouterr().out
 
 
+def test_paths_that_match_no_files_are_a_warning(ratchets, repo, tmp_path, monkeypatch, capsys):
+    _config(SYS_EXIT.replace("[src/tycoon]", "[srcc, ':(glob)src/**/missing.py']"), BARE_EXCEPT)
+    base = _commit(repo, "base", {"src/tycoon/a.py": "sys.exit(1)\n", "src/a.py": "x = 1\n"})
+    head = _commit(repo, "pr", {"src/tycoon/b.py": "sys.exit(1)\n"})
+
+    code, report = _run(ratchets, monkeypatch, tmp_path, base, head)
+
+    assert code == 0
+    assert "| `exits_in_src` | 0 | 0 | unchanged |" in report
+    warnings = [line for line in capsys.readouterr().out.splitlines() if line.startswith("::")]
+    assert warnings == [
+        f"::warning::exits_in_src: paths srcc, :(glob)src/**/missing.py match no files at {head}; "
+        "check .github/ratchets.yml"
+    ]
+
+
+def test_a_ratchet_at_zero_whose_files_still_exist_is_not_warned_about(ratchets, repo, tmp_path, monkeypatch, capsys):
+    _config(SYS_EXIT, mode="fail")
+    base = _commit(repo, "base", {"src/tycoon/a.py": "sys.exit(1)\n"})
+    head = _commit(repo, "pr", {"src/tycoon/a.py": "\n"})
+
+    code, report = _run(ratchets, monkeypatch, tmp_path, base, head)
+
+    assert code == 0
+    assert "| `exits_in_src` | 1 | 0 | :tada: -1 |" in report
+    assert "::warning" not in capsys.readouterr().out
+
+
 def test_counts_from_the_merge_base_so_base_branch_progress_is_not_blamed_on_the_pr(
     ratchets, repo, tmp_path, monkeypatch
 ):

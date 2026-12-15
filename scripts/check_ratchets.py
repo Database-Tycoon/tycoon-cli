@@ -221,6 +221,41 @@ def count_all(config: Config, base: str, head: str) -> list[Count]:
     return [Count(r, count_lines(base, r), count_lines(head, r)) for r in config.ratchets]
 
 
+def matches_any_file(rev: str, ratchet: Ratchet) -> bool:
+    """Whether the ratchet's paths name at least one file at `rev`.
+
+    Only asked when no file matched the pattern, so every file the paths name
+    is one without a match, and `git grep -L` lists it. This reads the paths
+    exactly as the count does; `git ls-tree` rejects pathspec magic such as
+    ':(exclude)' and doesn't expand wildcards, so it would disagree.
+    """
+    result = subprocess.run(
+        ["git", "grep", "--no-color", "-z", "-L", "-E", "-e", ratchet.pattern, rev, "--", *ratchet.paths],
+        capture_output=True,
+    )
+    if result.returncode not in (0, 1) or result.stderr.strip():
+        stderr = result.stderr.decode(errors="replace").strip()
+        raise GitError(f"git grep for {ratchet.name} at {rev} failed: {stderr}")
+    return bool(result.stdout)
+
+
+def unmatched_paths(counts: list[Count], head: str) -> list[str]:
+    """Warnings for ratchets whose paths name no file at head.
+
+    A renamed directory or a typo in `paths` otherwise reads as `0 | 0 |
+    unchanged` for good. A ratchet that reached zero still names its files,
+    so it isn't warned about.
+    """
+    return [
+        "::warning::"
+        + _escape(
+            f"{c.ratchet.name}: paths {', '.join(c.ratchet.paths)} match no files at {head}; check .github/ratchets.yml"
+        )
+        for c in counts
+        if not c.head and not matches_any_file(head, c.ratchet)
+    ]
+
+
 # --------------------------------------------------------------------------- #
 # report
 # --------------------------------------------------------------------------- #
@@ -321,11 +356,12 @@ def main() -> int:
     base = merge_base(base_sha, head_sha)
     try:
         counts = count_all(config, base, head_sha)
+        warnings = unmatched_paths(counts, head_sha)
     except GitError as exc:
         print(f"::error::{_escape(str(exc))}")
         return 1
 
-    emit(render(counts, mode=mode, base=base, head=head_sha), annotations(counts, mode=mode))
+    emit(render(counts, mode=mode, base=base, head=head_sha), warnings + annotations(counts, mode=mode))
     if mode == "fail" and any(c.change > 0 for c in counts):
         return 1
     return 0
