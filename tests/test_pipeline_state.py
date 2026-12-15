@@ -285,10 +285,11 @@ class TestUnreadableRestoreSetting:
     def test_names_a_file_that_is_not_utf8(self, tmp_path: Path) -> None:
         project = self._shared_state_from_two_projects(tmp_path)
 
-        with _dlt_started_in(project, ""), pytest.raises(ps.StateCarryOverError) as stopped:
+        with _dlt_started_in(project, ""):
             latin1 = "# caf\u00e9\n[pipelines]\nrestore_from_destination = true\n".encode("latin-1")
             (project / ".dlt" / "config.toml").write_bytes(latin1)
-            _plan(tmp_path / "a.duckdb", "raw_a", project)
+            with pytest.raises(ps.StateCarryOverError) as stopped:
+                _plan(tmp_path / "a.duckdb", "raw_a", project)
 
         message = str(stopped.value)
         not_utf8 = (project / ".dlt" / "config.toml").resolve()

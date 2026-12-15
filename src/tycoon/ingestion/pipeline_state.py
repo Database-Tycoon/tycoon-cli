@@ -177,8 +177,13 @@ def _unparseable_toml(paths: list[str]) -> list[str]:
     dlt reports every candidate path when one of its TOML files fails, so this
     finds the one the user has to fix.
     """
-    import tomlkit
-    from tomlkit.exceptions import ParseError
+    # tomlkit comes with dlt rather than as a tycoon dependency. Without it, the
+    # caller falls back to dlt's own message instead of failing on the import.
+    try:
+        import tomlkit
+        from tomlkit.exceptions import ParseError
+    except ImportError:
+        return []
 
     broken = []
     for candidate in map(Path, paths):
