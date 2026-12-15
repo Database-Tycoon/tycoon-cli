@@ -27,6 +27,7 @@ until #491 decides whether the city imports this module instead.
 
 from __future__ import annotations
 
+import copyreg
 import os
 import re
 
@@ -134,3 +135,9 @@ class MotherDuckTokenMissing(DestinationUnavailable):
     def __init__(self, target: str) -> None:
         super().__init__(missing_token_message(target), fix=MISSING_TOKEN_FIX)
         self.target = _without_query(target)
+
+    def __reduce__(self) -> tuple[object, ...]:
+        # The default replays ``args`` (the message) as ``target``. Rebuild without
+        # ``__init__`` so the message, including any unexpanded-reference reason the
+        # stripped ``target`` no longer carries, comes back as it was.
+        return (copyreg.__newobj__, (type(self), *self.args), self.__dict__)
