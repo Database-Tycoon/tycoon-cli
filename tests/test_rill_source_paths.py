@@ -215,7 +215,7 @@ def test_analyze_rill_on_a_corrupt_run_history_warns_and_exits_0(
 def test_unexpected_refresh_error_fails_analyze_rill_with_exit_code_1(
     cli_runner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only DuckDB and file errors are downgraded to a warning; anything else is a bug."""
+    """Only DuckDB, file and run-history (`MetadataError`) errors are downgraded to a warning; anything else is a bug."""
     monkeypatch.chdir(tmp_path)
     _project_with_raw_table(tmp_path)
     (tmp_path / "tycoon.yml").write_text(_ANALYZE_TYCOON_YML)
@@ -227,7 +227,7 @@ def test_unexpected_refresh_error_fails_analyze_rill_with_exit_code_1(
 
     def connect(database, *args, **kwargs):
         # duckdb is the external boundary: make the metadata read fail with
-        # something that is neither a duckdb.Error nor an OSError.
+        # something that is neither a duckdb.Error, an OSError nor a MetadataError.
         if str(database).endswith("metadata.duckdb"):
             raise RuntimeError("unexpected failure reading run history")
         return real_connect(database, *args, **kwargs)
