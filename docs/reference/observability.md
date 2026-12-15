@@ -236,7 +236,7 @@ A capture that fails on a DuckDB or file error never changes the command's exit 
 After `tycoon data transform run`, `test` or `build`, and the dbt build in `tycoon data run-all`, tycoon reports the failures it expects on stderr and exits with dbt's own code:
 
 - A run it could not write to `.tycoon/metadata.duckdb`: `Warning: this run was not recorded in <path>: <cause>`.
-- A failed refresh of the Rill usage dashboards: `WARN Could not refresh the Rill usage dashboards (<cause>).`
+- A failed refresh of the Rill usage dashboards: `WARN Could not refresh the Rill usage dashboards (<cause>).` When the refresh fails on the same metadata file that the run could not be written to, only the first line is printed.
 
 Any other error in these steps is not hidden: it stops the command with exit code 1.
 

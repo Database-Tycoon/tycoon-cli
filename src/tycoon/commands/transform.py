@@ -168,7 +168,8 @@ def _capture_dbt_and_refresh_safe(
 
     DuckDB and file errors, and a run_results.json that is unreadable or not shaped like
     dbt's, are reported on stderr and leave dbt's exit code alone; anything else propagates.
-    Entries in ``results`` that are not node results are skipped, and the run is still recorded.
+    A metadata store that cannot be opened or written is reported once, by the run-history
+    line: a DuckDB error from the dashboard refresh in the same call is not reported again.
 
     ``exit_code`` is dbt's own; ``None`` means the caller doesn't know it, and
     the run's outcome is then read from the node statuses alone. A failed run
@@ -181,6 +182,7 @@ def _capture_dbt_and_refresh_safe(
     except OSError:
         fresh = False
 
+    refresh_error: duckdb.Error | OSError | None = None
     try:
         from tycoon.observability import capture_dbt_manifest_safe, capture_dbt_safe
         from tycoon.scaffolding.rill_generator import refresh_usage_dashboards
@@ -194,16 +196,43 @@ def _capture_dbt_and_refresh_safe(
         capture_dbt_manifest_safe(meta, config.dbt_project_dir)
         refresh_usage_dashboards(project_root=config.root, rill_dir=config.rill_dir)
     except (duckdb.Error, OSError) as exc:
+        refresh_error = exc
+
+    store_error = _record_dbt_run(
+        dbt_cmd,
+        run_results_path=run_results_path if fresh else None,
+        started_at=started_at,
+        exit_code=exit_code,
+        target=target,
+        output_tail=output_tail,
+    )
+    same_cause = isinstance(refresh_error, duckdb.Error) and isinstance(store_error, (duckdb.Error, OSError))
+    if refresh_error is not None and not same_cause:
         warnings.warn(
-            f"Could not refresh the Rill usage dashboards ({type(exc).__name__}: {exc}).",
+            f"Could not refresh the Rill usage dashboards ({type(refresh_error).__name__}: {refresh_error}).",
             TycoonWarning,
             stacklevel=2,
         )
 
-    try:
-        from tycoon.core.events import DBT_ERROR_STATUSES, DbtRunCompleted
 
-        if fresh:
+def _record_dbt_run(
+    dbt_cmd: str,
+    *,
+    run_results_path: Path | None,
+    started_at: float,
+    exit_code: int | None,
+    target: str | None,
+    output_tail: Iterable[str],
+) -> duckdb.Error | OSError | ValueError | None:
+    """Append a ``DbtRunCompleted`` event, or print why the run was not recorded and return the cause.
+
+    ``run_results_path`` is None when dbt wrote no run_results.json for this invocation; a run
+    that also exited 0 is then not recorded at all.
+    """
+    from tycoon.core.events import DBT_ERROR_STATUSES, DbtRunCompleted
+
+    try:
+        if run_results_path is not None:
             run_results = _read_run_results(run_results_path)
             elapsed = run_results.elapsed_seconds
             target = run_results.target or target
@@ -212,10 +241,10 @@ def _capture_dbt_and_refresh_safe(
             elapsed = time.time() - started_at
             results = []
         else:
-            return
+            return None
 
         models_run = len(results)
-        models_errored = sum(1 for r in results if (r.get("status") or "").lower() in DBT_ERROR_STATUSES)
+        models_errored = sum(1 for r in results if r["status"].lower() in DBT_ERROR_STATUSES)
         failed = models_errored > 0 or exit_code not in (None, 0)
 
         event = DbtRunCompleted(
@@ -234,6 +263,8 @@ def _capture_dbt_and_refresh_safe(
             b.append_event(event)
     except (duckdb.Error, OSError, ValueError) as exc:
         _warn_not_recorded(metadata_db_path(config.root), exc)
+        return exc
+    return None
 
 
 def _auto_osi_scaffold_safe() -> None:

@@ -30,7 +30,7 @@ def project(tmp_path: Path, monkeypatch) -> Path:
     for name in ("MOTHERDUCK_TOKEN", "motherduck_token", "DBT_PROFILES_DIR"):
         monkeypatch.delenv(name, raising=False)
 
-    root = make_tycoon_project(tmp_path / "project", with_metadata=False)
+    root = make_tycoon_project(tmp_path / "project")
     dbt_dir = root / "dbt"
     (dbt_dir / "dbt_project.yml").write_text(yaml.dump({"name": "fx", "profile": "fx", "version": "1"}))
     profiles = {"fx": {"target": "dev", "outputs": {"dev": {"type": "duckdb", "path": "../data/fx.duckdb"}}}}
@@ -54,10 +54,8 @@ def _dbt_writes(project: Path, run_results: object) -> None:
 
 
 def _dbt_runs(project: Path) -> list[DbtRunCompleted]:
-    metadata = project / ".tycoon" / "metadata.duckdb"
-    if not metadata.exists():
-        return []
-    with DuckDBFileBackend(metadata, read_only=True) as backend:
+    # Opened for writing so an unrecorded run reads as no events rather than a missing table.
+    with DuckDBFileBackend(project / ".tycoon" / "metadata.duckdb") as backend:
         return [e for e in backend.query_events() if isinstance(e, DbtRunCompleted)]
 
 
@@ -119,3 +117,20 @@ def test_run_results_not_shaped_like_dbts_says_why_the_run_was_not_recorded(cli_
     assert "Warning: this run was not recorded in" in _flat(result.output)
     assert cause in _flat(result.output)
     assert _dbt_runs(project) == []
+
+
+def test_a_dashboard_refresh_that_fails_for_another_cause_still_warns(cli_runner, project):
+    _dbt_writes(
+        project, {"elapsed_time": 1.0, "args": {}, "results": [{"unique_id": "model.fx.a", "status": "success"}]}
+    )
+    (project / "rill").mkdir()
+    (project / "data" / "parquet").mkdir(parents=True)
+    (project / "data" / "parquet" / "_tycoon").write_text("a file where the Parquet export directory should be\n")
+
+    result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+    assert result.exit_code == 0, result.output
+    assert "Could not refresh the Rill usage dashboards (FileExistsError:" in _flat(result.output)
+    assert "not recorded" not in result.output
+    [run] = _dbt_runs(project)
+    assert run.models_run == 1

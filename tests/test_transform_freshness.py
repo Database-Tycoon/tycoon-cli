@@ -373,7 +373,9 @@ def test_unrecorded_transform_run_says_why_and_keeps_dbt_exit_code(
     assert result.returncode == dbt_exit_code, _output(result)
     stderr = " ".join(result.stderr.split())
     assert f"Warning: this run was not recorded in {meta}:" in stderr
-    assert "WARN Could not refresh the Rill usage dashboards (" in stderr
+    # The dashboard refresh fails on the same read-only file; that cause is reported once.
+    assert stderr.count("not recorded") == 1
+    assert "Could not refresh the Rill usage dashboards" not in stderr
     meta.chmod(0o644)
     assert project.dbt_runs() == runs_before
 
