@@ -117,7 +117,11 @@ def _preflight_checks(targets: list[str]) -> None:
             info("Quack extension unavailable (needs duckdb core_nightly) — serving the warehouse in file mode.")
             targets.remove("quack")
         else:
-            quack.ensure_token(config.root)
+            try:
+                quack.ensure_token(config.root)
+            except quack.QuackTokenError as exc:
+                error(str(exc))
+                raise typer.Exit(1) from None
 
 
 def _start_server(name: str) -> subprocess.Popen | None:

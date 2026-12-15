@@ -177,6 +177,41 @@ class TestStartPreflight:
         assert quack.load_token(tmp_path) is not None
 
 
+@pytest.mark.subprocess_e2e
+def test_start_reports_a_malformed_token_without_a_traceback(tmp_path):
+    """A tampered `.tycoon/secrets.yml` gives a clean error and exit 1 (#157)."""
+    import os
+    import shutil
+    import subprocess
+
+    binary = shutil.which("tycoon")
+    if not binary:
+        pytest.skip("`tycoon` binary not on PATH. Run via `uv run pytest` so the venv's bin dir is active.")
+    project = tmp_path / "project"
+    (project / ".tycoon").mkdir(parents=True)
+    (project / "data").mkdir()
+    (project / "data" / "warehouse.duckdb").touch()
+    (project / "tycoon.yml").write_text(
+        "name: t\nversion: 0.1.0\ndatabase:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\nsources: {}\n"
+    )
+    (project / ".tycoon" / "secrets.yml").write_text('quack:\n  token: "bad token\'; DROP"\n')
+    # The check runs only once Quack is available, which CI can't guarantee, so
+    # the child process reports it available.
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "sitecustomize.py").write_text("import tycoon.quack\ntycoon.quack.extension_available = lambda: True\n")
+    env = {**os.environ, "PYTHONPATH": str(hooks), "HOME": str(tmp_path / "home")}
+
+    result = subprocess.run(
+        [binary, "start", "--only", "quack"], cwd=project, env=env, capture_output=True, text=True, timeout=60
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    assert "Malformed Quack token" in output
+    assert "Traceback" not in output
+
+
 # ---------------------------------------------------------------------------
 # `tycoon data query` attaches via Quack when the server is up
 # ---------------------------------------------------------------------------
