@@ -231,14 +231,19 @@ tycoon data query --db .tycoon/metadata.duckdb \
 
 ## Best-effort capture
 
-The dlt captures and the dbt captures into `dbt_runs`, `dbt_nodes` and the manifest tables are best-effort: a failure never changes the command's exit code, and it is not reported on stderr yet. A missing `trace.pickle` or `manifest.json` produces a no-op: the row just doesn't appear in the trace tables.
+A capture never changes the command's exit code when it fails on a DuckDB, file or value error. It prints a `WARN` line on stderr that names the cause instead. A missing or malformed `trace.pickle`, `run_results.json` or `manifest.json` produces a no-op: the row just doesn't appear in the trace tables, and nothing is printed.
 
-After `tycoon data transform run`, `test` or `build`, and the dbt build in `tycoon data run-all`, two more steps run, and each reports the failures it expects on stderr while the command keeps dbt's own exit code:
+After an ingest, the dlt load and trace captures each print their own warning, for example `WARN Could not record dlt loads in run history at <path> (<cause>); the ingest itself was not affected.`
+
+After `tycoon data transform run`, `test` or `build`, and the dbt build in `tycoon data run-all`, tycoon adds the run to run history, captures `dbt_runs`, `dbt_nodes` and the manifest tables, and refreshes the Rill usage dashboards. Each step reports the failures it expects on stderr while the command keeps dbt's own exit code:
 
 - Adding the run to run history. A run that could not be written to `.tycoon/metadata.duckdb`: `Warning: this run was not recorded in <path>: <cause>`.
-- Refreshing the Rill usage dashboards: `WARN Could not refresh the Rill usage dashboards (<cause>).` When the run could not be written and the refresh then fails on a DuckDB error, tycoon treats both as one cause and prints only the first line.
+- The dbt captures: `WARN Could not record the dbt run in run history at <path> (<cause>); ...` and `WARN Could not record dbt schema changes in run history at <path> (<cause>); ...`.
+- Refreshing the Rill usage dashboards: `WARN Could not refresh the Rill usage dashboards (<cause>).`
 
-Any other error in these two steps is not hidden: it stops the command with exit code 1.
+A metadata file that cannot be opened or written is reported once. The "not recorded" line comes first and the later steps stay quiet about the same file. When dbt exits 0 without writing `run_results.json` there is no run to record, so the schema-changes warning reports it instead.
+
+Any other error in the dbt steps is not hidden: it stops the command with exit code 1.
 
 If captures stop showing up, check:
 
@@ -246,8 +251,6 @@ If captures stop showing up, check:
 2. The tycoon command actually completed (look at its own exit code)
 3. For dlt traces: `<pipelines_dir>/<pipeline>/trace.pickle` exists, where `<pipelines_dir>` is `$DLT_DATA_DIR/pipelines` when that variable is set and `~/.dlt/pipelines` otherwise
 4. For dbt manifests: `<dbt_project_dir>/target/manifest.json` exists after the run
-
-When a capture step fails with an error, tycoon prints a `WARN` line on stderr that names the cause, and the command's exit code is unaffected.
 
 ## Related
 
