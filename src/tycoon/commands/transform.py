@@ -182,12 +182,14 @@ def _capture_dbt_and_refresh_safe(
     except OSError:
         fresh = False
 
+    meta = metadata_db_path(config.root)
     refresh_error: duckdb.Error | OSError | None = None
     try:
         from tycoon.observability import capture_dbt_manifest_safe, capture_dbt_safe
         from tycoon.scaffolding.rill_generator import refresh_usage_dashboards
 
-        meta = metadata_db_path(config.root)
+        # The *_safe captures never raise, so only the refresh can reach the handler below.
+
         # A stale run_results.json belongs to an earlier invocation, which may
         # never have gone through tycoon; recording it here would file it as
         # this command's run, with this run's outcome lost.
@@ -200,6 +202,7 @@ def _capture_dbt_and_refresh_safe(
 
     store_error = _record_dbt_run(
         dbt_cmd,
+        metadata_path=meta,
         run_results_path=run_results_path if fresh else None,
         started_at=started_at,
         exit_code=exit_code,
@@ -218,6 +221,7 @@ def _capture_dbt_and_refresh_safe(
 def _record_dbt_run(
     dbt_cmd: str,
     *,
+    metadata_path: Path,
     run_results_path: Path | None,
     started_at: float,
     exit_code: int | None,
@@ -259,10 +263,10 @@ def _record_dbt_run(
             exit_code=exit_code,
             error=_dbt_error_summary(results, output_tail) if failed else None,
         )
-        with DuckDBFileBackend(metadata_db_path(config.root)) as b:
+        with DuckDBFileBackend(metadata_path) as b:
             b.append_event(event)
     except (duckdb.Error, OSError, ValueError) as exc:
-        _warn_not_recorded(metadata_db_path(config.root), exc)
+        _warn_not_recorded(metadata_path, exc)
         return exc
     return None
 

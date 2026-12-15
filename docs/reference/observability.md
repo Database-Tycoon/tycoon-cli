@@ -231,14 +231,14 @@ tycoon data query --db .tycoon/metadata.duckdb \
 
 ## Best-effort capture
 
-A capture that fails on a DuckDB or file error never changes the command's exit code. A missing `trace.pickle` or `manifest.json` produces a no-op: the row just doesn't appear in the trace tables.
+The dlt captures and the dbt captures into `dbt_runs`, `dbt_nodes` and the manifest tables are best-effort: a failure never changes the command's exit code, and it is not reported on stderr yet. A missing `trace.pickle` or `manifest.json` produces a no-op: the row just doesn't appear in the trace tables.
 
-After `tycoon data transform run`, `test` or `build`, and the dbt build in `tycoon data run-all`, tycoon reports the failures it expects on stderr and exits with dbt's own code:
+After `tycoon data transform run`, `test` or `build`, and the dbt build in `tycoon data run-all`, two more steps run, and each reports the failures it expects on stderr while the command keeps dbt's own exit code:
 
-- A run it could not write to `.tycoon/metadata.duckdb`: `Warning: this run was not recorded in <path>: <cause>`.
-- A failed refresh of the Rill usage dashboards: `WARN Could not refresh the Rill usage dashboards (<cause>).` When the refresh fails on the same metadata file that the run could not be written to, only the first line is printed.
+- Adding the run to run history. A run that could not be written to `.tycoon/metadata.duckdb`: `Warning: this run was not recorded in <path>: <cause>`.
+- Refreshing the Rill usage dashboards: `WARN Could not refresh the Rill usage dashboards (<cause>).` When the run could not be written and the refresh then fails on a DuckDB error, tycoon treats both as one cause and prints only the first line.
 
-Any other error in these steps is not hidden: it stops the command with exit code 1.
+Any other error in these two steps is not hidden: it stops the command with exit code 1.
 
 If captures stop showing up, check:
 
