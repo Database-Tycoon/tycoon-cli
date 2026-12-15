@@ -314,9 +314,10 @@ Two rules follow:
 enforces the last rule in full: every `nav` entry must resolve to a page that
 was actually built. The build itself now enforces the first. The script
 reads `draft_docs` and `exclude_docs` from `mkdocs.yml`, so it verifies that
-what the config withholds really is absent from the build, and it pins
-`docs/city/`, `docs/proposals/` and `docs/process/` so they cannot quietly stop
-being withheld.
+what the config withholds really is absent from the build, and it pins the
+directories named in its `MUST_STAY_WITHHELD` list (today `docs/city/`,
+`docs/decisions/`, `docs/proposals/` and `docs/process/`) so they cannot
+quietly stop being withheld.
 It cannot know that some new directory was meant to be internal. That judgment
 is yours, and the rule above is how you record it.
 
