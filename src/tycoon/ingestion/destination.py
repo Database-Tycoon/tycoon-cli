@@ -1,44 +1,37 @@
-"""The dlt destination for a raw database target."""
+"""The dlt destination for a raw database target.
+
+Source shims that ``tycoon data sources add`` wrote to users' disks import
+``raw_destination`` from here, so its name and signature stay as they are.
+"""
 
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
 
-import dlt
 from dlt.common.destination import Destination
 
-from tycoon.core.errors import IngestionError
+from tycoon.core.errors import DestinationError, IngestionError
+from tycoon.core.motherduck import MotherDuckTokenMissing
 from tycoon.destinations import build_destination
-from tycoon.motherduck import has_motherduck_token
-from tycoon.project import MOTHERDUCK_PREFIX, is_motherduck
 
-
-def _has_pyarrow() -> bool:
-    return importlib.util.find_spec("pyarrow") is not None
+RAW_TOKEN_MESSAGE = (
+    "database.raw is MotherDuck, but MOTHERDUCK_TOKEN is not set in the environment. Export it in the "
+    "shell that runs tycoon, then run again: tycoon does not read .env files, and a token that is only "
+    "in .dlt/secrets.toml is not used. Create a token at app.motherduck.com."
+)
 
 
 def raw_destination(target: str | Path) -> Destination:
     """The dlt destination for ``database.raw``.
 
     A MotherDuck target (``md:`` or ``motherduck:``) gets dlt's motherduck
-    destination, a local DuckDB file path gets the duckdb one. dlt only parses
-    the ``md:`` spelling, so ``motherduck:`` is rewritten to it. dlt does not
+    destination, a local DuckDB file path gets the duckdb one. dlt does not
     create the MotherDuck database, which has to exist before the first run.
+    A destination that cannot be loaded into raises ``IngestionError``.
     """
-    text = str(target)
-    if not is_motherduck(text):
-        return build_destination(text).dlt_destination()
-    if not has_motherduck_token(text):
-        raise IngestionError(
-            "database.raw is MotherDuck, but MOTHERDUCK_TOKEN is not set in the environment. Export it in the "
-            "shell that runs tycoon, then run again: tycoon does not read .env files, and a token that is only "
-            "in .dlt/secrets.toml is not used. Create a token at app.motherduck.com."
-        )
-    if not _has_pyarrow():
-        raise IngestionError(
-            "Loading into MotherDuck needs pyarrow, which tycoon does not install by default. "
-            "Install the motherduck extra into the environment tycoon runs in "
-            "(pip install 'database-tycoon[motherduck]') and run again."
-        )
-    return dlt.destinations.motherduck(MOTHERDUCK_PREFIX + text.split(":", 1)[1])
+    try:
+        return build_destination(target).dlt_destination()
+    except MotherDuckTokenMissing as exc:
+        raise IngestionError(RAW_TOKEN_MESSAGE, fix=exc.fix) from exc
+    except DestinationError as exc:
+        raise IngestionError(exc.message, fix=exc.fix) from exc

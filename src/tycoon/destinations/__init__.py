@@ -5,23 +5,21 @@ from __future__ import annotations
 from pathlib import Path
 
 from tycoon.core.destination import Destination
-from tycoon.core.errors import DestinationError
+from tycoon.core.motherduck import is_motherduck
 from tycoon.destinations.duckdb import DuckDBDestination
-from tycoon.project import is_motherduck
+from tycoon.destinations.motherduck import MotherDuckDestination
 
-__all__ = ["DuckDBDestination", "build_destination"]
+__all__ = ["DuckDBDestination", "MotherDuckDestination", "build_destination"]
 
 
 def build_destination(target: str | Path) -> Destination:
     """The destination for a resolved target, such as ``config.raw_target``.
 
-    A local path gets a ``DuckDBDestination``. A MotherDuck target
-    (``md:`` or ``motherduck:``) has no adapter yet: #118 adds it, and until
-    then ``raw_destination`` keeps loading into MotherDuck on its own.
+    A MotherDuck target (``md:`` or ``motherduck:``, in any case) gets a
+    ``MotherDuckDestination``; anything else is a local DuckDB file path.
+    Building one never connects.
     """
-    if is_motherduck(str(target)):
-        raise DestinationError(
-            "MotherDuck targets are not supported here yet; only a local DuckDB file is.",
-            fix="Use tycoon.ingestion.destination.raw_destination to load into MotherDuck.",
-        )
+    text = str(target)
+    if is_motherduck(text):
+        return MotherDuckDestination(text)
     return DuckDBDestination(target)

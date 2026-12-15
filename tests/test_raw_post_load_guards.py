@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import importlib
+import importlib.machinery
+import importlib.util
+import sys
+import types
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -14,6 +18,16 @@ from tycoon.config import TycoonConfig
 from tycoon.ingestion import runner
 from tycoon.ingestion.runner import run_source
 from tycoon.project import SourceConfig
+
+
+def _pyarrow(monkeypatch, *, installed: bool) -> None:
+    """Make pyarrow look installed or missing to ``importlib.util.find_spec``, without installing it."""
+    if not installed:
+        monkeypatch.setitem(sys.modules, "pyarrow", None)
+    elif importlib.util.find_spec("pyarrow") is None:
+        stub = types.ModuleType("pyarrow")
+        stub.__spec__ = importlib.machinery.ModuleSpec("pyarrow", None)
+        monkeypatch.setitem(sys.modules, "pyarrow", stub)
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +75,7 @@ class TestRunnerPostLoad:
         monkeypatch.setattr("tycoon.observability.capture_dlt_trace_safe", lambda *a, **k: None)
         monkeypatch.setattr("tycoon.scaffolding.rill_generator.refresh_usage_dashboards", lambda **k: None)
         monkeypatch.setenv("MOTHERDUCK_TOKEN", "not-a-real-token")
-        monkeypatch.setattr("tycoon.ingestion.destination._has_pyarrow", lambda: True)
+        _pyarrow(monkeypatch, installed=True)
         return calls
 
     def _run(self, raw):
