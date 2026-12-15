@@ -20,6 +20,7 @@ import typer
 from rich.markup import escape
 
 from tycoon.config import config
+from tycoon.core.errors import MetadataError
 from tycoon.core.events import SourceFreshnessChecked
 from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_token, resolve_profile
 from tycoon.deprecation import TycoonWarning
@@ -568,7 +569,7 @@ def _record_freshness(event: SourceFreshnessChecked, metadata_path: Path) -> boo
     try:
         with DuckDBFileBackend(metadata_path) as backend:
             backend.append_event(event)
-    except (duckdb.Error, OSError) as exc:
+    except (duckdb.Error, OSError, MetadataError) as exc:
         _warn_not_recorded(metadata_path, exc)
         return False
     return True

@@ -21,6 +21,7 @@ from pathlib import Path
 
 import duckdb
 
+from tycoon.core.errors import MetadataError, failure_summary
 from tycoon.deprecation import TycoonWarning
 from tycoon.utils.duckdb_utils import quote_identifier
 
@@ -387,9 +388,9 @@ def generate_rill_config(
         from tycoon.config import config
 
         generated.extend(refresh_usage_dashboards(project_root=config.root, rill_dir=output_dir))
-    except (duckdb.Error, OSError) as exc:
+    except (duckdb.Error, OSError, MetadataError) as exc:
         warnings.warn(
-            f"Could not refresh the Rill usage dashboards ({type(exc).__name__}: {exc}); "
+            f"Could not refresh the Rill usage dashboards ({failure_summary(exc)}); "
             "the Rill table files were still generated.",
             TycoonWarning,
             stacklevel=2,
