@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,6 @@ from typing import Any
 import yaml
 
 from tycoon.scaffolding.osi_generator import OSI_VERSION, has_sentinel
-from tycoon.utils.files import replace_text
 
 LEGACY_OSI_VERSION = "0.1.1"
 REGENERATE_COMMAND = "tycoon semantics scaffold"
@@ -228,7 +228,7 @@ def upgrade_osi_file(path: Path) -> UpgradePlan | None:
     rewritten = yaml.dump(plan.document, default_flow_style=False, sort_keys=False, allow_unicode=True)
     _copy_to_new_file(path, plan.backup_path)
     try:
-        replace_text(path, rewritten)
+        _replace_text(path, rewritten)
     except BaseException:
         plan.backup_path.unlink(missing_ok=True)
         raise
@@ -253,4 +253,18 @@ def _copy_to_new_file(src: Path, dst: Path) -> None:
         shutil.copystat(src, dst)
     except BaseException:
         dst.unlink(missing_ok=True)
+        raise
+
+
+def _replace_text(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` so that a failure leaves the old file whole."""
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
         raise

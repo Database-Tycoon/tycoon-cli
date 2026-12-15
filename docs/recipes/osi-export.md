@@ -145,8 +145,9 @@ transform:
 ```
 
 `tycoon data transform run` and `tycoon data transform build` will
-re-emit the OSI file after a successful dbt run. Failures never
-bubble into the dbt command's success path. Default is off — opt in
+re-emit the OSI file after a successful dbt run. A scaffold that fails
+on a DuckDB, file or value error prints the cause on stderr and keeps
+dbt's exit code; any other error stops the command. Default is off: opt in
 when you're confident the Conservative scaffold matches your project.
 
 ## Validating before you ship

@@ -801,3 +801,48 @@ class TestUnreadableWarehouseKeepsOsiYaml:
         assert _squash(f"WARN OSI auto-scaffold failed: Could not open warehouse {warehouse} (IOException:") in stderr
         assert _squash(f"{self._osi_yaml(project)} was left as it was.") in stderr
         assert self._osi_yaml(project).read_bytes() == good
+
+
+class TestRegeneratingAnExistingOsiYaml:
+    """How a rewrite treats an osi.yaml the user set up as a symlink or made read-only."""
+
+    @pytest.fixture
+    def project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        from tests.fixtures.tycoon_factory import make_tycoon_project
+
+        root = make_tycoon_project(tmp_path / "project", with_manifest=False, with_metadata=False)
+        monkeypatch.chdir(root)
+        return root
+
+    def _scaffold(self, cli_runner):
+        from tycoon.cli import app
+
+        return cli_runner.invoke(app, ["semantics", "scaffold"])
+
+    def test_symlinked_osi_yaml_is_written_through_and_stays_a_link(self, project, cli_runner, tmp_path):
+        shared = tmp_path / "shared" / "osi.yaml"
+        shared.parent.mkdir()
+        shared.write_text(SENTINEL_LINE + "\nstale: true\n")
+        link = project / "dbt" / "semantic" / "osi.yaml"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(shared)
+
+        result = self._scaffold(cli_runner)
+
+        assert result.exit_code == 0, result.output
+        assert link.is_symlink()
+        assert "name: fct_revenue" in shared.read_text()
+
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can write a read-only file")
+    def test_read_only_osi_yaml_fails_and_is_left_as_it_was(self, project, cli_runner):
+        osi_yaml = project / "dbt" / "semantic" / "osi.yaml"
+        osi_yaml.parent.mkdir(parents=True)
+        osi_yaml.write_text(SENTINEL_LINE + "\nkept: true\n")
+        osi_yaml.chmod(0o444)
+
+        result = self._scaffold(cli_runner)
+
+        assert isinstance(result.exception, PermissionError)
+        assert osi_yaml.read_text() == SENTINEL_LINE + "\nkept: true\n"
+        assert osi_yaml.stat().st_mode & 0o777 == 0o444
+        osi_yaml.chmod(0o644)

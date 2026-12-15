@@ -21,6 +21,7 @@ from pathlib import Path
 
 import typer
 import yaml
+from rich.markup import escape
 
 from tycoon.config import config
 from tycoon.motherduck import require_motherduck_token
@@ -128,7 +129,7 @@ def scaffold(
     )
 
     if result.error:
-        error(result.error)
+        error(escape(result.error))
         raise typer.Exit(1)
 
     if result.skipped_due_to_sentinel:

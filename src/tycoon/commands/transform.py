@@ -18,7 +18,7 @@ import duckdb
 import typer
 from rich.markup import escape
 
-from tycoon.config import config
+from tycoon.config import config, redact_secrets
 from tycoon.core.events import SourceFreshnessChecked
 from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_token, resolve_profile
 from tycoon.deprecation import TycoonWarning
@@ -233,7 +233,9 @@ def _auto_osi_scaffold_safe() -> None:
         )
     except (duckdb.Error, OSError, ValueError) as exc:
         warnings.warn(
-            f"OSI auto-scaffold failed for {out_path} ({type(exc).__name__}: {exc})", TycoonWarning, stacklevel=2
+            f"OSI auto-scaffold failed for {out_path} ({type(exc).__name__}: {redact_secrets(str(exc))})",
+            TycoonWarning,
+            stacklevel=2,
         )
         return
     if result.error:

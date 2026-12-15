@@ -49,6 +49,9 @@ result.
 
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -65,7 +68,6 @@ from tycoon.layers import (
     filter_by_layer,
     load_manifest,
 )
-from tycoon.utils.files import replace_text
 
 # The schema treats the version field as a `const`, so any other string fails
 # validation. 0.3.0.dev0 is an unreleased upstream version: refresh the vendored
@@ -173,7 +175,7 @@ def scaffold_osi(
     yaml_body = yaml.dump(doc, default_flow_style=False, sort_keys=False)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    replace_text(out_path, SENTINEL_LINE + "\n" + yaml_body)
+    _write_whole(out_path, SENTINEL_LINE + "\n" + yaml_body)
 
     return ScaffoldResult(
         out_path=out_path,
@@ -185,6 +187,31 @@ def scaffold_osi(
 # --------------------------------------------------------------------------
 # Sentinel + introspection helpers
 # --------------------------------------------------------------------------
+
+
+def _write_whole(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` so that a failure part way leaves an existing file whole.
+
+    A symlink is written through to its target. An existing file that can't be
+    written raises ``PermissionError``, as a plain write would, rather than being
+    replaced. A file that doesn't exist yet is written directly.
+    """
+    path = Path(os.path.realpath(path))
+    if not path.exists():
+        path.write_text(text, encoding="utf-8")
+        return
+    with path.open("r+b"):
+        pass
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def has_sentinel(path: Path) -> bool:
