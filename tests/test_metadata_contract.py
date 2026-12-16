@@ -740,6 +740,7 @@ class TestCounts:
 
     def test_an_unreadable_store_raises(self, tmp_path):
         """A file DuckDB can't open is an error, not "no history", so doctor can say it's unreadable."""
+        from tycoon.core.errors import MetadataUnavailable
         from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
         from tycoon.observability import has_any_observability_data
 
@@ -747,8 +748,263 @@ class TestCounts:
         meta.parent.mkdir(parents=True)
         meta.write_bytes(b"not a duckdb file")
 
-        with pytest.raises(duckdb.Error):
+        with pytest.raises(MetadataUnavailable):
             with DuckDBFileBackend(meta, read_only=True) as backend:
                 backend.counts()
-        with pytest.raises(duckdb.Error):
+        with pytest.raises(MetadataUnavailable):
             has_any_observability_data(meta)
+
+
+# ---------------------------------------------------------------------------
+# Opening the store by location, with typed errors
+# ---------------------------------------------------------------------------
+
+
+class TestMetadataLocation:
+    def test_default_is_the_file_every_release_has_used(self, tmp_path):
+        from tycoon.core.metadata import MetadataLocation
+        from tycoon.observability import metadata_db_path
+
+        location = MetadataLocation.default(tmp_path)
+
+        assert (location.backend, location.origin) == ("duckdb_file", "default")
+        assert location.file == tmp_path / ".tycoon" / "metadata.duckdb"
+        assert metadata_db_path(tmp_path) == location.file
+        assert location.display() == str(Path(".tycoon") / "metadata.duckdb")
+
+    def test_a_file_outside_the_project_displays_in_full(self, tmp_path):
+        from tycoon.core.metadata import MetadataLocation
+
+        elsewhere = tmp_path / "shared" / "history.duckdb"
+        location = MetadataLocation(
+            backend="duckdb_file", target=str(elsewhere), origin="tycoon.yml", project_root=tmp_path / "project"
+        )
+
+        assert location.display() == str(elsewhere)
+
+    def test_a_motherduck_location_never_displays_its_token(self):
+        from tycoon.core.metadata import MetadataLocation
+
+        location = MetadataLocation(
+            backend="motherduck", target="md:history?motherduck_token=secret-value", origin="tycoon.yml"
+        )
+
+        assert location.file is None
+        assert "secret-value" not in location.display()
+        assert location.display() == "md:history"
+
+    def test_default_from_file_is_the_default_location(self, tmp_path):
+        from tycoon.core.metadata import MetadataLocation
+        from tycoon.observability import metadata_db_path
+
+        assert MetadataLocation.default_from_file(metadata_db_path(tmp_path)) == MetadataLocation.default(tmp_path)
+
+    def test_default_from_file_refuses_any_other_file(self, tmp_path):
+        from tycoon.core.metadata import MetadataLocation
+
+        with pytest.raises(ValueError, match="not a project's default metadata store"):
+            MetadataLocation.default_from_file(tmp_path / "shared" / "history.duckdb")
+
+
+class TestOpenMetadataBackend:
+    def test_a_read_only_open_of_a_missing_store_raises_and_creates_nothing(self, tmp_path):
+        from tycoon.core.errors import MetadataStoreMissing
+        from tycoon.core.metadata import MetadataLocation
+        from tycoon.metadata_backends import open_metadata_backend
+
+        location = MetadataLocation.default(tmp_path)
+        with pytest.raises(MetadataStoreMissing) as raised:
+            open_metadata_backend(location, read_only=True)
+
+        assert raised.value.code == "metadata.missing"
+        assert str(Path(".tycoon") / "metadata.duckdb") in str(raised.value)
+        assert not (tmp_path / ".tycoon").exists()
+
+    def test_a_writable_open_creates_the_store(self, tmp_path):
+        from tycoon.core.metadata import MetadataLocation
+        from tycoon.metadata_backends import open_metadata_backend
+
+        location = MetadataLocation.default(tmp_path)
+        with open_metadata_backend(location) as backend:
+            backend.append_event(RunStarted(source_id="chess", runtime_id="dlt-managed"))
+        with open_metadata_backend(location, read_only=True) as backend:
+            assert [e.source_id for e in backend.query_events()] == ["chess"]
+
+    def test_a_file_that_is_not_duckdb_is_unavailable_with_the_cause_chained(self, tmp_path):
+        from tycoon.core.errors import MetadataUnavailable
+        from tycoon.core.metadata import MetadataLocation
+        from tycoon.metadata_backends import open_metadata_backend
+
+        location = MetadataLocation.default(tmp_path)
+        location.file.parent.mkdir(parents=True)
+        location.file.write_text("not a database")
+
+        with pytest.raises(MetadataUnavailable) as raised:
+            with open_metadata_backend(location, read_only=True):
+                pass
+
+        assert raised.value.code == "metadata.unavailable"
+        assert isinstance(raised.value.__cause__, duckdb.Error)
+        assert str(raised.value) == str(raised.value.__cause__)
+        assert raised.value.fix
+
+    def test_a_read_that_does_not_match_the_stores_schema_offers_no_fix(self, tmp_path):
+        """Waiting or checking the file type doesn't help when a table lacks a column this version reads."""
+        from tycoon.core.errors import MetadataUnavailable
+        from tycoon.core.metadata import MetadataLocation
+        from tycoon.metadata_backends import open_metadata_backend
+
+        location = MetadataLocation.default(tmp_path)
+        location.file.parent.mkdir(parents=True)
+        with duckdb.connect(str(location.file)) as con:
+            con.execute("CREATE TABLE events (event_id TEXT)")
+
+        with pytest.raises(MetadataUnavailable) as raised:
+            with open_metadata_backend(location, read_only=True) as backend:
+                backend.query_events()
+
+        assert isinstance(raised.value.__cause__, duckdb.BinderException)
+        assert raised.value.fix is None
+
+    def test_a_store_another_process_holds_for_writing_is_unavailable(self, locked_store):
+        from tycoon.core.errors import MetadataUnavailable
+        from tycoon.core.metadata import MetadataLocation
+        from tycoon.metadata_backends import open_metadata_backend
+
+        with pytest.raises(MetadataUnavailable) as raised:
+            with open_metadata_backend(MetadataLocation.default(locked_store), read_only=True):
+                pass
+
+        assert isinstance(raised.value.__cause__, duckdb.Error)
+        assert raised.value.fix
+
+    def test_motherduck_without_a_token_fails_before_connecting(self, monkeypatch):
+        from tycoon.core.errors import MetadataUnavailable
+        from tycoon.core.metadata import MetadataLocation
+        from tycoon.core.motherduck import MISSING_TOKEN_FIX
+        from tycoon.metadata_backends import open_metadata_backend
+
+        for name in ("MOTHERDUCK_TOKEN", "motherduck_token"):
+            monkeypatch.delenv(name, raising=False)
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("duckdb.connect was called for a MotherDuck metadata store")
+
+        monkeypatch.setattr(duckdb, "connect", refuse)
+        location = MetadataLocation(backend="motherduck", target="md:history", origin="tycoon.yml")
+
+        with pytest.raises(MetadataUnavailable) as raised:
+            open_metadata_backend(location, read_only=True)
+
+        assert raised.value.code == "metadata.unavailable"
+        assert raised.value.fix == MISSING_TOKEN_FIX
+        assert "md:history" in str(raised.value)
+
+    @pytest.mark.parametrize(
+        ("origin", "fix_names"),
+        [("tycoon.yml", "metadata.backend: motherduck from tycoon.yml"), ("environment", "TYCOON_METADATA_PATH")],
+    )
+    def test_motherduck_with_a_token_is_not_available_yet_and_never_prints_it(self, monkeypatch, origin, fix_names):
+        from tycoon.core.errors import MetadataUnavailable
+        from tycoon.core.metadata import MetadataLocation
+        from tycoon.metadata_backends import open_metadata_backend
+
+        monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
+        monkeypatch.delenv("motherduck_token", raising=False)
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("duckdb.connect was called for a MotherDuck metadata store")
+
+        monkeypatch.setattr(duckdb, "connect", refuse)
+        location = MetadataLocation(
+            backend="motherduck", target="md:history?motherduck_token=secret-value", origin=origin
+        )
+
+        with pytest.raises(MetadataUnavailable) as raised:
+            open_metadata_backend(location)
+
+        assert "isn't available in this release" in str(raised.value)
+        assert fix_names in (raised.value.fix or "")
+        assert "secret-value" not in str(raised.value)
+        assert "secret-value" not in (raised.value.fix or "")
+
+    def test_a_writable_open_whose_schema_setup_fails_closes_its_connection(self, tmp_path):
+        """__exit__ never runs when __enter__ raises, so the open itself must close."""
+        from tycoon.core.errors import MetadataUnavailable
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = tmp_path / "metadata.duckdb"
+        with duckdb.connect(str(db)) as con:
+            con.execute("CREATE VIEW events AS SELECT 1 AS x")  # the events index can't go on a view
+
+        opened: list[duckdb.DuckDBPyConnection] = []
+
+        class Recording(DuckDBFileBackend):
+            def _connect(self) -> duckdb.DuckDBPyConnection:
+                opened.append(super()._connect())
+                return opened[-1]
+
+        with pytest.raises(MetadataUnavailable):
+            with Recording(db):
+                pass
+
+        with pytest.raises(duckdb.ConnectionException):
+            opened[0].execute("SELECT 1")
+
+
+def test_query_events_on_a_store_without_events_reads_as_no_history(tmp_path):
+    """A store only dbt has written to, or a read-only open of one, has no events table: no history yet."""
+    from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+    from tycoon.observability import ensure_schema
+
+    meta = tmp_path / ".tycoon" / "metadata.duckdb"
+    ensure_schema(meta)
+    assert "events" not in _tables_in(meta)
+
+    with DuckDBFileBackend(meta, read_only=True) as backend:
+        assert backend.query_events() == []
+        assert backend.query_events(EventFilter(event_type="run_completed")) == []
+
+
+@pytest.fixture
+def locked_store(tmp_path):
+    """A project whose metadata file another process holds open for writing."""
+    from tycoon.observability import ensure_schema, metadata_db_path
+
+    meta = metadata_db_path(tmp_path)
+    ensure_schema(meta)
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys, duckdb\ncon = duckdb.connect(sys.argv[1])\nprint('ready', flush=True)\nsys.stdin.read()\n",
+            str(meta),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "ready"
+        yield tmp_path
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=30)
+
+
+class TestReadersOnAnUnreadableStore:
+    def test_model_builds_returns_empty_on_a_locked_store(self, locked_store):
+        from tycoon.observability import metadata_db_path
+        from tycoon.observability.dbt_builds import model_builds
+
+        assert model_builds(metadata_db_path(locked_store), ["model.p.orders"]) == {}
+
+    def test_has_any_observability_data_reports_a_locked_store_with_duckdbs_words(self, locked_store):
+        """tycoon doctor prints this message as "metadata DB present but unreadable (...)"."""
+        from tycoon.core.errors import MetadataUnavailable
+        from tycoon.observability import has_any_observability_data, metadata_db_path
+
+        with pytest.raises(MetadataUnavailable) as raised:
+            has_any_observability_data(metadata_db_path(locked_store))
+
+        assert str(raised.value) == str(raised.value.__cause__)

@@ -6,9 +6,9 @@ import datetime
 from dataclasses import dataclass
 from pathlib import Path
 
-import duckdb
-
-from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+from tycoon.core.errors import MetadataError
+from tycoon.core.metadata import MetadataLocation
+from tycoon.metadata_backends import open_metadata_backend
 
 
 @dataclass(frozen=True)
@@ -29,15 +29,16 @@ def model_builds(metadata_db: Path, unique_ids: list[str]) -> dict[str, ModelBui
     matches, and every layer reads "never" after a green build (gh-390).
 
     Times are aware UTC; the metadata backend reads them as instants.
-    A store that can't be read yields no builds rather than an error, so the
+    A missing store, or one that can't be read, yields no builds rather than an error, so the
     layer view still renders.
     """
-    if not unique_ids or not metadata_db.exists():
+    if not unique_ids:
         return {}
+    location = MetadataLocation.default_from_file(metadata_db)
     try:
-        with DuckDBFileBackend(metadata_db, read_only=True) as backend:
+        with open_metadata_backend(location, read_only=True) as backend:
             standings = backend.dbt_node_standings(unique_ids)
-    except duckdb.Error:
+    except MetadataError:
         return {}
     return {
         unique_id: ModelBuild(latest_status=standing.latest_status, last_success=standing.last_success_at)

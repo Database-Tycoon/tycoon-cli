@@ -6,20 +6,17 @@ from pathlib import Path
 
 import duckdb
 
-from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+from tycoon.core.errors import MetadataStoreMissing
+from tycoon.core.metadata import MetadataLocation
+from tycoon.metadata_backends import open_metadata_backend
 from tycoon.metadata_backends.duckdb_sql import OBSERVABILITY_DDL
-
-# ---------------------------------------------------------------------------
-# Paths
-# ---------------------------------------------------------------------------
-
-_METADATA_SUBDIR = ".tycoon"
-_METADATA_FILENAME = "metadata.duckdb"
 
 
 def metadata_db_path(project_root: Path) -> Path:
     """Return the canonical metadata.duckdb path for a project."""
-    return project_root / _METADATA_SUBDIR / _METADATA_FILENAME
+    path = MetadataLocation.default(project_root).file
+    assert path is not None  # the default store is always a local file
+    return path
 
 
 def ensure_schema(metadata_db: Path) -> None:
@@ -76,9 +73,14 @@ def export_to_parquet(metadata_db: Path, parquet_dir: Path) -> dict[str, Path]:
 
 
 def has_any_observability_data(metadata_db: Path) -> tuple[bool, bool]:
-    """Return (has_dlt, has_dbt): whether any dlt load or dbt run has been captured."""
-    if not metadata_db.exists():
+    """Return (has_dlt, has_dbt): whether any dlt load or dbt run has been captured.
+
+    A store that exists but can't be read raises ``MetadataUnavailable``.
+    """
+    location = MetadataLocation.default_from_file(metadata_db)
+    try:
+        with open_metadata_backend(location, read_only=True) as backend:
+            counts = backend.counts()
+    except MetadataStoreMissing:
         return False, False
-    with DuckDBFileBackend(metadata_db, read_only=True) as backend:
-        counts = backend.counts()
     return counts.dlt_loads > 0, counts.dbt_invocations > 0
