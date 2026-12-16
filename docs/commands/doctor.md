@@ -86,10 +86,12 @@ Purely informational: doesn't affect doctor's overall pass/fail.
 
 ### 8. Layer coverage (v0.1.7)
 
-When `stack.transformation = dbt` and a compiled dbt manifest exists, doctor verifies that every registered source in `tycoon.yml` has at least one staging model:
+When `stack.transformation = dbt` and a compiled dbt manifest exists, doctor checks which registered sources in `tycoon.yml` have a staging model.
 
-- `OK Layer coverage: every source (N) has at least one staging model.` — every dlt source has a `stg_*<source>*` model in the manifest.
-- `WARN Layer coverage: no staging model found for source(s): X, Y. Scaffold with tycoon data analyze <source>...` — at least one source is uncovered.
+Doctor follows each staging model's direct source dependencies in the manifest and matches a registered source by its dbt `source_name` or `schema`, ignoring case. For example, the `csv-import` model `stg_widgets` reads `source('files', 'files')`, so it covers `files`, and a staging model reading a dbt source whose `schema` matches a registered source's `schema` covers that source even when the dbt source has a different name. If a staging model has no resolved dbt source dependencies, doctor falls back to checking whether its name contains the registered source name, ignoring case.
+
+- `OK Layer coverage: every source (N) has at least one staging model.` All registered sources are covered.
+- `WARN Layer coverage: no staging model found for source(s): X, Y. Scaffold with tycoon data analyze <source>...` At least one source is uncovered.
 
 Silently skipped when `transformation: none` or when the manifest hasn't been compiled yet (the dbt-project and observability rows already nudge the user to compile).
 
