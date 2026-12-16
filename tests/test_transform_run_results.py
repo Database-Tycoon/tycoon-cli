@@ -1,14 +1,15 @@
 """`data transform run` records the run from dbt's run_results.json, whatever its entries hold.
 
 Each test builds a real tmp project with the shared factory and runs the real
-command in-process. dbt is a stub script that writes a given run_results.json
-and exits 0, so a test controls the file's shape. The run is read back from the
+command in-process. dbt is a stub script that writes a given run_results.json,
+or none, and exits 0, so a test controls the file's shape. The run is read back from the
 real `.tycoon/metadata.duckdb`. Nothing in tycoon is patched.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -40,7 +41,9 @@ def project(tmp_path: Path, monkeypatch) -> Path:
     bin_dir.mkdir()
     dbt = bin_dir / "dbt"
     dbt.write_text(
-        f'#!/bin/sh\nmkdir -p target\ncp "{tmp_path / "run_results.json"}" target/run_results.json\nexit 0\n'
+        "#!/bin/sh\nmkdir -p target\n"
+        f'if [ -f "{tmp_path / "run_results.json"}" ]; then cp "{tmp_path / "run_results.json"}" target/; fi\n'
+        "exit 0\n"
     )
     dbt.chmod(0o755)
     # transform prefers the dbt next to the running Python.
@@ -99,6 +102,46 @@ def test_an_entry_with_a_non_string_status_is_skipped_and_the_run_recorded(cli_r
     assert run.duration_seconds == 2.5
 
 
+def test_a_node_without_a_unique_id_still_records_the_run_quietly(cli_runner, project):
+    _dbt_writes(
+        project,
+        {
+            "metadata": {"invocation_id": "inv-null-id"},
+            "elapsed_time": 1.0,
+            "args": {},
+            "results": [{"unique_id": None, "status": "success"}],
+        },
+    )
+
+    result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+    assert result.exit_code == 0, result.output
+    assert "not recorded" not in result.output
+    assert "Could not record" not in result.output
+    [run] = _dbt_runs(project)
+    assert run.models_run == 1
+
+
+def test_odd_entries_in_a_run_dbt_identified_still_record_the_run(cli_runner, project):
+    _dbt_writes(
+        project,
+        {
+            "metadata": {"invocation_id": "inv-odd"},
+            "elapsed_time": 1.0,
+            "args": {},
+            "results": ["oops", {"unique_id": "model.fx.odd", "status": 1}],
+        },
+    )
+
+    result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+    assert result.exit_code == 0, result.output
+    assert "not recorded" not in result.output
+    assert "Could not record" not in result.output
+    [run] = _dbt_runs(project)
+    assert run.models_run == 0
+
+
 @pytest.mark.parametrize(
     ("run_results", "cause"),
     [
@@ -134,3 +177,66 @@ def test_a_dashboard_refresh_that_fails_for_another_cause_still_warns(cli_runner
     assert "not recorded" not in result.output
     [run] = _dbt_runs(project)
     assert run.models_run == 1
+
+
+def _store_is_read_only(project: Path) -> Path:
+    """Give the project a metadata store with tables, a manifest to capture and a Rill directory, then lock the store."""
+    meta = project / ".tycoon" / "metadata.duckdb"
+    with DuckDBFileBackend(meta):
+        pass
+    manifest = {"metadata": {"invocation_id": "inv-ro"}, "nodes": {}}
+    (project / "dbt" / "target").mkdir(parents=True, exist_ok=True)
+    (project / "dbt" / "target" / "manifest.json").write_text(json.dumps(manifest))
+    (project / "rill").mkdir()
+    meta.chmod(0o444)
+    return meta
+
+
+def _unwrapped(output: str) -> str:
+    """The output with all whitespace removed, so a path the terminal wrapped can be matched."""
+    return "".join(output.split())
+
+
+read_only_needs_non_root = pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can write a read-only file"
+)
+
+
+@read_only_needs_non_root
+def test_a_read_only_store_is_reported_on_one_line(cli_runner, project):
+    _dbt_writes(
+        project,
+        {
+            "metadata": {"invocation_id": "inv-ro"},
+            "elapsed_time": 1.0,
+            "args": {},
+            "results": [{"unique_id": "model.fx.a", "status": "success"}],
+        },
+    )
+    meta = _store_is_read_only(project)
+
+    result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+    meta.chmod(0o644)
+    assert result.exit_code == 0, result.output
+    output = _unwrapped(result.output)
+    assert _unwrapped(f"Warning: this run was not recorded in {meta}: IO Error:") in output
+    assert output.count("notrecorded") == 1
+    assert "Couldnotrecord" not in output
+    assert "CouldnotrefreshtheRillusagedashboards" not in output
+    assert _dbt_runs(project) == []
+
+
+@read_only_needs_non_root
+def test_a_read_only_store_is_reported_by_the_manifest_capture_when_there_is_no_run_to_record(cli_runner, project):
+    meta = _store_is_read_only(project)
+
+    result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+    meta.chmod(0o644)
+    assert result.exit_code == 0, result.output
+    output = _unwrapped(result.output)
+    assert _unwrapped(f"Could not record dbt schema changes in run history at {meta} (IOException:") in output
+    assert output.count("Couldnotrecord") == 1
+    assert "notrecorded" not in output
+    assert "CouldnotrefreshtheRillusagedashboards" not in output
