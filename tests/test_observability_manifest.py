@@ -8,12 +8,17 @@ manifest dicts, plus a round-trip through ``capture_dbt_manifest`` writing a
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import warnings
+from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
 import pytest
 
+from tycoon.core.errors import MetadataUnavailable
 from tycoon.deprecation import TycoonWarning
 from tycoon.observability import (
     capture_dbt_manifest,
@@ -23,7 +28,12 @@ from tycoon.observability import (
     export_to_parquet,
     metadata_db_path,
 )
-from tycoon.observability.dbt_capture import _diff_fingerprints, _extract_manifest_fingerprint
+from tests.fixtures.metadata_stores import v0_2_6_store
+from tycoon.observability.dbt_capture import (
+    _diff_fingerprints,
+    _extract_manifest_fingerprint,
+    is_metadata_store_failure,
+)
 
 
 def _manifest(
@@ -261,6 +271,13 @@ def _write_run_results(dbt_dir: Path) -> None:
     (target / "run_results.json").write_text(json.dumps(run_results))
 
 
+def _assert_store_unavailable(error: object) -> None:
+    """The backend could not open the file: DuckDB's IOException, carried with its own words."""
+    assert isinstance(error, MetadataUnavailable)
+    assert isinstance(error.__cause__, duckdb.IOException)
+    assert str(error) == str(error.__cause__)
+
+
 class TestSafeWrappersWarnWithTheCause:
     def test_manifest_capture_on_a_corrupt_metadata_file_warns(self, tmp_path: Path) -> None:
         meta = _corrupt_metadata_db(tmp_path)
@@ -269,11 +286,13 @@ class TestSafeWrappersWarnWithTheCause:
         (dbt_dir / "target" / "manifest.json").write_text(json.dumps(_manifest()))
 
         with pytest.warns(TycoonWarning, match=r"Could not record dbt schema changes .*IOException") as record:
-            assert isinstance(capture_dbt_manifest_safe(meta, dbt_dir), duckdb.IOException)
+            error = capture_dbt_manifest_safe(meta, dbt_dir)
 
+        _assert_store_unavailable(error)
         assert len(record) == 1
         assert str(meta) in str(record[0].message)
         assert record[0].filename == __file__
+        assert str(record[0].message).endswith(f"(IOException: {error}); the dbt command itself was not affected.")
 
     def test_run_capture_on_a_corrupt_metadata_file_warns(self, tmp_path: Path) -> None:
         meta = _corrupt_metadata_db(tmp_path)
@@ -281,10 +300,12 @@ class TestSafeWrappersWarnWithTheCause:
         _write_run_results(dbt_dir)
 
         with pytest.warns(TycoonWarning, match=r"Could not record the dbt run .*IOException") as record:
-            assert isinstance(capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0), duckdb.IOException)
+            error = capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0)
 
+        _assert_store_unavailable(error)
         assert len(record) == 1
         assert str(meta) in str(record[0].message)
+        assert str(record[0].message).endswith(f"(IOException: {error}); the dbt command itself was not affected.")
 
     def test_a_store_failure_the_caller_reported_is_returned_without_a_warning(self, tmp_path: Path) -> None:
         meta = _corrupt_metadata_db(tmp_path)
@@ -297,8 +318,10 @@ class TestSafeWrappersWarnWithTheCause:
             run_error = capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0, store_failure_reported=True)
             manifest_error = capture_dbt_manifest_safe(meta, dbt_dir, store_failure_reported=True)
 
-        assert isinstance(run_error, duckdb.IOException)
-        assert isinstance(manifest_error, duckdb.IOException)
+        _assert_store_unavailable(run_error)
+        _assert_store_unavailable(manifest_error)
+        assert is_metadata_store_failure(run_error)
+        assert is_metadata_store_failure(manifest_error)
 
     def test_a_reported_store_failure_does_not_hide_another_duckdb_error(self, tmp_path: Path) -> None:
         meta = metadata_db_path(tmp_path)
@@ -370,3 +393,114 @@ class TestManifestParquetExport:
         assert "dbt_manifest_snapshots" in exported
         assert "dbt_schema_changes" in exported
         assert exported["dbt_manifest_snapshots"].exists()
+
+
+# The statement v0.2.6's capture_dbt_manifest ran to store a snapshot.
+_V0_2_6_SNAPSHOT_INSERT = """
+            INSERT INTO dbt_manifest_snapshots
+              (invocation_id, generated_at, dbt_schema_version,
+               fingerprint_json, captured_at)
+            VALUES (?, ?, ?, ?, ?)
+            """
+
+
+def _write_v0_2_6_snapshot(meta: Path, manifest: dict, captured_at: datetime) -> None:
+    """Store ``manifest``'s snapshot as v0.2.6 did: aware times bound into naive columns."""
+    metadata = manifest["metadata"]
+    generated_at = datetime.fromisoformat(metadata["generated_at"].replace("Z", "+00:00"))
+    fingerprint = json.dumps(_extract_manifest_fingerprint(manifest), sort_keys=True)
+    with duckdb.connect(str(meta)) as con:
+        con.execute(
+            _V0_2_6_SNAPSHOT_INSERT,
+            [metadata["invocation_id"], generated_at, metadata["dbt_schema_version"], fingerprint, captured_at],
+        )
+
+
+class TestCaptureIntoAV0_2_6Store:
+    def test_the_diff_runs_against_the_snapshot_v0_2_6_stored(self, tmp_path: Path) -> None:
+        meta = v0_2_6_store(metadata_db_path(tmp_path))
+        _write_v0_2_6_snapshot(meta, _manifest(invocation_id="inv-old"), datetime(2026, 4, 19, 12, 1, tzinfo=UTC))
+        dbt_dir = tmp_path / "dbt_project"
+        (dbt_dir / "target").mkdir(parents=True)
+        retyped = _manifest(invocation_id="inv-new")
+        retyped["metadata"]["generated_at"] = "2026-04-20T12:00:00.000000Z"
+        columns = retyped["nodes"]["model.demo.stg_widgets"]["columns"]
+        columns["quantity"]["data_type"] = "BIGINT"
+        (dbt_dir / "target" / "manifest.json").write_text(json.dumps(retyped))
+
+        assert capture_dbt_manifest(meta, dbt_dir) == ("inv-new", 1)
+
+        with duckdb.connect(str(meta), read_only=True) as con:
+            changes = con.execute(
+                "SELECT invocation_id, prev_invocation_id, change_type, unique_id, column_name, old_value, new_value "
+                "FROM dbt_schema_changes"
+            ).fetchall()
+        assert changes == [
+            ("inv-new", "inv-old", "column_type_changed", "model.demo.stg_widgets", "quantity", "INTEGER", "BIGINT")
+        ]
+
+    def test_capture_into_an_open_backend_leaves_it_open(self, tmp_path: Path) -> None:
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        dbt_dir = tmp_path / "dbt_project"
+        (dbt_dir / "target").mkdir(parents=True)
+        (dbt_dir / "target" / "manifest.json").write_text(json.dumps(_manifest()))
+
+        with DuckDBFileBackend(metadata_db_path(tmp_path)) as backend:
+            assert capture_dbt_manifest(backend, dbt_dir) == ("inv-001", 0)
+            assert capture_dbt_manifest(backend, dbt_dir) is None
+            snapshot = backend.latest_manifest_snapshot(excluding="inv-other")
+
+        assert snapshot is not None
+        assert snapshot.fingerprint == _extract_manifest_fingerprint(_manifest())
+
+
+@pytest.mark.parametrize("tz", ["America/New_York", "Asia/Tokyo"])
+def test_a_captured_snapshot_stores_what_v0_2_6_stored(tmp_path: Path, tz: str) -> None:
+    """In a non-UTC zone, a snapshot's times are stored as v0.2.6's SQL stored them."""
+    script = (
+        "import json, sys\n"
+        "from datetime import UTC, datetime\n"
+        "from pathlib import Path\n"
+        "import duckdb\n"
+        "from tests.fixtures.metadata_stores import v0_2_6_store\n"
+        "from tests.test_observability_manifest import _manifest, _write_v0_2_6_snapshot\n"
+        "from tycoon.observability import capture_dbt_manifest\n"
+        "root = Path(sys.argv[1])\n"
+        "old = v0_2_6_store(root / 'old.duckdb')\n"
+        "dbt_dir = root / 'dbt_project'\n"
+        "(dbt_dir / 'target').mkdir(parents=True)\n"
+        "(dbt_dir / 'target' / 'manifest.json').write_text(json.dumps(_manifest()))\n"
+        "before = datetime.now(tz=UTC)\n"
+        "capture_dbt_manifest(root / 'new.duckdb', dbt_dir)\n"
+        "after = datetime.now(tz=UTC)\n"
+        "_write_v0_2_6_snapshot(old, _manifest(), before)\n"
+        "def rows(db):\n"
+        "    with duckdb.connect(str(db), read_only=True) as con:\n"
+        "        return con.execute(\n"
+        "            'SELECT generated_at, dbt_schema_version, fingerprint_json, captured_at::TIMESTAMPTZ '\n"
+        "            'FROM dbt_manifest_snapshots').fetchone()\n"
+        "old_row, new_row = rows(old), rows(root / 'new.duckdb')\n"
+        "print(json.dumps({\n"
+        "    'stored': [[str(v) for v in old_row[:3]], [str(v) for v in new_row[:3]]],\n"
+        "    'captured_in_window': before <= new_row[3] <= after,\n"
+        "    'old_captured_is_before': old_row[3] == before,\n"
+        "}))\n"
+    )
+    # DuckDB fixes its session time zone when the process starts, so a
+    # non-UTC zone can only be exercised from a fresh interpreter.
+    out = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        env={**os.environ, "TZ": tz},
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    result = json.loads(out.stdout)
+    old_stored, new_stored = result["stored"]
+    assert new_stored == old_stored
+    assert new_stored[0] != "2026-04-19 12:00:00"  # stored as the local wall clock, as v0.2.6 did
+    assert result["captured_in_window"] is True
+    assert result["old_captured_is_before"] is True

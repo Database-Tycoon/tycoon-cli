@@ -1,12 +1,81 @@
-"""Typed records read from the run ledger in the metadata store.
+"""Typed records written to and read from the run ledger in the metadata store.
 
-Every datetime here is aware and in UTC, whatever time zone wrote the row or
-reads it.
+Every datetime a read returns is aware and in UTC, whatever time zone wrote the
+row or reads it.
+
+The records capture writes are plain dataclasses, not validated models. They
+carry the values a dbt artifact held, as parsed, and the store converts each
+one to its column's type exactly as earlier releases did. Validating them here
+would turn a value DuckDB has always accepted, or rejected with its own error,
+into a different outcome.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime
+
 from pydantic import AwareDatetime, BaseModel
+
+
+@dataclass(frozen=True)
+class DbtNodeExecution:
+    """One node's row in a dbt invocation to be recorded (a ``dbt_nodes`` row)."""
+
+    unique_id: str
+    resource_type: str
+    status: str  # dbt's word, as it wrote it
+    execution_time_s: float | None
+    rows_affected: int | None
+    compile_time_s: float | None
+    message: str | None
+
+
+@dataclass(frozen=True)
+class DbtInvocation:
+    """One dbt invocation to be recorded (a ``dbt_runs`` row) and its nodes."""
+
+    invocation_id: str
+    command: str
+    started_at: datetime | None
+    elapsed_s: float | None
+    success: bool
+    models_ok: int
+    models_errored: int
+    tests_passed: int
+    tests_failed: int
+    dbt_version: str | None
+    target: str | None
+    nodes: tuple[DbtNodeExecution, ...]
+
+
+@dataclass(frozen=True)
+class ManifestSnapshot:
+    """The fingerprint of one dbt manifest (a ``dbt_manifest_snapshots`` row).
+
+    ``fingerprint`` maps each model, seed and snapshot's unique id to its
+    ``resource_type``, ``checksum`` and ``columns``; it is ``None`` when a
+    stored snapshot's fingerprint can't be read.
+    """
+
+    invocation_id: str
+    generated_at: datetime | None
+    dbt_schema_version: str | None
+    fingerprint: dict[str, dict] | None
+
+
+@dataclass(frozen=True)
+class SchemaChange:
+    """One difference between two manifest snapshots (a ``dbt_schema_changes`` row).
+
+    ``column_name`` is ``""`` for a change to the whole node.
+    """
+
+    change_type: str  # model_added, model_removed, sql_changed, column_added, column_removed, column_type_changed
+    unique_id: str
+    column_name: str
+    old_value: str | None
+    new_value: str | None
 
 
 class NodeStanding(BaseModel, frozen=True):

@@ -239,6 +239,18 @@ class TestSchemaOwnership:
 
         assert _tables_in(db) == _OBSERVABILITY_TABLES
 
+    def test_a_dbt_capture_into_a_new_file_creates_both_groups(self, tmp_path):
+        """Capture writes through a writable backend, so it adds the two event tables to the ten
+        run-history tables it has always created; every `data transform` writes an event to the
+        same file anyway."""
+        from tycoon.observability import capture_dbt
+
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        _write_run_results(tmp_path, "inv-1", _at(1), {"model.p.orders": "success"})
+
+        assert capture_dbt(db, tmp_path / "dbt_project") == "inv-1"
+        assert _tables_in(db) == _EVENT_TABLES | _OBSERVABILITY_TABLES
+
     def test_a_read_only_open_creates_nothing(self, tmp_path):
         from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 
@@ -315,16 +327,14 @@ class TestUpgradeFromV0_2_6:
 # ---------------------------------------------------------------------------
 
 
-def _capture_dbt_run(
+def _write_run_results(
     root: Path,
     invocation_id: str,
     started: datetime,
     statuses: dict[str, str],
     command: str = "build",
-) -> Path:
-    """Write dbt's run_results.json for one invocation and capture it, as `data transform` does."""
-    from tycoon.observability import capture_dbt, metadata_db_path
-
+) -> None:
+    """Write dbt's run_results.json for one invocation under ``root / "dbt_project"``."""
     stamp = started.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     target = root / "dbt_project" / "target"
     target.mkdir(parents=True, exist_ok=True)
@@ -343,6 +353,19 @@ def _capture_dbt_run(
         "elapsed_time": 1.0,
     }
     (target / "run_results.json").write_text(json.dumps(payload))
+
+
+def _capture_dbt_run(
+    root: Path,
+    invocation_id: str,
+    started: datetime,
+    statuses: dict[str, str],
+    command: str = "build",
+) -> Path:
+    """Write dbt's run_results.json for one invocation and capture it, as `data transform` does."""
+    from tycoon.observability import capture_dbt, metadata_db_path
+
+    _write_run_results(root, invocation_id, started, statuses, command)
     meta = metadata_db_path(root)
     assert capture_dbt(meta, root / "dbt_project", command=command) == invocation_id
     return meta
@@ -572,6 +595,200 @@ def test_dbt_reads_return_utc_instants_in_any_time_zone(tmp_path, tz):
     assert result["captured_in_window"] is True
     assert result["naive_window_is_utc"] is True
     assert result["captured_offset"] == 0
+
+
+# ---------------------------------------------------------------------------
+# dbt capture writes: record_dbt_invocation and the manifest snapshots
+# ---------------------------------------------------------------------------
+
+
+def _invocation(invocation_id: str = "inv-new", started: datetime | None = None):
+    """The invocation write_v0_2_6_run_rows stores, as a record for the backend."""
+    from tycoon.core.ledger import DbtInvocation, DbtNodeExecution
+
+    return DbtInvocation(
+        invocation_id=invocation_id,
+        command="build",
+        started_at=started or datetime(2026, 12, 1, 10, 0, tzinfo=UTC),
+        elapsed_s=2.4,
+        success=True,
+        models_ok=2,
+        models_errored=0,
+        tests_passed=1,
+        tests_failed=0,
+        dbt_version="1.9.0",
+        target="dev",
+        nodes=(
+            DbtNodeExecution("model.shop.orders", "model", "success", 1.5, 120, 0.2, "OK"),
+            DbtNodeExecution("model.shop.customers", "model", "success", 0.8, 45, 0.1, "OK"),
+            DbtNodeExecution("test.shop.not_null_orders_id", "test", "pass", 0.1, None, 0.05, None),
+        ),
+    )
+
+
+def _rows(db: Path, sql: str) -> list[tuple]:
+    with duckdb.connect(str(db), read_only=True) as con:
+        return con.execute(sql).fetchall()
+
+
+class TestRecordDbtInvocation:
+    def test_records_an_invocation_and_its_nodes_once(self, tmp_path):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        with DuckDBFileBackend(db) as backend:
+            first = backend.record_dbt_invocation(_invocation())
+            again = backend.record_dbt_invocation(_invocation())
+            (summary,) = backend.dbt_invocations()
+            results = backend.dbt_node_results("inv-new")
+
+        assert (first, again) == (True, False)
+        assert (summary.command, summary.target, summary.started_at) == (
+            "build",
+            "dev",
+            datetime(2026, 12, 1, 10, tzinfo=UTC),
+        )
+        assert [(r.unique_id, r.status) for r in results] == [
+            ("model.shop.customers", "success"),
+            ("model.shop.orders", "success"),
+            ("test.shop.not_null_orders_id", "pass"),
+        ]
+        assert _rows(db, "SELECT count(*) FROM dbt_nodes") == [(3,)]
+
+    def test_capture_into_an_open_backend_leaves_it_open(self, tmp_path):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+        from tycoon.observability import capture_dbt
+
+        _write_run_results(tmp_path, "inv-1", _at(1), {"model.p.orders": "success"})
+        with DuckDBFileBackend(tmp_path / ".tycoon" / "metadata.duckdb") as backend:
+            assert capture_dbt(backend, tmp_path / "dbt_project", command="build") == "inv-1"
+            assert capture_dbt(backend, tmp_path / "dbt_project", command="build") is None
+            assert [i.invocation_id for i in backend.dbt_invocations()] == ["inv-1"]
+
+
+class TestManifestSnapshots:
+    def _snapshot(self, invocation_id: str, generated_hour: int | None, fingerprint: dict | None):
+        from tycoon.core.ledger import ManifestSnapshot
+
+        generated_at = None if generated_hour is None else datetime(2026, 9, 1, generated_hour, tzinfo=UTC)
+        return ManifestSnapshot(invocation_id, generated_at, "v12", fingerprint)
+
+    def test_a_store_without_snapshots_has_no_latest(self, tmp_path):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        with DuckDBFileBackend(tmp_path / ".tycoon" / "metadata.duckdb") as backend:
+            assert backend.latest_manifest_snapshot(excluding="inv-1") is None
+
+    def test_records_once_and_the_newest_other_snapshot_is_latest(self, tmp_path):
+        from tycoon.core.ledger import SchemaChange
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        older = self._snapshot("inv-1", 9, {"model.p.a": {"checksum": "x"}})
+        newer = self._snapshot("inv-2", 10, {"model.p.b": {"checksum": "y"}})
+        change = SchemaChange("model_added", "model.p.b", "", None, "model")
+        with DuckDBFileBackend(db) as backend:
+            assert backend.record_manifest_snapshot(older, [], previous=None) is True
+            assert backend.record_manifest_snapshot(newer, [change], previous="inv-1") is True
+            assert backend.record_manifest_snapshot(newer, [change], previous="inv-1") is False
+            latest = backend.latest_manifest_snapshot(excluding="inv-3")
+            latest_but_newest = backend.latest_manifest_snapshot(excluding="inv-2")
+
+        assert latest == newer
+        assert latest_but_newest == older
+        assert _rows(
+            db, "SELECT invocation_id, prev_invocation_id, change_type, unique_id, column_name FROM dbt_schema_changes"
+        ) == [("inv-2", "inv-1", "model_added", "model.p.b", "")]
+
+    def test_an_unreadable_fingerprint_reads_as_none(self, tmp_path):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        with DuckDBFileBackend(db) as backend:
+            backend.record_manifest_snapshot(self._snapshot("inv-1", 9, {}), [], previous=None)
+        with duckdb.connect(str(db)) as con:
+            con.execute("UPDATE dbt_manifest_snapshots SET fingerprint_json = '{not json'")
+
+        with DuckDBFileBackend(db, read_only=True) as backend:
+            latest = backend.latest_manifest_snapshot(excluding="inv-2")
+
+        assert latest is not None
+        assert (latest.invocation_id, latest.fingerprint) == ("inv-1", None)
+
+
+class TestDbtCaptureIntoAV0_2_6Store:
+    def test_a_recorded_invocation_is_skipped_and_a_new_one_added(self, tmp_path):
+        """A user upgrading from v0.2.6 keeps their dbt history, and a re-capture adds nothing."""
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+        from tycoon.observability import capture_dbt
+
+        db = v0_2_6_store(tmp_path / ".tycoon" / "metadata.duckdb")
+        write_v0_2_6_run_rows(db, invocation_id="inv-old")
+        before = _schema_of(db)
+        old_rows = _rows(db, "SELECT * FROM dbt_runs"), _rows(db, "SELECT * FROM dbt_nodes ORDER BY ALL")
+
+        _write_run_results(tmp_path, "inv-old", _at(1), {"model.shop.orders": "error"})
+        assert capture_dbt(db, tmp_path / "dbt_project") is None
+        assert (_rows(db, "SELECT * FROM dbt_runs"), _rows(db, "SELECT * FROM dbt_nodes ORDER BY ALL")) == old_rows
+
+        _write_run_results(tmp_path, "inv-new", datetime(2026, 12, 2, 10, tzinfo=UTC), {"model.shop.orders": "error"})
+        assert capture_dbt(db, tmp_path / "dbt_project") == "inv-new"
+
+        with DuckDBFileBackend(db, read_only=True) as backend:
+            assert [i.invocation_id for i in backend.dbt_invocations()] == ["inv-new", "inv-old"]
+            assert backend.dbt_node_standings(["model.shop.orders"])["model.shop.orders"].latest_status == "error"
+        assert _schema_of(db) == before
+
+
+@pytest.mark.parametrize("tz", ["America/New_York", "Asia/Tokyo"])
+def test_a_recorded_invocation_stores_what_v0_2_6_stored(tmp_path, tz):
+    """In a non-UTC zone, the backend writes the same dbt_runs and dbt_nodes values as v0.2.6's SQL."""
+    script = (
+        "import json, sys\n"
+        "from datetime import UTC, datetime\n"
+        "from pathlib import Path\n"
+        "import duckdb\n"
+        "from tests.fixtures.metadata_stores import v0_2_6_store, write_v0_2_6_run_rows\n"
+        "from tests.test_metadata_contract import _invocation\n"
+        "from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend\n"
+        "root = Path(sys.argv[1])\n"
+        "old = v0_2_6_store(root / 'old.duckdb')\n"
+        "write_v0_2_6_run_rows(old, invocation_id='inv-new')\n"
+        "new = root / 'new.duckdb'\n"
+        "before = datetime.now(tz=UTC)\n"
+        "with DuckDBFileBackend(new) as backend:\n"
+        "    backend.record_dbt_invocation(_invocation())\n"
+        "after = datetime.now(tz=UTC)\n"
+        "def rows(db, sql):\n"
+        "    with duckdb.connect(str(db), read_only=True) as con:\n"
+        "        return [[str(v) for v in row] for row in con.execute(sql).fetchall()]\n"
+        "runs = 'SELECT * EXCLUDE (captured_at) FROM dbt_runs'\n"
+        "nodes = 'SELECT * FROM dbt_nodes ORDER BY node_name'\n"
+        "(captured,) = duckdb.connect(str(new), read_only=True).execute(\n"
+        "    'SELECT captured_at::TIMESTAMPTZ FROM dbt_runs').fetchone()\n"
+        "print(json.dumps({\n"
+        "    'runs': [rows(old, runs), rows(new, runs)],\n"
+        "    'nodes': [rows(old, nodes), rows(new, nodes)],\n"
+        "    'captured_in_window': before <= captured <= after,\n"
+        "}))\n"
+    )
+    # DuckDB fixes its session time zone when the process starts, so a
+    # non-UTC zone can only be exercised from a fresh interpreter.
+    out = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        env={**os.environ, "TZ": tz},
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    result = json.loads(out.stdout)
+    old_runs, new_runs = result["runs"]
+    assert new_runs == old_runs
+    assert new_runs[0][2] != "2026-12-01 10:00:00"  # stored as the local wall clock, as v0.2.6 did
+    assert result["nodes"][1] == result["nodes"][0]
+    assert result["captured_in_window"] is True
 
 
 # ---------------------------------------------------------------------------
