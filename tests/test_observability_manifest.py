@@ -8,13 +8,17 @@ manifest dicts, plus a round-trip through ``capture_dbt_manifest`` writing a
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 
 import duckdb
+import pytest
 
+from tycoon.deprecation import TycoonWarning
 from tycoon.observability import (
     capture_dbt_manifest,
     capture_dbt_manifest_safe,
+    capture_dbt_safe,
     ensure_schema,
     export_to_parquet,
     metadata_db_path,
@@ -230,15 +234,129 @@ class TestCaptureDbtManifestRoundTrip:
         dbt_dir.mkdir()
         assert capture_dbt_manifest(meta, dbt_dir) is None
 
-    def test_safe_wrapper_swallows_exceptions(self, tmp_path: Path) -> None:
+    def test_safe_wrapper_skips_an_invalid_manifest_silently(self, tmp_path: Path) -> None:
         meta = metadata_db_path(tmp_path)
         ensure_schema(meta)
-        # Passing a path with a bogus manifest shouldn't raise.
         dbt_dir = tmp_path / "dbt_project"
         target = dbt_dir / "target"
         target.mkdir(parents=True)
         (target / "manifest.json").write_text("{not valid json")
-        capture_dbt_manifest_safe(meta, dbt_dir)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert capture_dbt_manifest_safe(meta, dbt_dir) is None
+
+
+def _corrupt_metadata_db(project_root: Path) -> Path:
+    meta = metadata_db_path(project_root)
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    meta.write_bytes(b"this is not a duckdb file\n" * 64)
+    return meta
+
+
+def _write_run_results(dbt_dir: Path) -> None:
+    target = dbt_dir / "target"
+    target.mkdir(parents=True, exist_ok=True)
+    run_results = {"metadata": {"invocation_id": "inv-run-001"}, "args": {"which": "build"}, "results": []}
+    (target / "run_results.json").write_text(json.dumps(run_results))
+
+
+class TestSafeWrappersWarnWithTheCause:
+    def test_manifest_capture_on_a_corrupt_metadata_file_warns(self, tmp_path: Path) -> None:
+        meta = _corrupt_metadata_db(tmp_path)
+        dbt_dir = tmp_path / "dbt_project"
+        (dbt_dir / "target").mkdir(parents=True)
+        (dbt_dir / "target" / "manifest.json").write_text(json.dumps(_manifest()))
+
+        with pytest.warns(TycoonWarning, match=r"Could not record dbt schema changes .*IOException") as record:
+            assert isinstance(capture_dbt_manifest_safe(meta, dbt_dir), duckdb.IOException)
+
+        assert len(record) == 1
+        assert str(meta) in str(record[0].message)
+        assert record[0].filename == __file__
+
+    def test_run_capture_on_a_corrupt_metadata_file_warns(self, tmp_path: Path) -> None:
+        meta = _corrupt_metadata_db(tmp_path)
+        dbt_dir = tmp_path / "dbt_project"
+        _write_run_results(dbt_dir)
+
+        with pytest.warns(TycoonWarning, match=r"Could not record the dbt run .*IOException") as record:
+            assert isinstance(capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0), duckdb.IOException)
+
+        assert len(record) == 1
+        assert str(meta) in str(record[0].message)
+
+    def test_a_store_failure_the_caller_reported_is_returned_without_a_warning(self, tmp_path: Path) -> None:
+        meta = _corrupt_metadata_db(tmp_path)
+        dbt_dir = tmp_path / "dbt_project"
+        _write_run_results(dbt_dir)
+        (dbt_dir / "target" / "manifest.json").write_text(json.dumps(_manifest()))
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            run_error = capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0, store_failure_reported=True)
+            manifest_error = capture_dbt_manifest_safe(meta, dbt_dir, store_failure_reported=True)
+
+        assert isinstance(run_error, duckdb.IOException)
+        assert isinstance(manifest_error, duckdb.IOException)
+
+    def test_a_reported_store_failure_does_not_hide_another_duckdb_error(self, tmp_path: Path) -> None:
+        meta = metadata_db_path(tmp_path)
+        dbt_dir = tmp_path / "dbt_project"
+        (dbt_dir / "target").mkdir(parents=True)
+        run_results = {"metadata": {"invocation_id": "inv-bad-elapsed"}, "elapsed_time": "abc", "results": []}
+        (dbt_dir / "target" / "run_results.json").write_text(json.dumps(run_results))
+
+        with pytest.warns(TycoonWarning, match=r"Could not record the dbt run .*ConversionException"):
+            error = capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0, store_failure_reported=True)
+
+        assert isinstance(error, duckdb.ConversionException)
+
+    def test_a_manifest_whose_nodes_are_a_list_is_skipped_silently(self, tmp_path: Path) -> None:
+        meta = metadata_db_path(tmp_path)
+        ensure_schema(meta)
+        dbt_dir = tmp_path / "dbt_project"
+        (dbt_dir / "target").mkdir(parents=True)
+        manifest = {"metadata": {"invocation_id": "inv-list-nodes"}, "nodes": ["model.demo.a"]}
+        (dbt_dir / "target" / "manifest.json").write_text(json.dumps(manifest))
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert capture_dbt_manifest_safe(meta, dbt_dir) is None
+
+        con = duckdb.connect(str(meta), read_only=True)
+        try:
+            assert con.execute("SELECT count(*) FROM dbt_manifest_snapshots").fetchone() == (0,)
+        finally:
+            con.close()
+
+    def test_missing_artifacts_stay_silent(self, tmp_path: Path) -> None:
+        meta = _corrupt_metadata_db(tmp_path)
+        dbt_dir = tmp_path / "dbt_project"
+        dbt_dir.mkdir()
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0)
+            capture_dbt_manifest_safe(meta, dbt_dir)
+
+    def test_healthy_capture_stays_silent(self, tmp_path: Path) -> None:
+        meta = metadata_db_path(tmp_path)
+        dbt_dir = tmp_path / "dbt_project"
+        _write_run_results(dbt_dir)
+        (dbt_dir / "target" / "manifest.json").write_text(json.dumps(_manifest()))
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            capture_dbt_safe(meta, dbt_dir, command="build", exit_code=0)
+            capture_dbt_manifest_safe(meta, dbt_dir)
+
+        con = duckdb.connect(str(meta), read_only=True)
+        try:
+            assert con.execute("SELECT invocation_id FROM dbt_runs").fetchall() == [("inv-run-001",)]
+            assert con.execute("SELECT invocation_id FROM dbt_manifest_snapshots").fetchall() == [("inv-001",)]
+        finally:
+            con.close()
 
 
 class TestManifestParquetExport:

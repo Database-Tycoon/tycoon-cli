@@ -26,6 +26,7 @@ from tycoon.deprecation import TycoonWarning
 from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 from tycoon.motherduck import has_motherduck_token, missing_token_message
 from tycoon.observability import FRESHNESS_LOG_DIR, freshness_event, metadata_db_path, read_freshness_artifacts
+from tycoon.observability.dbt_capture import is_metadata_store_failure
 from tycoon.scaffolding.osi_generator import scaffold_osi
 from tycoon.utils.console import console, err_console, error, header, info, next_steps, success, warn
 
@@ -169,8 +170,9 @@ def _capture_dbt_and_refresh_safe(
 
     DuckDB and file errors, and a run_results.json that is unreadable or not shaped like
     dbt's, are reported on stderr and leave dbt's exit code alone; anything else propagates.
-    A metadata store that cannot be opened or written is reported once, by the run-history
-    line: a DuckDB error from the dashboard refresh in the same call is not reported again.
+    A metadata store that cannot be opened or written is reported once: by the run-history
+    line when there is a run to record, otherwise by the manifest capture. The dbt captures
+    and the dashboard refresh that follow do not report it again.
 
     ``exit_code`` is dbt's own; ``None`` means the caller doesn't know it, and
     the run's outcome is then read from the node statuses alone. A failed run
@@ -184,23 +186,6 @@ def _capture_dbt_and_refresh_safe(
         fresh = False
 
     meta = metadata_db_path(config.root)
-    refresh_error: duckdb.Error | OSError | None = None
-    try:
-        from tycoon.observability import capture_dbt_manifest_safe, capture_dbt_safe
-        from tycoon.scaffolding.rill_generator import refresh_usage_dashboards
-
-        # The *_safe captures never raise, so only the refresh can reach the handler below.
-
-        # A stale run_results.json belongs to an earlier invocation, which may
-        # never have gone through tycoon; recording it here would file it as
-        # this command's run, with this run's outcome lost.
-        if fresh:
-            capture_dbt_safe(meta, config.dbt_project_dir, command=dbt_cmd, exit_code=exit_code)
-        capture_dbt_manifest_safe(meta, config.dbt_project_dir)
-        refresh_usage_dashboards(project_root=config.root, rill_dir=config.rill_dir)
-    except (duckdb.Error, OSError) as exc:
-        refresh_error = exc
-
     store_error = _record_dbt_run(
         dbt_cmd,
         metadata_path=meta,
@@ -210,7 +195,40 @@ def _capture_dbt_and_refresh_safe(
         target=target,
         output_tail=output_tail,
     )
-    same_cause = isinstance(refresh_error, duckdb.Error) and isinstance(store_error, (duckdb.Error, OSError))
+    # The first step to report a metadata store it cannot open or write is the only one to
+    # say so. The run-history line goes first; when dbt exited 0 without writing
+    # run_results.json there is no run to record, and a capture reports it instead.
+    store_failure_reported = is_metadata_store_failure(store_error)
+
+    refresh_error: duckdb.Error | OSError | None = None
+    try:
+        from tycoon.observability import capture_dbt_manifest_safe, capture_dbt_safe
+        from tycoon.scaffolding.rill_generator import refresh_usage_dashboards
+
+        # The captures warn about their own DuckDB, file and value errors, so only the
+        # refresh's reach the handler below; any other error from either propagates.
+
+        # A stale run_results.json belongs to an earlier invocation, which may
+        # never have gone through tycoon; recording it here would file it as
+        # this command's run, with this run's outcome lost.
+        if fresh:
+            capture_error = capture_dbt_safe(
+                meta,
+                config.dbt_project_dir,
+                command=dbt_cmd,
+                exit_code=exit_code,
+                store_failure_reported=store_failure_reported,
+            )
+            store_failure_reported = store_failure_reported or is_metadata_store_failure(capture_error)
+        capture_error = capture_dbt_manifest_safe(
+            meta, config.dbt_project_dir, store_failure_reported=store_failure_reported
+        )
+        store_failure_reported = store_failure_reported or is_metadata_store_failure(capture_error)
+        refresh_usage_dashboards(project_root=config.root, rill_dir=config.rill_dir)
+    except (duckdb.Error, OSError) as exc:
+        refresh_error = exc
+
+    same_cause = isinstance(refresh_error, duckdb.IOException) and store_failure_reported
     if refresh_error is not None and not same_cause:
         warnings.warn(
             f"Could not refresh the Rill usage dashboards ({type(refresh_error).__name__}: {refresh_error}).",
