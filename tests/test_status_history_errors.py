@@ -8,6 +8,8 @@ truncated copy or a bad sync.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -91,3 +93,32 @@ def test_metadata_from_before_the_events_table_is_not_an_error(project: Path, cl
 
     assert result.exit_code == 0, result.output
     assert result.stderr == ""
+
+
+def test_a_project_with_no_run_history_shows_none_and_creates_no_store(project: Path, cli_runner) -> None:
+    result = cli_runner.invoke(app, ["data", "status"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    assert "last build never" in result.stdout
+    assert not metadata_db_path(project).parent.exists()
+
+
+def test_a_store_locked_by_another_process_warns_once(project: Path, cli_runner) -> None:
+    meta = metadata_db_path(project)
+    ensure_schema(meta)
+    hold_lock = "import sys, duckdb\ncon = duckdb.connect(sys.argv[1])\nprint('locked', flush=True)\nsys.stdin.read()\n"
+    with subprocess.Popen(
+        [sys.executable, "-c", hold_lock, str(meta)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as holder:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "locked"
+        result = cli_runner.invoke(app, ["data", "status"])
+        holder.communicate("")
+
+    assert result.exit_code == 0, result.output
+    warns = _warn_lines(result.stderr)
+    assert len(warns) == 1, warns
+    assert warns[0].startswith("WARN Run history could not be read: IOException")
+    assert "lock" in warns[0]
+    assert "shop" in result.stdout
+    assert "last build never" in result.stdout
