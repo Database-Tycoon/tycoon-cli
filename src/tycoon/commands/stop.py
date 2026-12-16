@@ -10,6 +10,7 @@ from rich.markup import escape
 
 from tycoon.constants import PORTS
 from tycoon.utils.console import error, info, success, warn
+from tycoon.utils.process import PortLookupError, listening_pids
 
 _SERVER_NAMES = ["rill", "quack"]
 _SERVER_PORTS = {name: PORTS[name] for name in _SERVER_NAMES}
@@ -64,14 +65,20 @@ def _stop_via_ports(targets: list[str], *, force: bool) -> bool:
     Without a PID file, tycoon can't tell its own servers from another
     project's Rill or an unrelated program on the same port, so it lists them
     and stops them only with ``--force``. Returns False when it left a
-    listener running for that reason.
+    listener running for that reason, or when it could not look up the
+    listeners at all.
     """
     found: list[tuple[str, int, int]] = []
     for name in targets:
         port = _SERVER_PORTS.get(name)
         if port is None:
             continue
-        pids = _listening_pids(port)
+        try:
+            pids = listening_pids(port)
+        except PortLookupError as exc:
+            error(f"{name}: could not check what is listening on port {port} ({escape(str(exc))}).")
+            error("Nothing was stopped. Install lsof, or stop the servers by hand.")
+            return False
         if not pids:
             info(f"{name}: nothing listening on port {port}")
         found.extend((name, port, pid) for pid in pids)
@@ -90,25 +97,6 @@ def _stop_via_ports(targets: list[str], *, force: bool) -> bool:
         info(f"  {name} port {port}: PID {pid} {escape(_command_of(pid))}")
     error("Nothing was stopped. Rerun with --force to stop them.")
     return False
-
-
-def _listening_pids(port: int) -> list[int]:
-    """PIDs with a TCP socket listening on *port*, not clients connected to it."""
-    import subprocess
-
-    try:
-        result = subprocess.run(
-            ["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
-            capture_output=True,
-            text=True,
-        )
-    except OSError:
-        return []
-    pids: list[int] = []
-    for line in result.stdout.split():
-        if line.isdigit() and int(line) not in pids:
-            pids.append(int(line))
-    return pids
 
 
 def _command_of(pid: int) -> str:

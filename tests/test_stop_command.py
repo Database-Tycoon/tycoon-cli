@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from tycoon.cli import app
 from tycoon.commands import stop
+from tycoon.utils import process
 
 _YML = "name: t\nversion: 0.1.0\ndatabase:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\nsources: {}\n"
 
@@ -34,7 +35,7 @@ def killed(monkeypatch):
 
 
 def test_lists_listeners_and_stops_nothing_without_force(project, killed, monkeypatch):
-    monkeypatch.setattr(stop, "_listening_pids", lambda port: [4242] if port == stop._SERVER_PORTS["rill"] else [])
+    monkeypatch.setattr(stop, "listening_pids", lambda port: [4242] if port == stop._SERVER_PORTS["rill"] else [])
 
     result = CliRunner().invoke(app, ["stop"])
 
@@ -46,7 +47,7 @@ def test_lists_listeners_and_stops_nothing_without_force(project, killed, monkey
 
 
 def test_force_stops_the_listeners(project, killed, monkeypatch):
-    monkeypatch.setattr(stop, "_listening_pids", lambda port: [4242] if port == stop._SERVER_PORTS["rill"] else [])
+    monkeypatch.setattr(stop, "listening_pids", lambda port: [4242] if port == stop._SERVER_PORTS["rill"] else [])
 
     result = CliRunner().invoke(app, ["stop", "--force"])
 
@@ -55,13 +56,36 @@ def test_force_stops_the_listeners(project, killed, monkeypatch):
 
 
 def test_nothing_listening_is_not_an_error(project, killed, monkeypatch):
-    monkeypatch.setattr(stop, "_listening_pids", lambda port: [])
+    monkeypatch.setattr(stop, "listening_pids", lambda port: [])
 
     result = CliRunner().invoke(app, ["stop"])
 
     assert result.exit_code == 0, result.output
     assert killed == []
     assert "Nothing to stop" in result.output
+
+
+@pytest.mark.parametrize("args", [[], ["--force"]])
+def test_failed_lookup_is_an_error(project, killed, monkeypatch, args):
+    def no_lsof(*_a, **_kw):
+        raise FileNotFoundError(2, "No such file or directory", "lsof")
+
+    monkeypatch.setattr(process.subprocess, "run", no_lsof)
+
+    result = CliRunner().invoke(app, ["stop", *args])
+
+    assert result.exit_code == 1, result.output
+    assert killed == []
+    assert "could not check what is listening" in result.output
+    assert "Nothing was stopped" in result.output
+
+
+def test_lsof_error_exit_is_a_failed_lookup(monkeypatch):
+    failed = subprocess.CompletedProcess(args=["lsof"], returncode=2, stdout="", stderr="lsof: bad option")
+    monkeypatch.setattr(process.subprocess, "run", lambda *_a, **_kw: failed)
+
+    with pytest.raises(process.PortLookupError, match="bad option"):
+        process.listening_pids(9009)
 
 
 def test_pid_file_path_needs_no_force(project, killed):
