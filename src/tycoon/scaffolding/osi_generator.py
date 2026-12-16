@@ -148,11 +148,10 @@ def scaffold_osi(
             warnings=[f"Warehouse not found at {warehouse_db}. Run `tycoon data transform run` first."],
         )
 
-    mart_set, discovery_warnings = _resolve_marts_from_manifest(dbt_project_dir)
+    manifest = load_manifest(dbt_project_dir) if dbt_project_dir is not None else None
+    mart_set, discovery_warnings = _resolve_marts_from_manifest(dbt_project_dir, manifest)
     try:
-        datasets, ds_warnings = _build_datasets(
-            warehouse_db, mart_set=mart_set, model_docs=_load_model_docs(dbt_project_dir)
-        )
+        datasets, ds_warnings = _build_datasets(warehouse_db, mart_set=mart_set, model_docs=_load_model_docs(manifest))
     except WarehouseOpenError as exc:
         outcome = "was left as it was" if out_path.exists() else "was not written"
         return ScaffoldResult(out_path=out_path, error=f"{exc}. {out_path} {outcome}.")
@@ -232,6 +231,7 @@ def has_sentinel(path: Path) -> bool:
 
 def _resolve_marts_from_manifest(
     dbt_project_dir: Path | None,
+    manifest: dict[str, Any] | None,
 ) -> tuple[set[tuple[str, str]] | None, list[str]]:
     """Build the ``(schema, name)`` mart set from a dbt manifest, if available.
 
@@ -242,7 +242,6 @@ def _resolve_marts_from_manifest(
     if dbt_project_dir is None:
         return None, []
 
-    manifest = load_manifest(dbt_project_dir)
     if manifest is None:
         return None, [
             f"No dbt manifest at {dbt_project_dir}/target/manifest.json — "
@@ -267,13 +266,13 @@ def _non_empty_text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _load_model_docs(dbt_project_dir: Path | None) -> dict[tuple[str, str], _ModelDocs]:
+def _load_model_docs(manifest: dict[str, Any] | None) -> dict[tuple[str, str], _ModelDocs]:
     """Map ``(schema, name)`` to the descriptions in the dbt manifest.
 
-    Empty when there is no ``dbt_project_dir`` or no readable manifest, and
-    blank descriptions are left out, so those datasets are emitted unchanged.
+    Empty when there is no readable manifest, and blank descriptions are left
+    out, so those datasets are emitted unchanged. Column names are lowercased
+    because DuckDB matches them case-insensitively.
     """
-    manifest = load_manifest(dbt_project_dir) if dbt_project_dir is not None else None
     nodes = manifest.get("nodes") if isinstance(manifest, dict) else None
     if not isinstance(nodes, dict):
         return {}
@@ -287,7 +286,7 @@ def _load_model_docs(dbt_project_dir: Path | None) -> dict[tuple[str, str], _Mod
         for key, column in raw_columns.items() if isinstance(raw_columns, dict) else ():
             text = _non_empty_text(column.get("description")) if isinstance(column, dict) else ""
             if text:
-                columns[str(column.get("name") or key)] = text
+                columns[str(column.get("name") or key).lower()] = text
         description = _non_empty_text(node.get("description"))
         if description or columns:
             docs[(node.get("schema") or "main", node["name"])] = _ModelDocs(description, columns)
@@ -388,8 +387,8 @@ def _build_dataset_entry(
     fields_out: list[dict[str, Any]] = []
     for col_name, data_type in cols:
         field_entry = _build_field_entry(col_name, data_type)
-        if col_name in docs.columns:
-            field_entry["description"] = docs.columns[col_name]
+        if col_name.lower() in docs.columns:
+            field_entry["description"] = docs.columns[col_name.lower()]
         fields_out.append(field_entry)
 
     primary_key = _guess_primary_key(table, cols)

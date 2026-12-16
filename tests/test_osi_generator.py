@@ -916,3 +916,37 @@ class TestDbtDescriptions:
 
         assert "description" not in doc["datasets"][0]
         assert all("description" not in f for f in doc["datasets"][0]["fields"])
+
+    def test_column_names_match_case_insensitively(self, tmp_path: Path) -> None:
+        db = tmp_path / "wh.duckdb"
+        con = duckdb.connect(str(db))
+        con.execute("CREATE SCHEMA mart")
+        con.execute('CREATE TABLE mart.mart__orders ("OrderID" INTEGER, status VARCHAR)')
+        con.close()
+        nodes = self._orders_node(columns={"orderid": {"name": "orderid", "description": "Order identifier."}})
+
+        _, doc = self._scaffold(db, tmp_path, nodes)
+
+        fields = {f["name"]: f for f in doc["datasets"][0]["fields"]}
+        assert fields["OrderID"]["description"] == "Order identifier."
+
+    def test_manifest_without_descriptions_leaves_the_file_byte_identical(self, orders_warehouse, tmp_path) -> None:
+        undocumented = self._orders_node(description="", columns={"id": {"name": "id"}})
+        out, _ = self._scaffold(orders_warehouse, tmp_path, undocumented)
+
+        # The same manifest with no description keys at all.
+        stripped = self._orders_node()
+        for node in stripped.values():
+            node.pop("description")
+            node["columns"] = {}
+        _write_manifest(tmp_path / "dbt", stripped)
+        baseline_plain = tmp_path / "baseline_plain.yaml"
+        scaffold_osi(
+            warehouse_db=orders_warehouse,
+            out_path=baseline_plain,
+            project_name="demo",
+            dbt_project_dir=tmp_path / "dbt",
+        )
+
+        assert out.read_bytes() == baseline_plain.read_bytes()
+        assert "description:" not in out.read_text().split("datasets:", 1)[1]
