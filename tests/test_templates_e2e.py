@@ -135,6 +135,11 @@ def test_csv_import_e2e(cli_runner, tmp_path, monkeypatch):
     warehouse_db = project / "data" / "files_warehouse.duckdb"
     assert warehouse_db.exists(), "warehouse db was not created"
 
+    # stg_widgets reads source('files', 'files') without naming files in the model.
+    result = cli_runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0, result.output
+    assert "Layer coverage: every source (1) has at least one staging model." in result.output
+
     con = duckdb.connect(str(warehouse_db), read_only=True)
     try:
         row = con.execute("SELECT count(*) FROM main.stg_widgets").fetchone()
