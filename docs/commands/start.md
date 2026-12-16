@@ -56,9 +56,9 @@ Options:
   --force           With no PID file, also stop whatever is listening on the servers' ports.
 ```
 
-Sends SIGTERM to every PID that `tycoon start` recorded in `.tycoon/run/pids.json` and waits for clean shutdown.
+Sends SIGTERM to every PID that `tycoon start` recorded in `.tycoon/run/pids.json` and waits for clean shutdown. Naming a service stops only that one; the other entries stay in the file, so a later `tycoon stop` still finds them.
 
-Without that file, tycoon can't tell its own servers from another project's Rill or an unrelated program on port 9009 or 9494. It lists what is listening on those ports, stops nothing, and exits 1. Rerun with `--force` to stop them.
+Without that file, tycoon can't tell its own servers from another project's Rill or an unrelated program on port 9009 or 9494. It lists what is listening on those ports, stops nothing, and exits 1. Rerun with `--force` to stop them. If tycoon can't check the ports at all, for example because `lsof` is not installed, it stops nothing and exits 1, with or without `--force`.
 
 ```bash
 tycoon stop                  # all services
