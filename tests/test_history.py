@@ -980,15 +980,34 @@ class TestHistoryOnAV0_2_6Store:
         assert "games" in result.stdout
 
     def test_missing_store_names_the_same_path_for_list_and_show(self, history_project, cli_runner):
+        """Adds to the missing-store test above: `show` too, the path printed, and that nothing is created."""
         for args in (["data", "history"], ["data", "history", "show", "abc"]):
             result = cli_runner.invoke(app, args)
             assert result.exit_code == 0, result.stdout
             assert "No run history yet" in result.stdout
-            assert ".tycoon/metadata.duckdb" in result.stdout.replace("\n", "")
+            assert Path(".tycoon", "metadata.duckdb").as_posix() in result.stdout.replace("\n", "").replace("\\", "/")
         assert not (history_project / ".tycoon" / "metadata.duckdb").exists()
 
     def test_flag_typo_fails_even_with_no_store_yet(self, history_project, cli_runner):
+        """A bad flag is reported as such, not hidden behind the "No run history yet" exit 0."""
         result = cli_runner.invoke(app, ["data", "history", "--layer", "nonsense"])
         assert result.exit_code == 1
         assert "Invalid --layer" in result.output
+        assert "No run history yet" not in result.output
+
+    @pytest.mark.parametrize(
+        ("args", "warning", "exit_code"),
+        [
+            (["data", "history"], "could not read run history", 0),
+            (["data", "history", "show", "abc"], "could not read run detail", 1),
+        ],
+    )
+    def test_unreadable_store_warns_instead_of_crashing(self, history_project, cli_runner, args, warning, exit_code):
+        """A store that exists but isn't a database is reported as a warning, not a traceback."""
+        store = history_project / ".tycoon" / "metadata.duckdb"
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_bytes(b"this is not a duckdb file" * 100)
+        result = cli_runner.invoke(app, args)
+        assert result.exit_code == exit_code, result.output
+        assert warning in result.output
         assert "No run history yet" not in result.output
