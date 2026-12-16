@@ -71,19 +71,43 @@ def _tighten_permissions(path: Path) -> None:
         pass  # Best-effort on filesystems without POSIX modes.
 
 
+def _read_secrets(path: Path) -> dict | None:
+    """Parse ``secrets.yml`` into a dict, or None if it isn't valid YAML.
+
+    Raises QuackTokenError when the file isn't UTF-8 text or its top level
+    isn't a mapping, so `tycoon start` reports it instead of a traceback.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise QuackTokenError(f"{path} is not UTF-8 text. Fix or delete that file and rerun `tycoon start`.") from None
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise QuackTokenError(
+            f"{path} should hold a YAML mapping such as 'quack: {{token: ...}}', but it holds "
+            f"a {type(data).__name__}. Fix or delete that file and rerun `tycoon start`."
+        )
+    return data
+
+
 def load_token(project_root: Path) -> str | None:
     """Return the persisted Quack token, or None if not set up yet.
 
     Raises QuackTokenError if a token is present but malformed — it would be
-    interpolated into SQL string literals, so it must never be used.
+    interpolated into SQL string literals, so it must never be used. Also
+    raises it when the file isn't UTF-8 text or doesn't hold a YAML mapping.
     """
     path = secrets_path(project_root)
     if not path.exists():
         return None
     _tighten_permissions(path)
-    try:
-        data = yaml.safe_load(path.read_text()) or {}
-    except yaml.YAMLError:
+    data = _read_secrets(path)
+    if data is None:
         return None
     quack = data.get("quack")
     if not isinstance(quack, dict):
@@ -122,11 +146,18 @@ def ensure_token(project_root: Path) -> str:
 
     data: dict = {}
     if path.exists():
-        try:
-            data = yaml.safe_load(path.read_text()) or {}
-        except yaml.YAMLError:
-            data = {}
-    data.setdefault("quack", {})["token"] = token
+        parsed = _read_secrets(path)
+        if parsed is None:
+            # Rewriting would drop everything else in the file, so stop here.
+            raise QuackTokenError(
+                f"{path} is not valid YAML, so tycoon can't add a Quack token to it "
+                "without losing its contents. Fix or delete that file and rerun `tycoon start`."
+            )
+        data = parsed
+    if not isinstance(data.get("quack"), dict):
+        # A bare `quack:` line (None) or any other non-mapping value.
+        data["quack"] = {}
+    data["quack"]["token"] = token
     # Owner-only *before* the token lands on disk: with default modes (0644)
     # any other local user could read it and connect to the served warehouse.
     try:

@@ -51,6 +51,60 @@ class TestTokenLifecycle:
         assert data["other"] == {"k": "v"}
         assert data["quack"]["token"]
 
+    @pytest.mark.parametrize("entry", ["quack:\n", "quack: oops\n", "quack: [a, b]\n"])
+    def test_ensure_replaces_a_non_mapping_quack_entry(self, tmp_path, entry):
+        path = quack.secrets_path(tmp_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("other: {k: v}\n" + entry)
+        token = quack.ensure_token(tmp_path)
+        assert quack.load_token(tmp_path) == token
+        assert yaml.safe_load(path.read_text())["other"] == {"k": "v"}
+
+
+# ---------------------------------------------------------------------------
+# Unreadable secrets.yml shapes (#157): a clean QuackTokenError, no traceback
+# ---------------------------------------------------------------------------
+
+
+class TestUnreadableSecrets:
+    def _write(self, tmp_path, content: bytes):
+        path = quack.secrets_path(tmp_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    @pytest.mark.parametrize(
+        ("content", "message"),
+        [
+            (b"- quack\n- token\n", "should hold a YAML mapping"),
+            (b"just a string\n", "should hold a YAML mapping"),
+            (b"quack:\n  token: \xff\xfe\n", "is not UTF-8 text"),
+        ],
+    )
+    def test_load_and_ensure_raise(self, tmp_path, content, message):
+        path = self._write(tmp_path, content)
+        with pytest.raises(quack.QuackTokenError, match=message):
+            quack.load_token(tmp_path)
+        with pytest.raises(quack.QuackTokenError, match=message):
+            quack.ensure_token(tmp_path)
+        assert path.read_bytes() == content  # left for the user to fix
+
+    def test_empty_file_gets_a_token(self, tmp_path):
+        self._write(tmp_path, b"")
+        assert quack.load_token(tmp_path) is None
+        token = quack.ensure_token(tmp_path)
+        assert quack.load_token(tmp_path) == token
+
+    def test_invalid_yaml_is_not_overwritten(self, tmp_path):
+        # Reading treats it as "no token", so `tycoon data query` keeps working
+        # in file mode, but writing a token would discard the file's contents.
+        content = b"other: [unclosed\n"
+        path = self._write(tmp_path, content)
+        assert quack.load_token(tmp_path) is None
+        with pytest.raises(quack.QuackTokenError, match="is not valid YAML"):
+            quack.ensure_token(tmp_path)
+        assert path.read_bytes() == content
+
 
 # ---------------------------------------------------------------------------
 # secrets.yml hardening (#66): owner-only perms + token-shape validation
