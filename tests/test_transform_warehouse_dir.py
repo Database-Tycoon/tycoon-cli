@@ -113,6 +113,27 @@ def test_uncreatable_directory_message_keeps_bracketed_path_segments(cli_runner,
     assert "[x]data" in "".join(result.output.split())
 
 
+def _assert_dbt_still_runs_quietly(result, root):
+    assert result.exit_code == 0, result.output
+    assert (root / "dbt_ran").exists()
+    assert "Traceback" not in result.output
+    assert "RuntimeError" not in result.output
+    assert len([line for line in result.output.splitlines() if "Could not" in line]) <= 1
+
+
+def test_unresolvable_home_in_path_skips_the_step_and_dbt_still_runs(cli_runner, tmp_path, monkeypatch):
+    root = _project(tmp_path, monkeypatch, "~nosuchuser_tycoon/a.duckdb")
+    (tmp_path / "bin" / "dbt").write_text(f'#!/bin/sh\ntouch "{root / "dbt_ran"}"\nexit 0\n')
+
+    result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+    assert result.exit_code == 0, result.output
+    assert (root / "dbt_ran").exists()
+    assert "Traceback" not in result.output
+    assert "Could not" not in result.output
+    assert not (root / "data").exists()
+
+
 def test_local_duckdb_file_resolves_against_the_dbt_project_dir(tmp_path):
     dbt_dir = tmp_path / "dbt"
     assert local_duckdb_file({"type": "duckdb", "path": "../data/a.duckdb"}, dbt_dir) == dbt_dir / "../data/a.duckdb"
@@ -121,3 +142,4 @@ def test_local_duckdb_file_resolves_against_the_dbt_project_dir(tmp_path):
     assert local_duckdb_file({"type": "snowflake", "path": "a.duckdb"}, dbt_dir) is None
     assert local_duckdb_file({"type": "duckdb"}, dbt_dir) is None
     assert local_duckdb_file({"type": "duckdb", "path": "motherduck:fx"}, dbt_dir) is None
+    assert local_duckdb_file({"type": "duckdb", "path": "~nosuchuser_tycoon/a.duckdb"}, dbt_dir) is None
