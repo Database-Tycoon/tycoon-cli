@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -436,6 +437,37 @@ class TestFire:
         assert f"No run found matching '{failed[:8]}'" in result.output
         assert "nn_id" not in result.output
         assert "6110ef1d" in cli_runner.invoke(app, ["fire", "--run", first[:8]]).output
+
+    def test_a_capture_belongs_to_the_event_with_its_elapsed_time_not_the_nearer_one(self, project, cli_runner):
+        # A failed transform recorded an event with no capture; the next run, in
+        # the v0.2.6 order, captured and then wrote its own event after a slow
+        # dashboard refresh. The capture is nearer the failed run's event, but
+        # only its own event carries the run's elapsed time.
+        def build_event(event_id: str, at: datetime, duration: float, exit_code: int) -> DbtRunCompleted:
+            return DbtRunCompleted(
+                event_id=event_id,
+                timestamp=at,
+                source_id="dbt",
+                runtime_id="dbt",
+                command="build",
+                target="dev",
+                duration_seconds=duration,
+                exit_code=exit_code,
+            )
+
+        before = datetime.now(tz=UTC)
+        _capture(project, "7777ef1d-bbbb", [_result("test.p.other", "fail")])  # elapsed_time 1.0
+        after = datetime.now(tz=UTC)
+        with DuckDBFileBackend(metadata_db_path(project)) as backend:
+            backend.append_event(build_event("111aaaaa-failed", before - timedelta(seconds=1), 7.5, 2))
+            backend.append_event(build_event("222bbbbb-slow", after + timedelta(seconds=5), 1.0, 1))
+
+        failed = cli_runner.invoke(app, ["fire", "--run", "111aaaaa"])
+        assert "No run found matching '111aaaaa'" in failed.output
+        assert "other" not in failed.output
+        slow = cli_runner.invoke(app, ["fire", "--run", "222bbbbb"])
+        assert "7777ef1d" in slow.output
+        assert "other" in slow.output
 
     def test_history_ids_resolve_in_a_store_upgraded_from_v0_2_6(self, transform_project, cli_runner):
         # Up to v0.2.6, data transform captured the run before writing its event.
