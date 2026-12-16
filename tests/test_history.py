@@ -947,3 +947,48 @@ class TestLocalTimestamp:
         from tycoon.utils.timefmt import local_timestamp
 
         assert local_timestamp(datetime(2026, 12, 3, 19, 5)) == "2026-12-03 14:05 -0500"
+
+
+# ---------------------------------------------------------------------------
+# Upgrading from a v0.2.6 store
+# ---------------------------------------------------------------------------
+
+
+class TestHistoryOnAV0_2_6Store:
+    """A project whose run history was written by v0.2.6 reads the same through the backend."""
+
+    @pytest.fixture
+    def v0_2_6_project(self, history_project):
+        from tests.fixtures.metadata_stores import v0_2_6_store, write_v0_2_6_events, write_v0_2_6_run_rows
+
+        store = v0_2_6_store(history_project / ".tycoon" / "metadata.duckdb")
+        write_v0_2_6_events(store)
+        write_v0_2_6_run_rows(store)
+        return history_project
+
+    def test_lists_the_run(self, v0_2_6_project, cli_runner):
+        result = cli_runner.invoke(app, ["data", "history"])
+        assert result.exit_code == 0, result.stdout
+        assert "chess/" in result.stdout
+        assert "12 rows" in result.stdout
+
+    def test_shows_the_run(self, v0_2_6_project, cli_runner):
+        result = cli_runner.invoke(app, ["data", "history", "show", "00000000"])
+        assert result.exit_code == 0, result.stdout
+        assert "dlt load" in result.stdout
+        assert "chess" in result.stdout
+        assert "games" in result.stdout
+
+    def test_missing_store_names_the_same_path_for_list_and_show(self, history_project, cli_runner):
+        for args in (["data", "history"], ["data", "history", "show", "abc"]):
+            result = cli_runner.invoke(app, args)
+            assert result.exit_code == 0, result.stdout
+            assert "No run history yet" in result.stdout
+            assert ".tycoon/metadata.duckdb" in result.stdout.replace("\n", "")
+        assert not (history_project / ".tycoon" / "metadata.duckdb").exists()
+
+    def test_flag_typo_fails_even_with_no_store_yet(self, history_project, cli_runner):
+        result = cli_runner.invoke(app, ["data", "history", "--layer", "nonsense"])
+        assert result.exit_code == 1
+        assert "Invalid --layer" in result.output
+        assert "No run history yet" not in result.output

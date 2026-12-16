@@ -11,15 +11,15 @@ Two invocation modes:
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import typer
 from rich.markup import escape
 from rich.table import Table
 
 from tycoon.config import config
+from tycoon.core.errors import MetadataStoreMissing
 from tycoon.core.history import HistoryRepository, RunDetail, RunSummary
-from tycoon.observability import metadata_db_path
+from tycoon.core.metadata import MetadataBackend, MetadataLocation
+from tycoon.metadata_backends import open_metadata_backend
 from tycoon.utils.console import console, error, header, info
 from tycoon.utils.timefmt import local_timestamp
 
@@ -35,18 +35,19 @@ app = typer.Typer(
 # ---------------------------------------------------------------------------
 
 
-def _metadata_or_exit() -> Path:
-    """Return the metadata DB path, exiting with a hint if it doesn't exist."""
-    meta = metadata_db_path(config.root)
-    if not meta.exists():
+def _open_store_or_exit() -> MetadataBackend:
+    """Open the run-history store read-only, exiting with a hint if nothing has been captured yet."""
+    location = MetadataLocation.default(config.root)
+    try:
+        return open_metadata_backend(location, read_only=True)
+    except MetadataStoreMissing:
         info(
             "No run history yet — metadata DB not found at "
-            f"[dim]{meta.relative_to(config.root)}[/dim]. "
+            f"[dim]{location.display()}[/dim]. "
             "Run [bold]tycoon data sources run[/bold] or "
             "[bold]tycoon data transform run[/bold] to start capturing."
         )
         raise typer.Exit(0)
-    return meta
 
 
 def _fmt_duration(seconds: float | None) -> str:
@@ -184,12 +185,10 @@ def _list_history(
         error("--source filters dlt runs; it cannot be combined with --tool dbt.")
         raise typer.Exit(1)
 
-    meta = _metadata_or_exit()
-
-    from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+    backend = _open_store_or_exit()
 
     try:
-        with DuckDBFileBackend(meta, read_only=True) as b:
+        with backend as b:
             repo = HistoryRepository(b)
             runs = repo.list_runs(limit=None)
     except Exception as exc:
@@ -236,12 +235,10 @@ def _list_history(
 
 
 def _show_run(id_prefix: str) -> None:
-    meta = _metadata_or_exit()
-
-    from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+    backend = _open_store_or_exit()
 
     try:
-        with DuckDBFileBackend(meta, read_only=True) as b:
+        with backend as b:
             repo = HistoryRepository(b)
             detail = repo.get_run(id_prefix)
     except ValueError as exc:
