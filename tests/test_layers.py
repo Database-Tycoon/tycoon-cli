@@ -173,12 +173,40 @@ def test_staging_coverage_uses_source_names_from_direct_dependencies() -> None:
     mart["depends_on"] = {"nodes": ["source.p.billing.payments"]}
     manifest = _manifest({"model.p.stg_orders": staging, "model.p.sales": mart})
     manifest["sources"] = {
-        "source.p.shop.orders": {"source_name": "shop", "name": "orders"},
-        "source.p.crm.customers": {"source_name": "crm", "name": "customers"},
-        "source.p.billing.payments": {"source_name": "billing", "name": "payments"},
+        "source.p.shop.orders": {"source_name": "shop", "name": "orders", "schema": "orders"},
+        "source.p.crm.customers": {"source_name": "crm", "name": "customers", "schema": "raw_crm"},
+        "source.p.billing.payments": {"source_name": "billing", "name": "payments", "schema": "raw_billing"},
+    }
+    sources = {
+        "shop": {"schema": "warehouse_shop"},
+        "orders": {"schema": "raw_orders"},
+        "CRM": {"schema": "warehouse_crm"},
+        "billing": {"schema": "raw_billing"},
     }
 
-    assert sources_without_staging(["shop", "orders", "CRM", "billing"], manifest) == ["orders", "billing"]
+    assert sources_without_staging(sources, manifest) == ["orders", "billing"]
+
+
+def test_staging_coverage_matches_dbt_source_schema_when_names_differ() -> None:
+    from tycoon.project import SourceConfig
+
+    staging = _node("stg_stripe__charges", file_path="models/staging/stg_stripe__charges.sql")
+    staging["depends_on"] = {"nodes": ["source.p.raw_stripe.charges"]}
+    manifest = _manifest({"model.p.stg_stripe__charges": staging})
+    manifest["sources"] = {
+        "source.p.raw_stripe.charges": {
+            "source_name": "raw_stripe",
+            "name": "charges",
+            "schema": "raw_stripe",
+        },
+    }
+    sources = {
+        "stripe": SourceConfig.model_validate({"type": "sql_database", "schema": "raw_stripe", "config": {}}),
+        "stripe_upper": {"schema": "RAW_STRIPE"},
+        "billing": {"schema": "raw_billing"},
+    }
+
+    assert sources_without_staging(sources, manifest) == ["billing"]
 
 
 def test_staging_coverage_keeps_name_matching_for_models_without_source_dependencies() -> None:
@@ -187,8 +215,12 @@ def test_staging_coverage_keeps_name_matching_for_models_without_source_dependen
             "model.p.stg_shop__orders": _node("stg_shop__orders", file_path="models/staging/stg_shop__orders.sql"),
         }
     )
+    sources = {
+        "Shop": {"schema": "raw_shop"},
+        "crm": {"schema": "raw_crm"},
+    }
 
-    assert sources_without_staging(["Shop", "crm"], manifest) == ["crm"]
+    assert sources_without_staging(sources, manifest) == ["crm"]
 
 
 class TestLoadManifest:

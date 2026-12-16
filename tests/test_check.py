@@ -519,12 +519,15 @@ class TestDoctorLayerCoverage:
         monkeypatch.setattr(doctor, "config", cfg)
         return cfg
 
-    def _write_manifest(self, dbt_dir, nodes):
+    def _write_manifest(self, dbt_dir, nodes, *, sources=None):
         import json
 
         target = dbt_dir / "target"
         target.mkdir(parents=True, exist_ok=True)
-        (target / "manifest.json").write_text(json.dumps({"nodes": nodes}))
+        payload = {"nodes": nodes}
+        if sources is not None:
+            payload["sources"] = sources
+        (target / "manifest.json").write_text(json.dumps(payload))
 
     def test_silent_when_transformation_none(self, monkeypatch, tmp_path, capsys):
         from tycoon.commands import doctor
@@ -610,3 +613,88 @@ class TestDoctorLayerCoverage:
         out = capsys.readouterr().out
         assert "orphan" in out
         assert "pokeapi" not in out.replace("stg_pokeapi", "")  # only the unsourced one
+
+    def test_follows_manifest_source_dependencies_for_name_and_schema(self, monkeypatch, tmp_path, capsys):
+        from tycoon.commands import doctor
+
+        cfg = self._patch_config(
+            monkeypatch,
+            tmp_path,
+            sources_yaml=(
+                "files:\n  type: filesystem\n  schema: raw_files\n  config: {}\n"
+                "stripe:\n  type: sql_database\n  schema: raw_stripe\n  config: {}\n"
+            ),
+        )
+        self._write_manifest(
+            cfg.dbt_project_dir,
+            {
+                "model.p.stg_widgets": {
+                    "resource_type": "model",
+                    "name": "stg_widgets",
+                    "schema": "main",
+                    "original_file_path": "models/staging/stg_widgets.sql",
+                    "config": {"meta": {}},
+                    "depends_on": {"nodes": ["source.p.files.files"]},
+                },
+                "model.p.stg_stripe__charges": {
+                    "resource_type": "model",
+                    "name": "stg_stripe__charges",
+                    "schema": "main",
+                    "original_file_path": "models/staging/stg_stripe__charges.sql",
+                    "config": {"meta": {}},
+                    "depends_on": {"nodes": ["source.p.raw_stripe.charges"]},
+                },
+            },
+            sources={
+                "source.p.files.files": {
+                    "source_name": "files",
+                    "name": "files",
+                    "schema": "raw_files",
+                },
+                "source.p.raw_stripe.charges": {
+                    "source_name": "raw_stripe",
+                    "name": "charges",
+                    "schema": "raw_stripe",
+                },
+            },
+        )
+        doctor._check_layer_coverage()
+        out = capsys.readouterr().out
+        assert "every source" in out
+        assert "2" in out
+
+    def test_warns_when_source_dependency_does_not_match_unrelated_source(self, monkeypatch, tmp_path, capsys):
+        from tycoon.commands import doctor
+
+        cfg = self._patch_config(
+            monkeypatch,
+            tmp_path,
+            sources_yaml=(
+                "files:\n  type: filesystem\n  schema: raw_files\n  config: {}\n"
+                "widgets:\n  type: rest_api\n  schema: raw_widgets\n  config: {}\n"
+            ),
+        )
+        self._write_manifest(
+            cfg.dbt_project_dir,
+            {
+                "model.p.stg_widgets": {
+                    "resource_type": "model",
+                    "name": "stg_widgets",
+                    "schema": "main",
+                    "original_file_path": "models/staging/stg_widgets.sql",
+                    "config": {"meta": {}},
+                    "depends_on": {"nodes": ["source.p.files.files"]},
+                },
+            },
+            sources={
+                "source.p.files.files": {
+                    "source_name": "files",
+                    "name": "files",
+                    "schema": "raw_files",
+                },
+            },
+        )
+        doctor._check_layer_coverage()
+        out = capsys.readouterr().out
+        assert "widgets" in out
+        assert "files" not in out
