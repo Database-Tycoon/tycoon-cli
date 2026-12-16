@@ -14,8 +14,9 @@ from rich.panel import Panel
 from tycoon.config import config
 from tycoon.constants import MAX_PYTHON_EXCLUSIVE as _MAX_PYTHON_EXCLUSIVE
 from tycoon.constants import MIN_PYTHON as _MIN_PYTHON
+from tycoon.dbt_profiles import resolve_profile
 from tycoon.motherduck import TOKEN_ENV, has_motherduck_token
-from tycoon.project import BITool, IngestionTool, TransformationTool, WarehouseType
+from tycoon.project import BITool, IngestionTool, TransformationTool, WarehouseType, is_motherduck
 from tycoon.utils.console import error, header, info, success, warn
 
 console = Console()
@@ -449,6 +450,50 @@ def _check_dbt_profile() -> None:
         run_profile_checks()
     except Exception as exc:  # defensive: bad YAML shouldn't kill doctor
         warn(f"dbt profile check raised unexpectedly: {exc}")
+
+    _check_warehouse_directory(project)
+
+
+def _local_duckdb_file(raw_target: dict) -> Path | None:
+    """The local DuckDB file a dbt-duckdb target's ``path`` opens, or ``None``.
+
+    A relative ``path`` resolves against the dbt project directory, where dbt runs.
+    MotherDuck, ``:memory:``, URL schemes, unrendered Jinja and targets with no
+    ``path`` have no local file.
+    """
+    if raw_target.get("type") != "duckdb":
+        return None
+    path = raw_target.get("path")
+    if not isinstance(path, str) or not path.strip():
+        return None
+    if is_motherduck(path) or path.startswith(":memory:") or "://" in path or "{{" in path or "{%" in path:
+        return None
+    resolved = Path(path).expanduser()
+    return resolved if resolved.is_absolute() else config.dbt_project_dir / resolved
+
+
+def _check_warehouse_directory(project) -> None:
+    """Warn when the directory of the profile target's local DuckDB file is missing.
+
+    DuckDB does not create it, so dbt fails to open the file on a fresh clone.
+    """
+    resolved = resolve_profile(
+        project_root=config.root,
+        dbt_project_dir=config.dbt_project_dir,
+        project_dbt_profiles_dir=project.dbt_profiles_dir,
+        project_dbt_profile=project.dbt_profile,
+        project_dbt_target=project.dbt_target,
+    )
+    if resolved is None:
+        return
+    db_file = _local_duckdb_file(resolved.raw_target)
+    if db_file is None or db_file.parent.exists():
+        return
+    warn(
+        f"Warehouse directory: {escape(str(db_file.parent))} does not exist, so dbt can't open "
+        f"{escape(db_file.name)}. `tycoon data transform run` creates it; or run mkdir -p "
+        f"{escape(str(db_file.parent))}."
+    )
 
 
 def _check_osi() -> None:

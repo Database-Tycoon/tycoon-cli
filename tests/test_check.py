@@ -9,7 +9,9 @@ from datetime import UTC
 from pathlib import Path
 
 import pytest
+import yaml
 
+from tests.fixtures.tycoon_factory import make_tycoon_project
 from tycoon.cli import app
 
 
@@ -102,6 +104,66 @@ class TestMotherDuckAuth:
         assert "OAuth (cached session)" not in out
         assert f"MotherDuck auth: no token. The sign-in cached at ~/{cached} is not enough" in out
         assert "Export MOTHERDUCK_TOKEN and run again." in out
+
+
+class TestWarehouseDirectoryCheck:
+    """`tycoon doctor` warns when the directory of the dbt target's DuckDB file is missing (#736).
+
+    Doctor reads the project from the working directory when it starts, so each
+    test runs the installed `tycoon` binary in a real project built by the shared
+    factory, with a real `profiles.yml`. Nothing here reaches MotherDuck.
+    """
+
+    @pytest.fixture
+    def run_doctor(self, tmp_path: Path):
+        binary = shutil.which("tycoon")
+        if not binary:
+            pytest.skip("`tycoon` binary not on PATH. Run via `uv run pytest`.")
+        home = tmp_path / "home"
+        home.mkdir()
+        root = make_tycoon_project(tmp_path / "project")
+        shutil.rmtree(root / "data")
+        (root / "dbt" / "dbt_project.yml").write_text(yaml.dump({"name": "fx", "profile": "fx", "version": "1"}))
+
+        def run(path: str | None, adapter: str = "duckdb") -> str:
+            output: dict = {"type": adapter}
+            if path is not None:
+                output["path"] = path
+            profiles = {"fx": {"target": "dev", "outputs": {"dev": output}}}
+            (root / "dbt" / "profiles.yml").write_text(yaml.dump(profiles))
+            env = {k: v for k, v in os.environ.items() if k.lower() not in {"motherduck_token", "dbt_profiles_dir"}}
+            env.update(HOME=str(home), COLUMNS="400")
+            result = subprocess.run(
+                [binary, "doctor"], cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False
+            )
+            assert "Traceback" not in result.stdout + result.stderr
+            return " ".join((result.stdout + result.stderr).split())
+
+        run.root = root
+        return run
+
+    def test_missing_directory_is_named_with_the_way_to_create_it(self, run_doctor):
+        out = run_doctor("../data/fx.duckdb")
+        data_dir = run_doctor.root / "dbt" / ".." / "data"
+        assert "Warehouse directory:" in out
+        assert str(data_dir) in out
+        assert "does not exist" in out
+        assert "`tycoon data transform run` creates it" in out
+        assert "mkdir -p" in out
+        assert not data_dir.exists()
+
+    def test_existing_directory_is_quiet(self, run_doctor):
+        (run_doctor.root / "data").mkdir()
+        assert "Warehouse directory" not in run_doctor("../data/fx.duckdb")
+
+    @pytest.mark.parametrize(
+        "path", ["md:fx", "motherduck:fx", ":memory:", "s3://bucket/fx.duckdb", "{{ env_var('FX_DB') }}", None]
+    )
+    def test_targets_without_a_local_file_are_skipped(self, run_doctor, path):
+        assert "Warehouse directory" not in run_doctor(path)
+
+    def test_non_duckdb_target_is_skipped(self, run_doctor):
+        assert "Warehouse directory" not in run_doctor("../data/fx.duckdb", adapter="postgres")
 
 
 class TestPythonVersionCheck:
