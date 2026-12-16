@@ -147,6 +147,14 @@ class TestServeAndProbes:
             with patch("tycoon.quack.is_port_in_use", return_value=False):
                 assert quack.is_server_running(port) is True
 
+    def test_is_server_running_is_false_on_a_host_without_ipv6(self):
+        unsupported = OSError(97, "Address family not supported by protocol")
+        with (
+            patch("tycoon.quack.is_port_in_use", return_value=False),
+            patch("tycoon.quack.socket.socket", side_effect=unsupported),
+        ):
+            assert quack.is_server_running() is False
+
     def test_extension_available_probes_tycoons_own_duckdb(self):
         ok = MagicMock(returncode=0)
         with patch("subprocess.run", return_value=ok) as run:

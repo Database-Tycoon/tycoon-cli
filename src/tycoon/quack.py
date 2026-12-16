@@ -167,16 +167,17 @@ def is_server_running(port: int = QUACK_PORT) -> bool:
     """True if something is listening on the Quack port.
 
     Quack can listen on the IPv6 loopback only (``[::1]:9494``), which an IPv4
-    check never sees, so both are tried.
+    check never sees, so both are tried. A host with IPv6 disabled refuses to
+    create the socket at all, which means nothing can listen there either.
     """
     if is_port_in_use(port):
         return True
-    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s:
-        s.settimeout(0.5)
-        try:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s:
+            s.settimeout(0.5)
             return s.connect_ex(("::1", port)) == 0
-        except OSError:
-            return False
+    except OSError:
+        return False
 
 
 def _duckdb_runs(sql: str, timeout: float) -> bool:
