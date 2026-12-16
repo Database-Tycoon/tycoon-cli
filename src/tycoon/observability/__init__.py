@@ -31,9 +31,15 @@ Display
 ``rill_generator.refresh_usage_dashboards`` point at those Parquets via
 Rill's ``local_file`` connector.
 
-All operations are best-effort: capture failures never propagate to
-the caller. Ingestion and dbt invocations must not fail because of
-observability bookkeeping.
+Capture is best-effort for the failures it can expect after a run. The
+``capture_*_safe`` wrappers catch DuckDB, file and value errors (an
+unwritable metadata file, a missing or malformed artifact), print a
+warning on stderr that names the cause, and leave the command's exit
+code alone: ingestion and dbt invocations do not fail because of
+observability bookkeeping. Any other error is a bug and surfaces to the
+caller. ``is_metadata_store_failure`` tells a caller whether a returned
+error means the metadata file itself could not be opened or written, so
+it can warn once instead of once per capture step.
 
 Layout
 ------
@@ -55,6 +61,7 @@ from tycoon.observability.dbt_capture import (
     capture_dbt_manifest,
     capture_dbt_manifest_safe,
     capture_dbt_safe,
+    is_metadata_store_failure,
 )
 from tycoon.observability.dbt_freshness import (
     FRESHNESS_LOG_DIR,
@@ -92,6 +99,7 @@ __all__ = [
     "export_to_parquet",
     "freshness_event",
     "has_any_observability_data",
+    "is_metadata_store_failure",
     "metadata_db_path",
     "read_freshness_artifacts",
 ]
