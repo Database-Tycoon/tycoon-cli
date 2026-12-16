@@ -846,3 +846,107 @@ class TestRegeneratingAnExistingOsiYaml:
         assert osi_yaml.read_text() == SENTINEL_LINE + "\nkept: true\n"
         assert osi_yaml.stat().st_mode & 0o777 == 0o444
         osi_yaml.chmod(0o644)
+
+
+class TestDbtDescriptions:
+    """Model and column descriptions from the dbt manifest reach osi.yaml."""
+
+    @pytest.fixture
+    def orders_warehouse(self, tmp_path: Path) -> Path:
+        db = tmp_path / "wh.duckdb"
+        con = duckdb.connect(str(db))
+        con.execute("CREATE SCHEMA mart")
+        con.execute("CREATE TABLE mart.mart__orders (id INTEGER, status VARCHAR, total DECIMAL(18, 2))")
+        con.close()
+        return db
+
+    @staticmethod
+    def _orders_node(**overrides) -> dict:
+        node = {
+            "resource_type": "model",
+            "name": "mart__orders",
+            "schema": "mart",
+            "original_file_path": "models/marts/mart__orders.sql",
+            "config": {"meta": {}},
+            "description": "One row per order.",
+            "columns": {
+                "id": {"name": "id", "description": "Order identifier."},
+                "status": {"name": "status", "description": ""},
+                "total": {"name": "total"},
+            },
+        }
+        node.update(overrides)
+        return {"model.p.mart__orders": node}
+
+    def _scaffold(self, warehouse: Path, tmp_path: Path, nodes: dict | None) -> tuple[Path, dict]:
+        dbt_dir = tmp_path / "dbt"
+        if nodes is not None:
+            _write_manifest(dbt_dir, nodes)
+        out = tmp_path / "osi.yaml"
+        result = scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo", dbt_project_dir=dbt_dir)
+        assert result.error is None
+        return out, yaml.safe_load(out.read_text())
+
+    def test_model_and_column_descriptions_are_carried_over(self, orders_warehouse, tmp_path) -> None:
+        out, doc = self._scaffold(orders_warehouse, tmp_path, self._orders_node())
+
+        dataset = doc["datasets"][0]
+        fields = {f["name"]: f for f in dataset["fields"]}
+        assert dataset["description"] == "One row per order."
+        assert fields["id"]["description"] == "Order identifier."
+        assert "description" not in fields["status"]
+        assert "description" not in fields["total"]
+        assert validate_osi_yaml(out) == []
+
+    def test_empty_model_description_adds_no_key(self, orders_warehouse, tmp_path) -> None:
+        _, doc = self._scaffold(orders_warehouse, tmp_path, self._orders_node(description="  ", columns={}))
+
+        assert "description" not in doc["datasets"][0]
+
+    def test_no_manifest_output_matches_a_run_without_descriptions(self, orders_warehouse, tmp_path) -> None:
+        _, with_missing_manifest = self._scaffold(orders_warehouse, tmp_path, None)
+        plain_out = tmp_path / "plain.yaml"
+        scaffold_osi(warehouse_db=orders_warehouse, out_path=plain_out, project_name="demo")
+
+        assert with_missing_manifest == yaml.safe_load(plain_out.read_text())
+
+    def test_unexpected_manifest_shapes_are_ignored(self, orders_warehouse, tmp_path) -> None:
+        nodes = self._orders_node(description=["not", "text"], columns=["id"])
+        _, doc = self._scaffold(orders_warehouse, tmp_path, nodes)
+
+        assert "description" not in doc["datasets"][0]
+        assert all("description" not in f for f in doc["datasets"][0]["fields"])
+
+    def test_column_names_match_case_insensitively(self, tmp_path: Path) -> None:
+        db = tmp_path / "wh.duckdb"
+        con = duckdb.connect(str(db))
+        con.execute("CREATE SCHEMA mart")
+        con.execute('CREATE TABLE mart.mart__orders ("OrderID" INTEGER, status VARCHAR)')
+        con.close()
+        nodes = self._orders_node(columns={"orderid": {"name": "orderid", "description": "Order identifier."}})
+
+        _, doc = self._scaffold(db, tmp_path, nodes)
+
+        fields = {f["name"]: f for f in doc["datasets"][0]["fields"]}
+        assert fields["OrderID"]["description"] == "Order identifier."
+
+    def test_manifest_without_descriptions_leaves_the_file_byte_identical(self, orders_warehouse, tmp_path) -> None:
+        undocumented = self._orders_node(description="", columns={"id": {"name": "id"}})
+        out, _ = self._scaffold(orders_warehouse, tmp_path, undocumented)
+
+        # The same manifest with no description keys at all.
+        stripped = self._orders_node()
+        for node in stripped.values():
+            node.pop("description")
+            node["columns"] = {}
+        _write_manifest(tmp_path / "dbt", stripped)
+        baseline_plain = tmp_path / "baseline_plain.yaml"
+        scaffold_osi(
+            warehouse_db=orders_warehouse,
+            out_path=baseline_plain,
+            project_name="demo",
+            dbt_project_dir=tmp_path / "dbt",
+        )
+
+        assert out.read_bytes() == baseline_plain.read_bytes()
+        assert "description:" not in out.read_text().split("datasets:", 1)[1]

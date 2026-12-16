@@ -400,7 +400,7 @@ class DuckDBSqlBackend:
         clause = f"WHERE {' AND '.join(where)}" if where else ""
         rows = self._read(
             "SELECT invocation_id, command, target_name, "
-            f"  {instant('started_at')}, {instant('captured_at')}, "
+            f"  {instant('started_at')}, {instant('captured_at')}, elapsed_s, "
             "  COALESCE(models_ok, 0), COALESCE(models_error, 0), "
             "  COALESCE(tests_passed, 0), COALESCE(tests_failed, 0) "
             f"FROM dbt_runs {clause} "
@@ -414,10 +414,11 @@ class DuckDBSqlBackend:
                 target=row[2],
                 started_at=_utc(row[3]),
                 captured_at=_utc(row[4]),
-                models_ok=row[5],
-                models_errored=row[6],
-                tests_passed=row[7],
-                tests_failed=row[8],
+                elapsed_seconds=row[5],
+                models_ok=row[6],
+                models_errored=row[7],
+                tests_passed=row[8],
+                tests_failed=row[9],
             )
             for row in rows
         ]
