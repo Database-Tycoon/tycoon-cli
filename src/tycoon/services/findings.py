@@ -16,7 +16,7 @@ When nothing is captured, or the store can't be read, dbt's own
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -31,9 +31,9 @@ from tycoon.metadata_backends import open_metadata_backend
 
 FIRE_STATUSES = ("fail", "error")
 
-# How long before its DbtRunCompleted event a run's dbt_runs row may have been
-# captured. Both are written by one `tycoon data transform` call, capture
-# first, with only the Rill dashboard refresh in between.
+# How far from its DbtRunCompleted event a run's dbt_runs row may have been
+# captured. Both are written by one `tycoon data transform` call: the event
+# first since v0.2.7, the capture first (then the Rill refresh) before it.
 EVENT_CAPTURE_WINDOW = timedelta(minutes=10)
 
 
@@ -184,9 +184,10 @@ def _invocation_for_history_id(store: MetadataBackend, prefix: str) -> list[str]
 
     History lists the ``DbtRunCompleted`` event, whose id is not dbt's
     invocation id. The same transform call captures the run into ``dbt_runs``
-    moments before it writes the event, so the match is the run with the same
-    command captured most recently before the event. Returns a list so an
-    ambiguous history prefix can be reported as such.
+    moments after it writes the event (moments before, up to v0.2.6), so the
+    match is the capture with the same command that belongs to this event (see
+    ``_capture_owner``). Returns a list so an ambiguous history prefix can be
+    reported as such.
     """
     events = [
         event
@@ -197,15 +198,32 @@ def _invocation_for_history_id(store: MetadataBackend, prefix: str) -> list[str]
     if len(matches) != 1:
         return [event.event_id for event in matches]
     event = matches[0]
-    window = (event.timestamp - EVENT_CAPTURE_WINDOW, event.timestamp)
-    candidates = store.dbt_invocations(command=event.command, captured_between=window)
-    if not candidates:
-        return []
-    best = max(candidates, key=lambda run: (run.captured_at, run.invocation_id))
-    # A transform that skips the capture (stale run_results.json) still writes
-    # its event. Another event after the candidate's capture means the capture
-    # belongs to that earlier transform, not to this one.
-    others = (other.timestamp for other in events if other.event_id != event.event_id)
-    if best.captured_at is not None and any(best.captured_at < other < event.timestamp for other in others):
-        return []
-    return [best.invocation_id]
+    window = (event.timestamp - EVENT_CAPTURE_WINDOW, event.timestamp + EVENT_CAPTURE_WINDOW)
+    same_command = [other for other in events if other.command == event.command]
+    owned = [
+        (abs(run.captured_at - event.timestamp), run.invocation_id)
+        for run in store.dbt_invocations(command=event.command, captured_between=window)
+        if run.captured_at is not None
+        and _capture_owner(run.captured_at, run.elapsed_seconds, same_command) == event.event_id
+    ]
+    return [min(owned)[1]] if owned else []
+
+
+def _capture_owner(captured_at: datetime, elapsed: float | None, events: list[DbtRunCompleted]) -> str | None:
+    """The id of the ``DbtRunCompleted`` event a ``dbt_runs`` row was captured with.
+
+    It is one of the two events next to the capture in time, since a transform
+    writes its event right after the capture (up to v0.2.6) or right before it
+    (from v0.2.7). An event further away has another event in between, so it
+    belongs to another transform; that also keeps a transform that skipped the
+    capture (stale run_results.json) from borrowing a neighbour's run. Of the two,
+    the one whose duration is the capture's elapsed time wins, as both come from
+    the same run_results.json; then the nearer one.
+    """
+    before = max((e for e in events if e.timestamp <= captured_at), key=lambda e: e.timestamp, default=None)
+    after = min((e for e in events if e.timestamp >= captured_at), key=lambda e: e.timestamp, default=None)
+    near = [e for e in (before, after) if e is not None and abs(e.timestamp - captured_at) <= EVENT_CAPTURE_WINDOW]
+    if not near:
+        return None
+    owner = min(near, key=lambda e: (e.duration_seconds != elapsed, abs(e.timestamp - captured_at)))
+    return owner.event_id

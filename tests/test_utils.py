@@ -140,6 +140,11 @@ class TestConsoleHelpers:
         assert isinstance(result, Table)
         assert result.title == "Custom Title"
 
+    def test_status_table_styles_each_status(self):
+        rows = [("a", "OK", ""), ("b", "FAIL", ""), ("c", "SKIP", ""), ("d", "WARN", "")]
+        status_cells = list(status_table(rows).columns[1].cells)
+        assert status_cells == ["[green]OK[/green]", "[red]FAIL[/red]", "[dim]SKIP[/dim]", "[yellow]WARN[/yellow]"]
+
     def test_success_does_not_raise(self):
         success("test message")
 

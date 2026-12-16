@@ -101,6 +101,7 @@ class DbtInvocationSummary(BaseModel, frozen=True):
     target: str | None
     started_at: AwareDatetime | None
     captured_at: AwareDatetime | None
+    elapsed_seconds: float | None  # dbt's elapsed_time for the whole invocation
     models_ok: int
     models_errored: int
     tests_passed: int
