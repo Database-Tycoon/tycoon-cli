@@ -181,18 +181,19 @@ def is_server_running(port: int = QUACK_PORT) -> bool:
 
 
 def _duckdb_runs(sql: str, timeout: float) -> bool:
-    """True if this Python's ``duckdb`` runs *sql* in a fresh process."""
+    """True if this Python's ``duckdb`` runs *sql* in a fresh process.
+
+    A timeout or a failure to launch the process propagates, so the caller can
+    tell a hanging ``duckdb`` from one that answered with an error.
+    """
     import subprocess
 
-    try:
-        result = subprocess.run(
-            [sys.executable, "-c", "import sys, duckdb; duckdb.connect().execute(sys.argv[1])", sql],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return False
+    result = subprocess.run(
+        [sys.executable, "-c", "import sys, duckdb; duckdb.connect().execute(sys.argv[1])", sql],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
     return result.returncode == 0
 
 
@@ -204,12 +205,16 @@ def extension_available() -> bool:
     on, not a ``duckdb`` CLI, because the server and every client must share
     one DuckDB version. Run once per start; the install is cached afterwards.
     """
+    import subprocess
+
     # A plain LOAD succeeds offline when the extension is already cached, and
-    # skips the network round trip that INSTALL ... FROM core_nightly makes. A
-    # timeout here means duckdb is hanging, and the INSTALL would hang too.
-    if _duckdb_runs("LOAD quack;", timeout=10):
-        return True
-    return _duckdb_runs(_LOAD_QUACK, timeout=60)
+    # skips the network round trip that INSTALL ... FROM core_nightly makes.
+    # Only a LOAD that exits with an error moves on to INSTALL: a timeout means
+    # duckdb is hanging, and the INSTALL would hang too.
+    try:
+        return _duckdb_runs("LOAD quack;", timeout=10) or _duckdb_runs(_LOAD_QUACK, timeout=60)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
 
 
 # Runs in its own process. The token arrives on stdin, not argv, so it never

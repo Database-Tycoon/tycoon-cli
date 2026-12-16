@@ -163,8 +163,23 @@ class TestServeAndProbes:
 
     def test_extension_available_false_on_load_failure(self):
         bad = MagicMock(returncode=1)
-        with patch("subprocess.run", return_value=bad):
+        with patch("subprocess.run", return_value=bad) as run:
             assert quack.extension_available() is False
+        # LOAD failed with an error, so INSTALL was tried before giving up.
+        assert run.call_count == 2
+
+    def test_extension_available_skips_install_when_load_hangs(self):
+        import subprocess
+
+        hang = subprocess.TimeoutExpired(cmd="duckdb", timeout=10)
+        with patch("subprocess.run", side_effect=hang) as run:
+            assert quack.extension_available() is False
+        run.assert_called_once()
+
+    def test_extension_available_false_when_python_cannot_launch(self):
+        with patch("subprocess.run", side_effect=OSError("exec format error")) as run:
+            assert quack.extension_available() is False
+        run.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
