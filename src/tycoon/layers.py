@@ -26,7 +26,7 @@ what it has an opinion about.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -183,6 +183,50 @@ def classify_dbt_models(manifest: dict[str, Any]) -> list[LayerClassification]:
             )
         )
     return out
+
+
+def sources_without_staging(sources_block: Mapping[str, Any] | None, manifest: dict[str, Any]) -> list[str]:
+    """Return registered sources that no staging model reads, in registration order."""
+    source_by_id: dict[str, tuple[str | None, str | None]] = {}
+    for uid, source in (manifest.get("sources") or {}).items():
+        if not isinstance(source, dict):
+            continue
+        source_name = source.get("source_name")
+        schema = source.get("schema")
+        name_key = source_name.lower() if isinstance(source_name, str) and source_name else None
+        schema_key = schema.lower() if isinstance(schema, str) and schema else None
+        if name_key or schema_key:
+            source_by_id[uid] = (name_key, schema_key)
+
+    covered_names: set[str] = set()
+    covered_schemas: set[str] = set()
+    fallback_names: set[str] = set()
+    for model in filter_by_layer(classify_dbt_models(manifest), Layer.STAGING):
+        node = manifest["nodes"][model.identifier.removeprefix("dbt:")]
+        dependencies = (node.get("depends_on") or {}).get("nodes") or []
+        references = [source_by_id[dep] for dep in dependencies if dep in source_by_id]
+        if references:
+            for source_name, schema in references:
+                if source_name:
+                    covered_names.add(source_name)
+                if schema:
+                    covered_schemas.add(schema)
+        else:
+            # Models that read raw tables directly have no dbt source dependency.
+            fallback_names.add(model.name.lower())
+
+    uncovered: list[str] = []
+    for name, src in (sources_block or {}).items():
+        name_lower = name.lower()
+        schema_name = _resolve_schema_name(src)
+        schema_lower = schema_name.lower() if isinstance(schema_name, str) and schema_name else None
+        if (
+            name_lower not in covered_names
+            and (schema_lower is None or schema_lower not in covered_schemas)
+            and not any(name_lower in model for model in fallback_names)
+        ):
+            uncovered.append(name)
+    return uncovered
 
 
 def load_manifest(dbt_project_dir: Path) -> dict[str, Any] | None:

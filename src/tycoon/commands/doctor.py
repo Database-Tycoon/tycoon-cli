@@ -470,7 +470,7 @@ def _check_osi() -> None:
 def _check_layer_coverage() -> None:
     """Every registered source should have at least one staging model.
 
-    Non-fatal: emits ``info`` for healthy projects and ``warn`` listing
+    Non-fatal: emits ``success`` for healthy projects and ``warn`` listing
     any uncovered sources. Skips silently when ``transformation: none``
     or when the dbt manifest hasn't been compiled yet (the user gets a
     clearer signal from the dbt-project / observability checks).
@@ -483,13 +483,7 @@ def _check_layer_coverage() -> None:
     if not project.sources:
         return
 
-    from tycoon.layers import (
-        Layer,
-        classify_dbt_models,
-        classify_dlt_sources,
-        filter_by_layer,
-        load_manifest,
-    )
+    from tycoon.layers import load_manifest, sources_without_staging
 
     manifest = load_manifest(config.dbt_project_dir)
     if manifest is None:
@@ -497,20 +491,9 @@ def _check_layer_coverage() -> None:
         # already nudge the user toward `tycoon data transform run`.
         return
 
-    sources = classify_dlt_sources(project.sources)
-    staging_models = filter_by_layer(classify_dbt_models(manifest), Layer.STAGING)
-    staging_names = {m.name.lower() for m in staging_models}
-
-    uncovered: list[str] = []
-    for src in sources:
-        # The convention is one or more `stg_<source>__<table>` models per
-        # registered source. Treat any `stg_*<source>*` match as coverage.
-        token = src.name.lower()
-        if not any(token in name for name in staging_names):
-            uncovered.append(src.name)
-
+    uncovered = sources_without_staging(project.sources, manifest)
     if not uncovered:
-        success(f"Layer coverage: every source ({len(sources)}) has at least one staging model.")
+        success(f"Layer coverage: every source ({len(project.sources)}) has at least one staging model.")
         return
 
     warn(
