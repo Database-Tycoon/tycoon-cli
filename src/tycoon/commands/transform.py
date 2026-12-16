@@ -409,7 +409,7 @@ def _create_warehouse_dir(raw_target: dict[str, Any]) -> None:
     try:
         db_file.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        warn(f"Could not create {db_file.parent}: {exc}")
+        warn(f"Could not create {escape(str(db_file.parent))}: {escape(str(exc))}")
 
 
 def _invoke_dbt(

@@ -527,14 +527,14 @@ def local_duckdb_file(target: dict[str, Any], dbt_project_dir: Path) -> Path | N
     Returns ``None`` for a target that is not DuckDB, has no ``path`` (dbt-duckdb
     then opens an in-memory database), or whose ``path`` is not a plain local
     file: MotherDuck, ``:memory:``, a URL scheme such as ``s3://``, or text with
-    an unrendered Jinja expression. ``attach:`` entries are not considered.
+    an unrendered Jinja expression or statement. ``attach:`` entries are not considered.
     """
     if target.get("type") != "duckdb":
         return None
     path = target.get("path")
     if not isinstance(path, str) or not path.strip():
         return None
-    if is_motherduck(path) or path.startswith(":memory:") or "://" in path or "{{" in path:
+    if is_motherduck(path) or path.startswith(":memory:") or "://" in path or "{{" in path or "{%" in path:
         return None
     resolved = Path(path).expanduser()
     if not resolved.is_absolute():

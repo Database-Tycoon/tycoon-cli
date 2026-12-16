@@ -67,7 +67,9 @@ def test_existing_warehouse_directory_and_file_are_untouched(cli_runner, tmp_pat
     assert (root / "data" / "fx.duckdb").read_bytes() == b"keep"
 
 
-@pytest.mark.parametrize("path", [":memory:", "s3://bucket/fx.duckdb", "{{ env_var('FX_DB') }}"])
+@pytest.mark.parametrize(
+    "path", [":memory:", "s3://bucket/fx.duckdb", "{{ env_var('FX_DB') }}", "{% if true %}a{% endif %}.duckdb"]
+)
 def test_non_local_targets_create_nothing(cli_runner, tmp_path, monkeypatch, path):
     root = _project(tmp_path, monkeypatch, path)
     before = {p.name for p in root.parent.iterdir()} | {p.name for p in (root / "dbt").iterdir()}
@@ -96,8 +98,19 @@ def test_uncreatable_directory_is_reported_and_dbt_still_runs(cli_runner, tmp_pa
 
     result = cli_runner.invoke(app, ["data", "transform", "run"])
 
+    assert result.exit_code == 0, result.output
     assert "Could not create" in " ".join(result.output.split())
     assert (root / "data").is_file()
+
+
+def test_uncreatable_directory_message_keeps_bracketed_path_segments(cli_runner, tmp_path, monkeypatch):
+    root = _project(tmp_path, monkeypatch, "../[x]data/fx.duckdb")
+    (root / "[x]data").write_text("a file where the directory should be")
+
+    result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+    assert result.exit_code == 0, result.output
+    assert "[x]data" in "".join(result.output.split())
 
 
 def test_local_duckdb_file_resolves_against_the_dbt_project_dir(tmp_path):
