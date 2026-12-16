@@ -20,6 +20,7 @@ from tycoon.core.events import (
     SourceFreshnessResult,
 )
 from tycoon.core.metadata import EventFilter
+from tests.fixtures.metadata_stores import v0_2_6_store, write_v0_2_6_events, write_v0_2_6_run_rows
 
 
 @pytest.fixture(params=["duckdb_file"])
@@ -169,77 +170,6 @@ def test_unknown_event_type_is_skipped_while_the_rest_return(backend):
 # The schema: one module owns it, and it matches what v0.2.6 created
 # ---------------------------------------------------------------------------
 
-# The DDL text v0.2.6 shipped, frozen here so a change to the schema in
-# `metadata_backends/duckdb_sql.py` fails this file instead of reaching users.
-_V0_2_6_EVENTS_DDL = """
-CREATE TABLE IF NOT EXISTS events (
-    event_id    TEXT PRIMARY KEY,
-    event_type  TEXT NOT NULL,
-    source_id   TEXT NOT NULL,
-    runtime_id  TEXT NOT NULL,
-    timestamp   TIMESTAMPTZ NOT NULL,
-    payload     TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_events_timestamp  ON events (timestamp);
-CREATE INDEX IF NOT EXISTS idx_events_source_id  ON events (source_id);
-CREATE INDEX IF NOT EXISTS idx_events_event_type ON events (event_type);
-CREATE TABLE IF NOT EXISTS snapshots (
-    kind        TEXT NOT NULL,
-    key         TEXT NOT NULL,
-    blob        TEXT NOT NULL,
-    updated_at  TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (kind, key)
-);
-"""
-
-_V0_2_6_OBSERVABILITY_DDL = """
-CREATE TABLE IF NOT EXISTS dlt_runs (
-    source_schema VARCHAR NOT NULL, load_id VARCHAR NOT NULL, status INTEGER, inserted_at TIMESTAMP,
-    schema_version_hash VARCHAR, captured_at TIMESTAMP, PRIMARY KEY (source_schema, load_id)
-);
-CREATE TABLE IF NOT EXISTS dlt_rows_by_table (
-    source_schema VARCHAR NOT NULL, table_name VARCHAR NOT NULL, load_id VARCHAR NOT NULL,
-    rows_loaded BIGINT, captured_at TIMESTAMP, PRIMARY KEY (source_schema, table_name, load_id)
-);
-CREATE TABLE IF NOT EXISTS dbt_runs (
-    invocation_id VARCHAR PRIMARY KEY, command VARCHAR, started_at TIMESTAMP, elapsed_s DOUBLE,
-    success BOOLEAN, models_ok INTEGER, models_error INTEGER, tests_passed INTEGER, tests_failed INTEGER,
-    dbt_version VARCHAR, target_name VARCHAR, captured_at TIMESTAMP
-);
-CREATE TABLE IF NOT EXISTS dbt_nodes (
-    invocation_id VARCHAR NOT NULL, node_name VARCHAR NOT NULL, resource_type VARCHAR, status VARCHAR,
-    execution_time_s DOUBLE, rows_affected BIGINT, compile_time_s DOUBLE, message VARCHAR,
-    PRIMARY KEY (invocation_id, node_name)
-);
-CREATE TABLE IF NOT EXISTS dlt_trace_runs (
-    transaction_id VARCHAR PRIMARY KEY, pipeline_name VARCHAR, started_at TIMESTAMP, finished_at TIMESTAMP,
-    duration_s DOUBLE, engine_version INTEGER, success BOOLEAN, exception VARCHAR, captured_at TIMESTAMP
-);
-CREATE TABLE IF NOT EXISTS dlt_trace_steps (
-    transaction_id VARCHAR NOT NULL, step VARCHAR NOT NULL, started_at TIMESTAMP, finished_at TIMESTAMP,
-    duration_s DOUBLE, step_exception VARCHAR, PRIMARY KEY (transaction_id, step)
-);
-CREATE TABLE IF NOT EXISTS dlt_trace_jobs (
-    transaction_id VARCHAR NOT NULL, load_id VARCHAR NOT NULL, job_id VARCHAR NOT NULL, table_name VARCHAR,
-    file_format VARCHAR, state VARCHAR, file_size_bytes BIGINT, elapsed_s DOUBLE, failed_message VARCHAR,
-    created_at TIMESTAMP, PRIMARY KEY (transaction_id, job_id)
-);
-CREATE TABLE IF NOT EXISTS dbt_manifest_snapshots (
-    invocation_id VARCHAR PRIMARY KEY, generated_at TIMESTAMP, dbt_schema_version VARCHAR,
-    fingerprint_json VARCHAR, captured_at TIMESTAMP
-);
-CREATE TABLE IF NOT EXISTS dbt_schema_changes (
-    invocation_id VARCHAR NOT NULL, prev_invocation_id VARCHAR, change_type VARCHAR NOT NULL,
-    unique_id VARCHAR NOT NULL, column_name VARCHAR, old_value VARCHAR, new_value VARCHAR, captured_at TIMESTAMP,
-    PRIMARY KEY (invocation_id, change_type, unique_id, column_name)
-);
-CREATE TABLE IF NOT EXISTS fivetran_connectors (
-    connector_id VARCHAR NOT NULL, name VARCHAR, service VARCHAR, schema_name VARCHAR, paused BOOLEAN,
-    sync_state VARCHAR, setup_state VARCHAR, update_state VARCHAR, succeeded_at TIMESTAMP, failed_at TIMESTAMP,
-    captured_at TIMESTAMP NOT NULL, PRIMARY KEY (connector_id, captured_at)
-);
-"""
-
 _EVENT_TABLES = {"events", "snapshots"}
 _OBSERVABILITY_TABLES = {
     "dlt_runs",
@@ -280,14 +210,6 @@ def _tables_in(db: Path) -> set[str]:
     return {name for (name,) in rows}
 
 
-def _v0_2_6_store(path: Path) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with duckdb.connect(str(path)) as con:
-        con.execute(_V0_2_6_EVENTS_DDL)
-        con.execute(_V0_2_6_OBSERVABILITY_DDL)
-    return path
-
-
 class TestSchemaOwnership:
     def test_backend_and_ensure_schema_build_the_v0_2_6_schema(self, tmp_path):
         from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
@@ -298,7 +220,7 @@ class TestSchemaOwnership:
             pass
         ensure_schema(current)
 
-        assert _schema_of(current) == _schema_of(_v0_2_6_store(tmp_path / "v0_2_6" / "metadata.duckdb"))
+        assert _schema_of(current) == _schema_of(v0_2_6_store(tmp_path / "v0_2_6" / "metadata.duckdb"))
 
     def test_a_writable_backend_creates_only_events_and_snapshots(self, tmp_path):
         from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
@@ -331,42 +253,12 @@ class TestSchemaOwnership:
 class TestUpgradeFromV0_2_6:
     """A store v0.2.6 wrote opens and reads the same in this version."""
 
-    @staticmethod
-    def _write_v0_2_6_events(db: Path) -> list[str]:
-        events = [
-            RunStarted(source_id="chess", runtime_id="dlt-managed", timestamp=datetime(2026, 12, 1, 9, tzinfo=UTC)),
-            RunCompleted(
-                source_id="chess",
-                runtime_id="dlt-managed",
-                timestamp=datetime(2026, 12, 1, 9, 5, tzinfo=UTC),
-                rows_loaded={"games": 12},
-            ),
-        ]
-        with duckdb.connect(str(db)) as con:
-            for event in events:
-                con.execute(
-                    "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)",
-                    [
-                        event.event_id,
-                        event.event_type,
-                        event.source_id,
-                        event.runtime_id,
-                        event.timestamp,
-                        event.model_dump_json(),
-                    ],
-                )
-            con.execute(
-                "INSERT INTO snapshots VALUES ('schema', 'chess', ?, ?)",
-                ['{"tables": ["games"]}', datetime(2026, 12, 1, 9, tzinfo=UTC)],
-            )
-        return [e.event_id for e in events]
-
     @pytest.mark.parametrize("read_only", [True, False])
     def test_events_and_snapshots_read_unchanged(self, tmp_path, read_only):
         from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 
-        db = _v0_2_6_store(tmp_path / ".tycoon" / "metadata.duckdb")
-        ids = self._write_v0_2_6_events(db)
+        db = v0_2_6_store(tmp_path / ".tycoon" / "metadata.duckdb")
+        ids = write_v0_2_6_events(db)
         before = _schema_of(db)
 
         with DuckDBFileBackend(db, read_only=read_only) as backend:
@@ -378,11 +270,36 @@ class TestUpgradeFromV0_2_6:
         assert snapshot == {"tables": ["games"]}
         assert _schema_of(db) == before
 
+    def test_dbt_and_dlt_rows_read_unchanged(self, tmp_path):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = v0_2_6_store(tmp_path / ".tycoon" / "metadata.duckdb")
+        write_v0_2_6_run_rows(db, invocation_id="inv-1")
+        before = _schema_of(db)
+
+        with DuckDBFileBackend(db, read_only=True) as backend:
+            invocations = backend.dbt_invocations()
+            results = backend.dbt_node_results("inv-1")
+            standings = backend.dbt_node_standings()
+            counts = backend.counts()
+
+        assert [(i.invocation_id, i.command, i.target) for i in invocations] == [("inv-1", "build", "dev")]
+        assert (invocations[0].models_ok, invocations[0].models_errored) == (2, 0)
+        assert (invocations[0].tests_passed, invocations[0].tests_failed) == (1, 0)
+        assert [(r.unique_id, r.resource_type, r.status) for r in results] == [
+            ("model.shop.customers", "model", "success"),
+            ("model.shop.orders", "model", "success"),
+            ("test.shop.not_null_orders_id", "test", "pass"),
+        ]
+        assert {u: s.latest_status for u, s in standings.items()} == {r.unique_id: r.status for r in results}
+        assert (counts.dbt_invocations, counts.dlt_loads) == (1, 1)
+        assert _schema_of(db) == before
+
     def test_a_payload_the_reader_cannot_parse_is_skipped(self, tmp_path):
         from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 
-        db = _v0_2_6_store(tmp_path / ".tycoon" / "metadata.duckdb")
-        ids = self._write_v0_2_6_events(db)
+        db = v0_2_6_store(tmp_path / ".tycoon" / "metadata.duckdb")
+        ids = write_v0_2_6_events(db)
         with duckdb.connect(str(db)) as con:
             con.execute(
                 "INSERT INTO events VALUES ('broken', 'run_started', 'chess', 'dlt-managed', ?, 'not json')",
