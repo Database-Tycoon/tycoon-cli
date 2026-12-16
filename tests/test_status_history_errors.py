@@ -8,6 +8,7 @@ truncated copy or a bad sync.
 from __future__ import annotations
 
 import json
+import select
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -108,12 +109,19 @@ def test_a_store_locked_by_another_process_warns_once(project: Path, cli_runner)
     meta = metadata_db_path(project)
     ensure_schema(meta)
     hold_lock = "import sys, duckdb\ncon = duckdb.connect(sys.argv[1])\nprint('locked', flush=True)\nsys.stdin.read()\n"
-    with subprocess.Popen(
+    holder = subprocess.Popen(
         [sys.executable, "-c", hold_lock, str(meta)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-    ) as holder:
-        assert holder.stdout is not None and holder.stdout.readline().strip() == "locked"
+    )
+    try:
+        assert holder.stdout is not None
+        ready, _, _ = select.select([holder.stdout], [], [], 30)
+        if not ready:
+            pytest.fail("the process holding the store's lock did not start within 30s")
+        assert holder.stdout.readline().strip() == "locked"
         result = cli_runner.invoke(app, ["data", "status"])
-        holder.communicate("")
+    finally:
+        holder.kill()
+        holder.communicate()
 
     assert result.exit_code == 0, result.output
     warns = _warn_lines(result.stderr)
