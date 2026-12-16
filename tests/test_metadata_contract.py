@@ -333,6 +333,7 @@ def _write_run_results(
     started: datetime,
     statuses: dict[str, str],
     command: str = "build",
+    elapsed_time: float = 1.0,
 ) -> None:
     """Write dbt's run_results.json for one invocation under ``root / "dbt_project"``."""
     stamp = started.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -350,7 +351,7 @@ def _write_run_results(
             }
             for uid, status in statuses.items()
         ],
-        "elapsed_time": 1.0,
+        "elapsed_time": elapsed_time,
     }
     (target / "run_results.json").write_text(json.dumps(payload))
 
@@ -468,6 +469,20 @@ class TestDbtInvocations:
         assert [i.invocation_id for i in inside] == ["inv-b", "inv-a"]
         assert earlier == []
         assert all(before <= i.captured_at <= after for i in inside)
+
+    def test_elapsed_seconds_is_dbts_elapsed_time_or_none(self, tmp_path):
+        from dataclasses import replace
+
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+        from tycoon.observability import capture_dbt
+
+        _write_run_results(tmp_path, "inv-timed", _at(1), {"model.p.orders": "success"}, elapsed_time=3.75)
+        with DuckDBFileBackend(tmp_path / ".tycoon" / "metadata.duckdb") as backend:
+            capture_dbt(backend, tmp_path / "dbt_project", command="build")
+            backend.record_dbt_invocation(replace(_invocation("inv-untimed", started=_at(2)), elapsed_s=None))
+            elapsed = {i.invocation_id: i.elapsed_seconds for i in backend.dbt_invocations()}
+
+        assert elapsed == {"inv-timed": 3.75, "inv-untimed": None}
 
 
 class TestDbtNodeResults:
