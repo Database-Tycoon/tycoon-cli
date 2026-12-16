@@ -29,6 +29,19 @@ def ensure_schema(metadata_db: Path) -> None:
         con.close()
 
 
+def create_store_if_missing(location: MetadataLocation) -> bool:
+    """Create the store with its schema when it is a local file that doesn't exist yet.
+
+    Returns True when it created the file. An existing store is not opened, and
+    a location that isn't a local file (MotherDuck) is left alone.
+    """
+    file = location.file
+    if file is None or file.exists():
+        return False
+    ensure_schema(file)
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Parquet export
 # ---------------------------------------------------------------------------
