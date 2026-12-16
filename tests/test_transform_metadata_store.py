@@ -9,6 +9,7 @@ asserts on it after the command returns. Nothing in tycoon is patched.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -134,6 +135,23 @@ def test_uncreatable_store_warns_and_dbt_still_runs(cli_runner, tmp_path, monkey
 
     assert result.exit_code == 0, result.output
     assert "Could not create the metadata store" in " ".join(result.output.split())
+    assert "Traceback" not in result.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="directory modes are not enforced on Windows")
+@pytest.mark.skipif(sys.platform != "win32" and os.geteuid() == 0, reason="root ignores directory modes")
+def test_unwritable_store_directory_warns_and_dbt_still_runs(cli_runner, tmp_path, monkeypatch):
+    root = _project(tmp_path, monkeypatch)
+    tycoon_dir = root / ".tycoon"
+    tycoon_dir.chmod(0o555)
+    try:
+        result = cli_runner.invoke(app, ["data", "transform", "run"])
+    finally:
+        tycoon_dir.chmod(0o755)
+
+    assert result.exit_code == 0, result.output
+    assert "Could not create the metadata store" in " ".join(result.output.split())
+    assert "metadata.duckdb" in "".join(result.output.split())
     assert "Traceback" not in result.output
 
 
