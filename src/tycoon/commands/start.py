@@ -122,7 +122,9 @@ def _preflight_checks(targets: list[str]) -> None:
             info("Quack serves a local warehouse file, and this warehouse is on MotherDuck. Skipping Quack.")
             targets.remove("quack")
         elif not config.local_db.exists():
-            info(f"No warehouse at {config.local_db} yet. Skipping Quack; run `tycoon data transform run` first.")
+            info(
+                f"No warehouse at {escape(str(config.local_db))} yet. Skipping Quack; run `tycoon data transform run` first."
+            )
             targets.remove("quack")
         elif not quack.extension_available():
             info("Quack extension unavailable (needs duckdb core_nightly) — serving the warehouse in file mode.")

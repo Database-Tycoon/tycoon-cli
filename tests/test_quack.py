@@ -258,6 +258,20 @@ class TestStartPreflight:
         assert targets == []
         probe.assert_not_called()
 
+    def test_a_missing_warehouse_path_with_markup_is_printed_literally(self, tmp_path, monkeypatch):
+        root = tmp_path / "data[/red]x"
+        root.mkdir(parents=True)
+        self._bind(root, monkeypatch)
+        from tycoon.commands.start import _preflight_checks
+        from tycoon.utils import console as console_mod
+
+        targets = ["quack"]
+        with console_mod.console.capture() as captured, patch("tycoon.quack.extension_available") as probe:
+            _preflight_checks(targets)
+        assert targets == []
+        probe.assert_not_called()
+        assert "data[/red]x" in captured.get().replace("\n", "")
+
 
 class TestStartServerStep:
     def _bind(self, tmp_path, monkeypatch):
