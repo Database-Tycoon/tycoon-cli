@@ -963,7 +963,7 @@ class TestSchemaRawNotManaged:
         [
             "stack: {ingestion_managed: false}",
             "stack: {ingestion: none}",
-            "stack: {ingestion: fivetran, ingestion_managed: false}",
+            "stack: {ingestion: fivetran}",
         ],
     )
     def test_unmanaged_ingestion_shows_not_managed(self, tmp_path, monkeypatch, cli_runner, stack):
