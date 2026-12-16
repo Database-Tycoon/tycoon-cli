@@ -32,14 +32,20 @@ Display
 Rill's ``local_file`` connector.
 
 Capture is best-effort for the failures it can expect after a run. The
-``capture_*_safe`` wrappers catch DuckDB, file and value errors (an
-unwritable metadata file, a missing or malformed artifact), print a
-warning on stderr that names the cause, and leave the command's exit
+``capture_*_safe`` wrappers catch DuckDB errors, file errors raised
+while writing, and value errors such as a non-UTF-8 artifact. They print
+a warning on stderr that names the cause and leave the command's exit
 code alone: ingestion and dbt invocations do not fail because of
-observability bookkeeping. Any other error is a bug and surfaces to the
-caller. ``is_metadata_store_failure`` tells a caller whether a returned
-error means the metadata file itself could not be opened or written, so
-it can warn once instead of once per capture step.
+observability bookkeeping. A missing or unparseable artifact
+(``run_results.json``, ``manifest.json``, ``trace.pickle``) is not an
+error: the capture functions skip it silently, so nothing warns. Any
+other error is a bug and surfaces to the caller.
+
+The dbt wrappers also return the error they caught, and
+``is_metadata_store_failure`` tells a caller whether it means the
+metadata file itself could not be opened or written, so it can warn once
+instead of once per capture step. The dlt wrappers return ``None`` and
+have no such parameter.
 
 Layout
 ------
