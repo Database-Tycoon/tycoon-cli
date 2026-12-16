@@ -21,7 +21,12 @@ from rich.markup import escape
 
 from tycoon.config import config, redact_secrets
 from tycoon.core.events import SourceFreshnessChecked
-from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_token, resolve_profile
+from tycoon.dbt_profiles import (
+    ProfileOverrides,
+    local_duckdb_file,
+    motherduck_locations_without_token,
+    resolve_profile,
+)
 from tycoon.deprecation import TycoonWarning
 from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 from tycoon.motherduck import has_motherduck_token, missing_token_message
@@ -397,6 +402,21 @@ class _DbtInvocation:
     finished_at: float
 
 
+def _create_warehouse_dir(raw_target: dict[str, Any]) -> None:
+    """Create the directory of the target's local DuckDB file; DuckDB won't, and dbt's error doesn't say so.
+
+    Only the directory: the database file is dbt's to open, so an unloaded raw
+    database still gets dbt's own error.
+    """
+    db_file = local_duckdb_file(raw_target, config.dbt_project_dir)
+    if db_file is None:
+        return
+    try:
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        warn(f"Could not create {escape(str(db_file.parent))}: {escape(str(exc))}")
+
+
 def _invoke_dbt(
     subcommand: Sequence[str],
     *,
@@ -407,7 +427,7 @@ def _invoke_dbt(
     full_refresh: bool,
     extra: list[str] | None = None,
 ) -> _DbtInvocation:
-    """Resolve the profile, refuse a MotherDuck target with no token, and stream dbt.
+    """Resolve the profile, refuse a MotherDuck target with no token, create the warehouse directory and stream dbt.
 
     ``subcommand`` is one or more words (``["run"]``, ``["source", "freshness"]``);
     the resolved options follow it, and ``extra`` comes last.
@@ -418,6 +438,7 @@ def _invoke_dbt(
         profile=profile, profiles_dir=profiles_dir, target=target
     )
     _refuse_motherduck_without_token(raw_target)
+    _create_warehouse_dir(raw_target)
 
     cmd = [dbt, *subcommand, "--target", resolved_target]
     if resolved_dir is not None:
