@@ -33,10 +33,12 @@ your warehouse:
 ```yaml
 - name: mart_orders
   source: warehouse.main.mart_orders
+  description: One row per order.   # from the dbt model's description
   primary_key:
     - id
   fields:
     - name: id
+      description: Order identifier.   # from the dbt column's description
       expression:
         dialects:
           - dialect: ANSI_SQL
@@ -62,6 +64,11 @@ your warehouse:
             expression: total_amount
                                 # No `dimension:` → measure-eligible
 ```
+
+Dataset and field `description` values come from the dbt manifest when the
+model or column has one. Regenerating a file that still has the sentinel
+line replaces any descriptions you wrote by hand, so document the model in
+dbt instead, or remove the sentinel line to keep the file as you edited it.
 
 ## What you fill in
 

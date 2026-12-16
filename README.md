@@ -59,6 +59,7 @@ Already have a pipeline? `tycoon init` will ask about your ingestion tool, wareh
 | Command | Description |
 |---|---|
 | `tycoon init` | Scaffold a new project |
+| `tycoon doctor` | Check the project setup and whether staging models read each registered source |
 | `tycoon data sources catalog` | Browse available source integrations |
 | `tycoon data sources add <type>` | Register a new data source |
 | `tycoon data sources list` | List sources configured in this project |

@@ -22,7 +22,7 @@ def status_table(rows: list[tuple[str, str, str]], title: str = "Status") -> Tab
     table.add_column("Status", style="bold")
     table.add_column("Detail", style="dim")
     for component, status, detail in rows:
-        style = "green" if status == "OK" else "red" if status == "FAIL" else "yellow"
+        style = {"OK": "green", "FAIL": "red", "SKIP": "dim"}.get(status, "yellow")
         table.add_row(component, f"[{style}]{status}[/{style}]", detail)
     return table
 
