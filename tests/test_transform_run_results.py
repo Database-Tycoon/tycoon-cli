@@ -240,3 +240,17 @@ def test_a_read_only_store_is_reported_by_the_manifest_capture_when_there_is_no_
     assert output.count("Couldnotrecord") == 1
     assert "notrecorded" not in output
     assert "CouldnotrefreshtheRillusagedashboards" not in output
+
+
+def test_run_all_records_a_dbt_build_that_fails_before_writing_run_results(cli_runner, project):
+    dbt = project.parent / "bin" / "dbt"
+    dbt.write_text("#!/bin/sh\nmkdir -p target\nexit 2\n")
+
+    result = cli_runner.invoke(app, ["data", "run-all", "--skip-ingest"])
+
+    assert result.exit_code == 2, result.output
+    [run] = _dbt_runs(project)
+    assert run.command == "build"
+    assert run.exit_code == 2
+    assert run.models_run == 0
+    assert run.failed
