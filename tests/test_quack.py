@@ -316,6 +316,25 @@ class TestQueryViaQuack:
         connect.assert_called_once_with("tok")
         assert "Quack" in result.output  # label flags the routing
 
+    @pytest.mark.parametrize("secrets", ["[]\n", "false\n", 'quack: {token: "bad token;"}\n'])
+    def test_an_unreadable_token_falls_back_to_the_warehouse_file(self, cli_runner, tmp_path, monkeypatch, secrets):
+        import duckdb
+
+        self._bind(tmp_path, monkeypatch)
+        (tmp_path / "data").mkdir()
+        duckdb.connect(str(tmp_path / "data" / "warehouse.duckdb")).close()
+        (tmp_path / ".tycoon").mkdir()
+        (tmp_path / ".tycoon" / "secrets.yml").write_text(secrets)
+
+        with patch("tycoon.quack.connect") as connect:
+            result = cli_runner.invoke(app, ["data", "query", "SELECT 42 AS answer"])
+
+        assert result.exit_code == 0, result.output
+        assert result.exception is None
+        connect.assert_not_called()
+        assert "42" in result.output
+        assert "Reading the warehouse file directly" in " ".join(result.output.split())
+
     def test_raw_query_never_uses_quack(self, cli_runner, tmp_path, monkeypatch):
         """--raw is file-based; the Quack server only holds the warehouse."""
         self._bind(tmp_path, monkeypatch)
