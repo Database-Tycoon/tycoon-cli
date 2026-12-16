@@ -241,36 +241,45 @@ def start_server(db_path: Path, token: str, log_path: Path, *, timeout: float = 
     """Serve *db_path* over Quack in a background process and return it.
 
     Returns once the server reports it is serving. Raises ``QuackStartError``
-    if it exits or stays silent for *timeout* seconds; its stderr is kept in
-    *log_path*.
+    if it exits or stays silent for *timeout* seconds, or if the log file or
+    the process can't be created; its stderr is kept in *log_path*.
     """
     import select
     import subprocess
 
     if not _TOKEN_RE.match(token):
         raise QuackTokenError("The Quack token holds characters other than [A-Za-z0-9_-].")
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("w") as log:
-        proc = subprocess.Popen(
-            [sys.executable, "-c", _SERVER_SCRIPT, str(db_path), QUACK_URI],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=log,
-            text=True,
-            # Ctrl-C in the terminal goes to `tycoon start`, which stops the
-            # server itself, so the server's own traceback never prints.
-            start_new_session=True,
-        )
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("w") as log:
+            proc = subprocess.Popen(
+                [sys.executable, "-c", _SERVER_SCRIPT, str(db_path), QUACK_URI],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=log,
+                text=True,
+                # Ctrl-C in the terminal goes to `tycoon start`, which stops the
+                # server itself, so the server's own traceback never prints.
+                start_new_session=True,
+            )
+    except OSError as exc:
+        raise QuackStartError(f"The Quack server didn't start: {exc}") from exc
     assert proc.stdin is not None and proc.stdout is not None
-    proc.stdin.write(token + "\n")
-    proc.stdin.flush()
+    try:
+        proc.stdin.write(token + "\n")
+        proc.stdin.flush()
+    except BrokenPipeError:
+        pass  # The server already exited; its log says why.
     ready, _, _ = select.select([proc.stdout], [], [], timeout)
     if ready and proc.stdout.readline().strip() == "ready":
         return proc
 
     proc.kill()
     proc.wait()
-    lines = [line for line in log_path.read_text().splitlines() if line.strip()]
+    try:
+        lines = [line for line in log_path.read_text().splitlines() if line.strip()]
+    except OSError:
+        lines = []
     cause = lines[-1] if lines else f"no response in {timeout:.0f} seconds"
     raise QuackStartError(f"The Quack server didn't start: {cause} (full log: {log_path})")
 

@@ -128,6 +128,24 @@ class TestServeAndProbes:
             quack.start_server(tmp_path / "missing" / "wh.duckdb", "SEKRIT", log, timeout=60)
         assert log.read_text().strip()
 
+    @_posix_only
+    def test_start_server_reports_an_unwritable_log_as_a_start_failure(self, tmp_path):
+        log = tmp_path / "quack.log"
+        log.touch(mode=0o400)
+        log.chmod(0o400)
+        try:
+            with pytest.raises(quack.QuackStartError, match="didn't start: .*Permission denied"):
+                quack.start_server(tmp_path / "wh.duckdb", "SEKRIT", log)
+        finally:
+            log.chmod(0o600)
+
+    def test_start_server_reports_a_process_that_cannot_launch(self, tmp_path):
+        with (
+            patch("subprocess.Popen", side_effect=OSError("exec format error")),
+            pytest.raises(quack.QuackStartError, match="exec format error"),
+        ):
+            quack.start_server(tmp_path / "wh.duckdb", "SEKRIT", tmp_path / "quack.log")
+
     def test_is_server_running_delegates_to_port_check(self):
         with patch("tycoon.quack.is_port_in_use", return_value=True) as p:
             assert quack.is_server_running() is True
