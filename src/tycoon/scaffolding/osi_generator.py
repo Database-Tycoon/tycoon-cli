@@ -150,7 +150,9 @@ def scaffold_osi(
 
     mart_set, discovery_warnings = _resolve_marts_from_manifest(dbt_project_dir)
     try:
-        datasets, ds_warnings = _build_datasets(warehouse_db, mart_set=mart_set)
+        datasets, ds_warnings = _build_datasets(
+            warehouse_db, mart_set=mart_set, model_docs=_load_model_docs(dbt_project_dir)
+        )
     except WarehouseOpenError as exc:
         outcome = "was left as it was" if out_path.exists() else "was not written"
         return ScaffoldResult(out_path=out_path, error=f"{exc}. {out_path} {outcome}.")
@@ -253,10 +255,50 @@ def _resolve_marts_from_manifest(
     return {(m.schema or "main", m.name) for m in marts}, []
 
 
+@dataclass(frozen=True)
+class _ModelDocs:
+    """Descriptions a dbt model carries: its own and one per documented column."""
+
+    description: str = ""
+    columns: dict[str, str] = field(default_factory=dict)
+
+
+def _non_empty_text(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _load_model_docs(dbt_project_dir: Path | None) -> dict[tuple[str, str], _ModelDocs]:
+    """Map ``(schema, name)`` to the descriptions in the dbt manifest.
+
+    Empty when there is no ``dbt_project_dir`` or no readable manifest, and
+    blank descriptions are left out, so those datasets are emitted unchanged.
+    """
+    manifest = load_manifest(dbt_project_dir) if dbt_project_dir is not None else None
+    nodes = manifest.get("nodes") if isinstance(manifest, dict) else None
+    if not isinstance(nodes, dict):
+        return {}
+
+    docs: dict[tuple[str, str], _ModelDocs] = {}
+    for node in nodes.values():
+        if not isinstance(node, dict) or node.get("resource_type") != "model" or not node.get("name"):
+            continue
+        raw_columns = node.get("columns")
+        columns = {}
+        for key, column in raw_columns.items() if isinstance(raw_columns, dict) else ():
+            text = _non_empty_text(column.get("description")) if isinstance(column, dict) else ""
+            if text:
+                columns[str(column.get("name") or key)] = text
+        description = _non_empty_text(node.get("description"))
+        if description or columns:
+            docs[(node.get("schema") or "main", node["name"])] = _ModelDocs(description, columns)
+    return docs
+
+
 def _build_datasets(
     warehouse_db: Path | str,
     *,
     mart_set: set[tuple[str, str]] | None = None,
+    model_docs: dict[tuple[str, str], _ModelDocs] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Introspect DuckDB and return (datasets, warnings).
 
@@ -271,6 +313,8 @@ def _build_datasets(
         When provided, only ``(schema, table)`` pairs in this set are
         treated as marts. When ``None`` (no dbt manifest available),
         fall back to prefix matching on the table name.
+    model_docs
+        dbt model and column descriptions to carry onto datasets and fields.
     """
     warnings: list[str] = []
     out: list[dict[str, Any]] = []
@@ -308,7 +352,7 @@ def _build_datasets(
             if not cols:
                 warnings.append(f"{schema}.{table}: no columns found, skipping.")
                 continue
-            out.append(_build_dataset_entry(db_name, schema, table, cols))
+            out.append(_build_dataset_entry(db_name, schema, table, cols, (model_docs or {}).get((schema, table))))
     except duckdb.Error as exc:
         raise _warehouse_error("Could not read warehouse", warehouse_db, exc) from None
     finally:
@@ -337,11 +381,16 @@ def _build_dataset_entry(
     schema: str,
     table: str,
     cols: list[tuple[str, str]],
+    docs: _ModelDocs | None = None,
 ) -> dict[str, Any]:
     """One Dataset dict, conformant to the Ossie Dataset schema."""
+    docs = docs or _ModelDocs()
     fields_out: list[dict[str, Any]] = []
     for col_name, data_type in cols:
-        fields_out.append(_build_field_entry(col_name, data_type))
+        field_entry = _build_field_entry(col_name, data_type)
+        if col_name in docs.columns:
+            field_entry["description"] = docs.columns[col_name]
+        fields_out.append(field_entry)
 
     primary_key = _guess_primary_key(table, cols)
 
@@ -349,6 +398,8 @@ def _build_dataset_entry(
         "name": table,
         "source": f"{db_name}.{schema}.{table}",
     }
+    if docs.description:
+        entry["description"] = docs.description
     if primary_key:
         entry["primary_key"] = primary_key
     entry["fields"] = fields_out
