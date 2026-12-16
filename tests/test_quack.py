@@ -268,18 +268,25 @@ class TestStartServerStep:
         quack.ensure_token(tmp_path)
 
     def test_a_server_that_fails_to_start_is_reported_and_skipped(self, tmp_path, monkeypatch):
+        # A warehouse in a missing directory makes the real server exit at
+        # connect. The bracketed directory name lands in the reported cause.
+        (tmp_path / "tycoon.yml").write_text(
+            "name: t\nversion: 0.1.0\n"
+            "database:\n  raw: data/raw.duckdb\n  warehouse: missing[boom]/wh.duckdb\n"
+            "sources: {}\n"
+        )
         self._bind(tmp_path, monkeypatch)
         from tycoon.commands.start import _start_server
 
-        failure = quack.QuackStartError("The Quack server didn't start: [boom] (full log: x)")
         with (
             patch("tycoon.quack.is_server_running", return_value=False),
-            patch("tycoon.quack.start_server", side_effect=failure),
             patch("tycoon.commands.start.error") as error,
         ):
             assert _start_server("quack") is None
+        message = error.call_args.args[0]
+        assert "didn't start" in message
         # Escaped, so Rich prints the brackets instead of reading them as markup.
-        assert "\\[boom]" in error.call_args.args[0]
+        assert "missing\\[boom]" in message
 
     def test_a_busy_port_is_reported_and_skipped(self, tmp_path, monkeypatch):
         self._bind(tmp_path, monkeypatch)
