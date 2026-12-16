@@ -9,6 +9,7 @@ from pathlib import Path
 
 import duckdb
 
+from tycoon.core.errors import MetadataUnavailable
 from tycoon.core.events import DBT_ERROR_STATUSES
 from tycoon.deprecation import TycoonWarning
 from tycoon.observability.store import ensure_schema
@@ -468,10 +469,11 @@ _CAPTURE_ERRORS = (duckdb.Error, OSError, ValueError)
 def is_metadata_store_failure(exc: BaseException | None) -> bool:
     """True when ``exc`` means the metadata file could not be opened or written.
 
-    A read-only, locked or corrupt DuckDB file raises ``duckdb.IOException``. Other
-    DuckDB errors, such as a conversion error from one odd value, are not store failures.
+    A read-only, locked or corrupt DuckDB file raises ``duckdb.IOException``, or
+    ``MetadataUnavailable`` when it comes through a metadata backend. Other DuckDB
+    errors, such as a conversion error from one odd value, are not store failures.
     """
-    return isinstance(exc, (duckdb.IOException, OSError))
+    return isinstance(exc, (duckdb.IOException, OSError, MetadataUnavailable))
 
 
 def capture_dbt_safe(
