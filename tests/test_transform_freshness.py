@@ -374,6 +374,7 @@ def test_transform_run_on_a_corrupt_store_warns_once_and_keeps_dbt_exit_code(pro
     stderr = " ".join(result.stderr.split())
     assert f"Warning: this run was not recorded in {meta}: IO Error:" in stderr
     assert stderr.count("not recorded") == 1
+    assert "Could not record" not in stderr
     assert "Could not refresh the Rill usage dashboards" not in stderr
     assert "dbt run exited with code 2" in _output(result)
 
