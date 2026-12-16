@@ -141,6 +141,54 @@ class TestHistoryList:
         assert "dbt" in result.stdout
         assert "build" in result.stdout
         assert "inv-abcd" in result.stdout
+        assert "12 nodes" in result.stdout
+        assert "models" not in result.stdout
+
+    def test_dbt_row_uses_singular_node_for_one(self, history_project, cli_runner):
+        _seed_events(
+            history_project,
+            [
+                DbtRunCompleted(
+                    event_id="inv-onenode1",
+                    source_id="dbt",
+                    runtime_id="dbt",
+                    command="build",
+                    target="dev",
+                    models_run=1,
+                    models_passed=1,
+                    models_errored=0,
+                    duration_seconds=1.0,
+                    timestamp=datetime(2026, 4, 19, 16, 0, tzinfo=UTC),
+                ),
+            ],
+        )
+        result = cli_runner.invoke(app, ["data", "history"])
+        assert result.exit_code == 0
+        assert "1 node" in result.stdout
+        assert "1 nodes" not in result.stdout
+
+    def test_freshness_row_uses_singular_source_for_one(self, history_project, cli_runner):
+        _seed_events(
+            history_project,
+            [
+                DbtRunCompleted(
+                    event_id="inv-fresh001",
+                    source_id="dbt",
+                    runtime_id="dbt",
+                    command="source freshness",
+                    target="dev",
+                    models_run=1,
+                    models_passed=1,
+                    models_errored=0,
+                    duration_seconds=1.0,
+                    timestamp=datetime(2026, 4, 19, 16, 0, tzinfo=UTC),
+                ),
+            ],
+        )
+        result = cli_runner.invoke(app, ["data", "history"])
+        assert result.exit_code == 0
+        assert "1 source" in result.stdout
+        assert "1 sources" not in result.stdout
 
     def test_filters_by_tool_dlt(self, history_project, cli_runner):
         _seed_events(
