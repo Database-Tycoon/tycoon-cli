@@ -178,8 +178,20 @@ class TestStartPreflight:
 
 
 @pytest.mark.subprocess_e2e
-def test_start_reports_a_malformed_token_without_a_traceback(tmp_path):
-    """A tampered `.tycoon/secrets.yml` gives a clean error and exit 1 (#157)."""
+@pytest.mark.parametrize(
+    "project_name",
+    [
+        "project",
+        "a[/x]b",  # a closing tag Rich would reject with MarkupError
+        "b[bold]c",  # a style tag Rich would swallow
+    ],
+)
+def test_start_reports_a_malformed_token_without_a_traceback(tmp_path, project_name):
+    """A tampered `.tycoon/secrets.yml` gives a clean error and exit 1 (#157).
+
+    The message names the secrets file, so a project path holding Rich markup
+    must print literally, not crash or vanish.
+    """
     import os
     import shutil
     import subprocess
@@ -187,7 +199,7 @@ def test_start_reports_a_malformed_token_without_a_traceback(tmp_path):
     binary = shutil.which("tycoon")
     if not binary:
         pytest.skip("`tycoon` binary not on PATH. Run via `uv run pytest` so the venv's bin dir is active.")
-    project = tmp_path / "project"
+    project = tmp_path / project_name
     (project / ".tycoon").mkdir(parents=True)
     (project / "data").mkdir()
     (project / "data" / "warehouse.duckdb").touch()
@@ -200,7 +212,8 @@ def test_start_reports_a_malformed_token_without_a_traceback(tmp_path):
     hooks = tmp_path / "hooks"
     hooks.mkdir()
     (hooks / "sitecustomize.py").write_text("import tycoon.quack\ntycoon.quack.extension_available = lambda: True\n")
-    env = {**os.environ, "PYTHONPATH": str(hooks), "HOME": str(tmp_path / "home")}
+    # A wide terminal keeps the path on one line so it can be matched whole.
+    env = {**os.environ, "PYTHONPATH": str(hooks), "HOME": str(tmp_path / "home"), "COLUMNS": "1000"}
 
     result = subprocess.run(
         [binary, "start", "--only", "quack"], cwd=project, env=env, capture_output=True, text=True, timeout=60
@@ -210,6 +223,8 @@ def test_start_reports_a_malformed_token_without_a_traceback(tmp_path):
     output = result.stdout + result.stderr
     assert "Malformed Quack token" in output
     assert "Traceback" not in output
+    assert project_name in output
+    assert "([A-Za-z0-9_-])" in output
 
 
 # ---------------------------------------------------------------------------

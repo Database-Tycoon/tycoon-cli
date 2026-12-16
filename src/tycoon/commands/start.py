@@ -9,6 +9,7 @@ import threading
 from pathlib import Path
 
 import typer
+from rich.markup import escape
 
 from tycoon.config import config
 from tycoon.utils.console import console, error, header, info, success, warn
@@ -120,7 +121,7 @@ def _preflight_checks(targets: list[str]) -> None:
             try:
                 quack.ensure_token(config.root)
             except quack.QuackTokenError as exc:
-                error(str(exc))
+                error(escape(str(exc)))
                 raise typer.Exit(1) from None
 
 
