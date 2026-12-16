@@ -180,23 +180,45 @@ class TestUsageDashboardRefreshDuringGenerate:
         assert (rill_dir / "sources" / "stg_shop__orders.yaml").exists()
 
 
+_ANALYZE_TYCOON_YML = (
+    "name: demo\n"
+    "version: 0.1.0\n"
+    "database:\n"
+    "  raw: data/raw.duckdb\n"
+    "  warehouse: data/warehouse.duckdb\n"
+    "sources:\n"
+    "  src_a:\n"
+    "    type: rest_api\n"
+    "    schema: shop\n"
+)
+
+
+def test_analyze_rill_on_a_corrupt_run_history_warns_and_exits_0(
+    cli_runner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _, rill_dir = _project_with_raw_table(tmp_path)
+    (tmp_path / "tycoon.yml").write_text(_ANALYZE_TYCOON_YML)
+    metadata = tmp_path / ".tycoon" / "metadata.duckdb"
+    metadata.parent.mkdir()
+    metadata.write_bytes(b"this is not a duckdb database file")
+
+    result = cli_runner.invoke(app, ["data", "analyze", "src_a", "--no-dbt", "--rill"])
+
+    assert result.exit_code == 0, result.output
+    output = " ".join(result.output.split())
+    assert "Could not refresh the Rill usage dashboards (IOException:" in output
+    assert "not a valid DuckDB database file" in output
+    assert (rill_dir / "sources" / "stg_src_a__orders.yaml").exists()
+
+
 def test_unexpected_refresh_error_fails_analyze_rill_with_exit_code_1(
     cli_runner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only DuckDB and file errors are downgraded to a warning; anything else is a bug."""
+    """Only DuckDB, file and run-history (`MetadataError`) errors are downgraded to a warning; anything else is a bug."""
     monkeypatch.chdir(tmp_path)
     _project_with_raw_table(tmp_path)
-    (tmp_path / "tycoon.yml").write_text(
-        "name: demo\n"
-        "version: 0.1.0\n"
-        "database:\n"
-        "  raw: data/raw.duckdb\n"
-        "  warehouse: data/warehouse.duckdb\n"
-        "sources:\n"
-        "  src_a:\n"
-        "    type: rest_api\n"
-        "    schema: shop\n"
-    )
+    (tmp_path / "tycoon.yml").write_text(_ANALYZE_TYCOON_YML)
     metadata = tmp_path / ".tycoon" / "metadata.duckdb"
     metadata.parent.mkdir()
     duckdb.connect(str(metadata)).close()
@@ -205,7 +227,7 @@ def test_unexpected_refresh_error_fails_analyze_rill_with_exit_code_1(
 
     def connect(database, *args, **kwargs):
         # duckdb is the external boundary: make the metadata read fail with
-        # something that is neither a duckdb.Error nor an OSError.
+        # something that is neither a duckdb.Error, an OSError nor a MetadataError.
         if str(database).endswith("metadata.duckdb"):
             raise RuntimeError("unexpected failure reading run history")
         return real_connect(database, *args, **kwargs)

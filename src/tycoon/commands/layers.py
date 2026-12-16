@@ -24,6 +24,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from tycoon.config import load_config
+from tycoon.core.errors import MetadataError, failure_summary
 from tycoon.deprecation import TycoonWarning
 from tycoon.layers import (
     Layer,
@@ -66,9 +67,9 @@ def _sources_from_backend(metadata_db: Path) -> dict[str, dict]:
             events = b.query_events(EventFilter(event_type="run_completed"))
     except duckdb.CatalogException:
         return {}
-    except (duckdb.Error, OSError) as exc:
+    except (duckdb.Error, OSError, MetadataError) as exc:
         warnings.warn(
-            f"Run history could not be read: {type(exc).__name__}: {exc}. Showing sources without run history.",
+            f"Run history could not be read: {failure_summary(exc)}. Showing sources without run history.",
             TycoonWarning,
             stacklevel=2,
         )

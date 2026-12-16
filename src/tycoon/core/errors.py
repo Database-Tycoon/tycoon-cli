@@ -60,3 +60,32 @@ class MissingExtra(DestinationError):
     def __reduce__(self) -> tuple[Any, ...]:
         # The default replays only ``args``; the state restores ``extra`` and ``fix``.
         return (type(self), self.args, self.__dict__)
+
+
+class MetadataError(TycoonError):
+    """tycoon's run-history store could not answer."""
+
+    code = "metadata.error"
+
+
+class MetadataStoreMissing(MetadataError):
+    """A read-only open found no store: nothing has been captured yet."""
+
+    code = "metadata.missing"
+
+
+class MetadataUnavailable(MetadataError):
+    """The store exists but can't be read now: locked, unreadable, or its MotherDuck token is missing."""
+
+    code = "metadata.unavailable"
+
+
+def failure_summary(exc: BaseException) -> str:
+    """``Type: message`` for a one-line warning about a failed read or write.
+
+    A ``MetadataError`` raised from a DuckDB failure keeps DuckDB's message and
+    chains DuckDB's exception; naming that exception's class keeps the warning
+    the same as when the DuckDB error reached the handler directly.
+    """
+    named = exc.__cause__ if isinstance(exc, MetadataError) and exc.__cause__ is not None else exc
+    return f"{type(named).__name__}: {exc}"
