@@ -25,8 +25,13 @@ from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_t
 from tycoon.deprecation import TycoonWarning
 from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 from tycoon.motherduck import has_motherduck_token, missing_token_message
-from tycoon.observability import FRESHNESS_LOG_DIR, freshness_event, metadata_db_path, read_freshness_artifacts
-from tycoon.observability.dbt_capture import is_metadata_store_failure
+from tycoon.observability import (
+    FRESHNESS_LOG_DIR,
+    freshness_event,
+    is_metadata_store_failure,
+    metadata_db_path,
+    read_freshness_artifacts,
+)
 from tycoon.scaffolding.osi_generator import scaffold_osi
 from tycoon.utils.console import console, err_console, error, header, info, next_steps, success, warn
 
