@@ -335,6 +335,26 @@ class TestSafeWrappersWarnWithTheCause:
 
         assert isinstance(error, duckdb.ConversionException)
 
+    def test_a_reported_store_failure_does_not_hide_a_failed_snapshot_lookup(self, tmp_path: Path) -> None:
+        meta = metadata_db_path(tmp_path)
+        meta.parent.mkdir(parents=True)
+        with duckdb.connect(str(meta)) as con:
+            con.execute(
+                "CREATE TABLE dbt_manifest_snapshots ("
+                "invocation_id VARCHAR PRIMARY KEY, dbt_schema_version VARCHAR, "
+                "fingerprint_json VARCHAR, captured_at TIMESTAMP)"
+            )
+        dbt_dir = tmp_path / "dbt_project"
+        (dbt_dir / "target").mkdir(parents=True)
+        (dbt_dir / "target" / "manifest.json").write_text(json.dumps(_manifest()))
+
+        with pytest.warns(TycoonWarning, match=r"Could not record dbt schema changes .*BinderException"):
+            error = capture_dbt_manifest_safe(meta, dbt_dir, store_failure_reported=True)
+
+        assert isinstance(error, MetadataUnavailable)
+        assert isinstance(error.__cause__, duckdb.BinderException)
+        assert not is_metadata_store_failure(error)
+
     def test_a_manifest_whose_nodes_are_a_list_is_skipped_silently(self, tmp_path: Path) -> None:
         meta = metadata_db_path(tmp_path)
         ensure_schema(meta)

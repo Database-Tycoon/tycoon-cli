@@ -56,6 +56,11 @@ class ManifestSnapshot:
     ``fingerprint`` maps each model, seed and snapshot's unique id to its
     ``resource_type``, ``checksum`` and ``columns``; it is ``None`` when a
     stored snapshot's fingerprint can't be read.
+
+    Unlike the other records a read returns, this one is a dataclass on
+    purpose: ``latest_manifest_snapshot`` returns the same record that
+    ``record_manifest_snapshot`` writes, so a snapshot read back can be
+    compared with, or written as, one built from a manifest.
     """
 
     invocation_id: str

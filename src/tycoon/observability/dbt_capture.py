@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -22,8 +23,8 @@ from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 @contextmanager
 def _opened(metadata_db: Path | MetadataBackend) -> Iterator[MetadataBackend]:
     """The backend to record into: a file path is opened (and closed) here, an open backend is used as given."""
-    if isinstance(metadata_db, Path):
-        with DuckDBFileBackend(metadata_db) as backend:
+    if isinstance(metadata_db, (str, os.PathLike)):
+        with DuckDBFileBackend(Path(metadata_db)) as backend:
             yield backend
     else:
         yield metadata_db
@@ -396,9 +397,13 @@ def is_metadata_store_failure(exc: BaseException | None) -> bool:
 
     A read-only, locked or corrupt DuckDB file raises ``duckdb.IOException``, or
     ``MetadataUnavailable`` when it comes through a metadata backend. Other DuckDB
-    errors, such as a conversion error from one odd value, are not store failures.
+    errors, such as a conversion error from one odd value or a read the backend
+    wraps in ``MetadataUnavailable`` because a table lacks a column, are not store
+    failures.
     """
-    return isinstance(exc, (duckdb.IOException, OSError, MetadataUnavailable))
+    if isinstance(exc, MetadataUnavailable):
+        return exc.__cause__ is None or isinstance(exc.__cause__, (duckdb.IOException, OSError))
+    return isinstance(exc, (duckdb.IOException, OSError))
 
 
 def capture_dbt_safe(
