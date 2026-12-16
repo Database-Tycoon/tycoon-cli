@@ -939,3 +939,65 @@ def test_query_write_guard_against_real_motherduck(tmp_path, monkeypatch, cli_ru
         assert name.startswith("tycoon_e2e_scratch_")
         admin.execute(f"DROP DATABASE IF EXISTS {name}")
         admin.close()
+
+
+class TestSchemaRawNotManaged:
+    """gh-731: a missing raw database is not a warning when tycoon doesn't load it."""
+
+    def _project(self, tmp_path: Path, monkeypatch, tycoon_yml: str) -> None:
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "test"\n')
+        (tmp_path / "tycoon.yml").write_text(tycoon_yml)
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        warehouse = duckdb.connect(str(data_dir / "warehouse.duckdb"))
+        warehouse.execute("CREATE TABLE t AS SELECT 1 AS id")
+        warehouse.close()
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("COLUMNS", "200")
+
+    def _raw_row(self, stdout: str) -> str:
+        return next(line for line in stdout.splitlines() if "Raw database" in line)
+
+    @pytest.mark.parametrize(
+        "stack",
+        [
+            "stack: {ingestion_managed: false}",
+            "stack: {ingestion: none}",
+            "stack: {ingestion: fivetran, ingestion_managed: false}",
+        ],
+    )
+    def test_unmanaged_ingestion_shows_not_managed(self, tmp_path, monkeypatch, cli_runner, stack):
+        self._project(tmp_path, monkeypatch, f"name: test\n{stack}\nsources: {{}}\n")
+        result = cli_runner.invoke(app, ["data", "schema"])
+        assert result.exit_code == 0, result.stdout
+        row = self._raw_row(result.stdout)
+        assert "SKIP" in row
+        assert "not managed by tycoon" in row
+        assert "WARN" not in result.stdout
+
+    def test_managed_ingestion_still_warns(self, tmp_path, monkeypatch, cli_runner):
+        self._project(tmp_path, monkeypatch, "name: test\nsources: {}\n")
+        result = cli_runner.invoke(app, ["data", "schema"])
+        row = self._raw_row(result.stdout)
+        assert "WARN" in row
+        assert "not found" in row
+
+    def test_explicit_stack_managed_still_warns(self, tmp_path, monkeypatch, cli_runner):
+        self._project(tmp_path, monkeypatch, "name: test\nstack: {ingestion: dlt}\nsources: {}\n")
+        result = cli_runner.invoke(app, ["data", "schema"])
+        assert "WARN" in self._raw_row(result.stdout)
+
+    def test_raw_flag_still_warns(self, tmp_path, monkeypatch, cli_runner):
+        self._project(tmp_path, monkeypatch, "name: test\nstack: {ingestion_managed: false}\nsources: {}\n")
+        result = cli_runner.invoke(app, ["data", "schema", "--raw"])
+        assert "WARN" in self._raw_row(result.stdout)
+
+    def test_existing_raw_file_is_listed(self, tmp_path, monkeypatch, cli_runner):
+        self._project(tmp_path, monkeypatch, "name: test\nstack: {ingestion_managed: false}\nsources: {}\n")
+        raw = duckdb.connect(str(tmp_path / "data" / "raw.duckdb"))
+        raw.execute("CREATE TABLE r AS SELECT 1 AS id")
+        raw.close()
+        result = cli_runner.invoke(app, ["data", "schema"])
+        row = self._raw_row(result.stdout)
+        assert "OK" in row
+        assert "not managed" not in result.stdout
