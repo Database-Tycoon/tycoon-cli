@@ -125,18 +125,19 @@ class TestWarehouseDirectoryCheck:
         shutil.rmtree(root / "data")
         (root / "dbt" / "dbt_project.yml").write_text(yaml.dump({"name": "fx", "profile": "fx", "version": "1"}))
 
-        def run(path: str | None, adapter: str = "duckdb") -> str:
+        def run(path: str | None, adapter: str = "duckdb", profiles_yml: bytes | None = None) -> str:
             output: dict = {"type": adapter}
             if path is not None:
                 output["path"] = path
             profiles = {"fx": {"target": "dev", "outputs": {"dev": output}}}
-            (root / "dbt" / "profiles.yml").write_text(yaml.dump(profiles))
+            (root / "dbt" / "profiles.yml").write_bytes(profiles_yml or yaml.dump(profiles).encode())
             env = {k: v for k, v in os.environ.items() if k.lower() not in {"motherduck_token", "dbt_profiles_dir"}}
             env.update(HOME=str(home), COLUMNS="400")
             result = subprocess.run(
                 [binary, "doctor"], cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False
             )
             assert "Traceback" not in result.stdout + result.stderr
+            assert result.returncode == 0
             return " ".join((result.stdout + result.stderr).split())
 
         run.root = root
@@ -144,7 +145,7 @@ class TestWarehouseDirectoryCheck:
 
     def test_missing_directory_is_named_with_the_way_to_create_it(self, run_doctor):
         out = run_doctor("../data/fx.duckdb")
-        data_dir = run_doctor.root / "dbt" / ".." / "data"
+        data_dir = run_doctor.root / "data"
         assert "Warehouse directory:" in out
         assert str(data_dir) in out
         assert "does not exist" in out
@@ -161,6 +162,19 @@ class TestWarehouseDirectoryCheck:
     )
     def test_targets_without_a_local_file_are_skipped(self, run_doctor, path):
         assert "Warehouse directory" not in run_doctor(path)
+
+    @pytest.mark.parametrize(
+        "profiles_yml",
+        [
+            b"fx: {target: dev, outputs: {dev: {type: duckdb, path: \xff}}}\n",
+            b"fx: {target: [dev], outputs: {dev: {type: duckdb, path: ../x/a.db}}}\n",
+            b"fx: {target: dev, outputs: {dev: {type: duckdb, path: '~nosuchuser/a.duckdb'}}}\n",
+        ],
+        ids=["non_utf8", "list_target", "unknown_user"],
+    )
+    def test_unreadable_or_odd_profile_never_breaks_doctor(self, run_doctor, profiles_yml):
+        out = run_doctor("unused", profiles_yml=profiles_yml)
+        assert "All checks complete." in out
 
     def test_non_duckdb_target_is_skipped(self, run_doctor):
         assert "Warehouse directory" not in run_doctor("../data/fx.duckdb", adapter="postgres")

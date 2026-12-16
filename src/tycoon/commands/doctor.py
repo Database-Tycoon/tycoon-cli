@@ -451,7 +451,15 @@ def _check_dbt_profile() -> None:
     except Exception as exc:  # defensive: bad YAML shouldn't kill doctor
         warn(f"dbt profile check raised unexpectedly: {exc}")
 
-    _check_warehouse_directory(project)
+    try:
+        _check_warehouse_directory(project)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        RuntimeError,
+    ) as exc:  # unreadable or oddly shaped profiles.yml, unknown ~user
+        warn(f"Warehouse directory check could not run: {escape(str(exc))}")
 
 
 def _local_duckdb_file(raw_target: dict) -> Path | None:
@@ -489,10 +497,10 @@ def _check_warehouse_directory(project) -> None:
     db_file = _local_duckdb_file(resolved.raw_target)
     if db_file is None or db_file.parent.exists():
         return
+    directory = escape(os.path.normpath(db_file.parent))
     warn(
-        f"Warehouse directory: {escape(str(db_file.parent))} does not exist, so dbt can't open "
-        f"{escape(db_file.name)}. `tycoon data transform run` creates it; or run mkdir -p "
-        f"{escape(str(db_file.parent))}."
+        f"Warehouse directory: {directory} does not exist, so dbt can't open "
+        f"{escape(db_file.name)}. `tycoon data transform run` creates it; or run mkdir -p {directory}."
     )
 
 
