@@ -28,7 +28,7 @@ def stop_cmd(
     ),
 ) -> None:
     """Stop tycoon servers started by `tycoon start`."""
-    from tycoon.commands.start import _pid_file, clear_pids
+    from tycoon.commands.start import _pid_file
 
     targets = list(services) if services else _SERVER_NAMES
 
@@ -38,11 +38,16 @@ def stop_cmd(
     elif not _stop_via_ports(targets, force=force):
         raise typer.Exit(1)
 
-    clear_pids()
-
 
 def _stop_via_pid_file(pid_file, targets: list[str]) -> None:
+    """Stop the targets recorded in the PID file and keep the other entries.
+
+    ``tycoon stop rill`` leaves Quack's entry in place, so a later
+    ``tycoon stop quack`` still finds it.
+    """
     import json
+
+    from tycoon.commands.start import clear_pids, write_pids
 
     pids: dict[str, int] = json.loads(pid_file.read_text())
     stopped_any = False
@@ -57,6 +62,12 @@ def _stop_via_pid_file(pid_file, targets: list[str]) -> None:
 
     if not stopped_any:
         info("Nothing to stop.")
+
+    remaining = {name: pid for name, pid in pids.items() if name not in targets}
+    if remaining:
+        write_pids(remaining)
+    else:
+        clear_pids()
 
 
 def _stop_via_ports(targets: list[str], *, force: bool) -> bool:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -97,6 +98,21 @@ def test_pid_file_path_needs_no_force(project, killed):
 
     assert result.exit_code == 0, result.output
     assert killed == [("rill", 4242)]
+
+
+def test_stopping_one_server_keeps_the_others_pid(project, killed):
+    pid_file = project / ".tycoon" / "run" / "pids.json"
+    pid_file.parent.mkdir(parents=True)
+    pid_file.write_text('{"rill": 4242, "quack": 4343}')
+
+    first = CliRunner().invoke(app, ["stop", "rill"])
+    assert first.exit_code == 0, first.output
+    assert json.loads(pid_file.read_text()) == {"quack": 4343}
+
+    second = CliRunner().invoke(app, ["stop", "quack"])
+    assert second.exit_code == 0, second.output
+    assert killed == [("rill", 4242), ("quack", 4343)]
+    assert not pid_file.exists()
 
 
 def _free_port() -> int:
