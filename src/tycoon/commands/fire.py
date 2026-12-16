@@ -38,15 +38,16 @@ from rich.markup import escape
 from rich.table import Table
 
 from tycoon.config import TycoonConfig, load_config
+from tycoon.core.events import DbtRunCompleted
 from tycoon.layers import load_manifest
 from tycoon.observability import metadata_db_path
 from tycoon.utils.console import console, error, header, info, warn
 
 _FIRE_STATUSES = ("fail", "error")
 
-# How long before its DbtRunCompleted event a run's dbt_runs row may have been
-# captured. Both are written by one `tycoon data transform` call, capture
-# first, with only the Rill dashboard refresh in between.
+# How far from its DbtRunCompleted event a run's dbt_runs row may have been
+# captured. Both are written by one `tycoon data transform` call: the event
+# first since v0.2.7, the capture first (then the Rill refresh) before it.
 _EVENT_CAPTURE_WINDOW = datetime.timedelta(minutes=10)
 
 
@@ -171,12 +172,12 @@ def _invocation_for_history_id(metadata_db: Path, prefix: str) -> list[str]:
 
     History lists the ``DbtRunCompleted`` event, whose id is not dbt's
     invocation id. The same transform call captures the run into ``dbt_runs``
-    moments before it writes the event, so the match is the run with the same
-    command captured most recently before the event. Returns a list so an
-    ambiguous history prefix can be reported as such.
+    moments after it writes the event (moments before, up to v0.2.6), so the
+    match is the capture with the same command that belongs to this event (see
+    ``_capture_owner``). Returns a list so an ambiguous history prefix can be
+    reported as such.
     """
     try:
-        from tycoon.core.events import DbtRunCompleted
         from tycoon.core.metadata import EventFilter
         from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 
@@ -188,25 +189,42 @@ def _invocation_for_history_id(metadata_db: Path, prefix: str) -> list[str]:
         event = matches[0]
         with duckdb.connect(str(metadata_db), read_only=True) as con:
             # captured_at holds a UTC-aware value written into a naive column;
-            # the cast in the same session recovers the instant (see dbt_builds).
+            # the cast in the same session recovers the instant (see duckdb_sql.instant).
             rows = con.execute(
-                "SELECT invocation_id, captured_at::TIMESTAMPTZ FROM dbt_runs WHERE command = ?",
+                "SELECT invocation_id, captured_at::TIMESTAMPTZ, elapsed_s FROM dbt_runs WHERE command = ?",
                 [event.command],
             ).fetchall()
     except Exception:
         return []
-    earliest = event.timestamp - _EVENT_CAPTURE_WINDOW
-    candidates = [(at, inv) for inv, at in rows if at is not None and earliest <= at <= event.timestamp]
-    if not candidates:
-        return []
-    at, invocation_id = max(candidates)
-    # A transform that skips the capture (stale run_results.json) still writes
-    # its event. Another event after the candidate's capture means the capture
-    # belongs to that earlier transform, not to this one.
-    others = (e.timestamp for e in events if isinstance(e, DbtRunCompleted) and e.event_id != event.event_id)
-    if any(at < other < event.timestamp for other in others):
-        return []
-    return [invocation_id]
+    same_command = [e for e in events if isinstance(e, DbtRunCompleted) and e.command == event.command]
+    owned = [
+        (abs(at - event.timestamp), invocation_id)
+        for invocation_id, at, elapsed in rows
+        if at is not None
+        and abs(at - event.timestamp) <= _EVENT_CAPTURE_WINDOW
+        and _capture_owner(at, elapsed, same_command) == event.event_id
+    ]
+    return [min(owned)[1]] if owned else []
+
+
+def _capture_owner(captured_at: datetime.datetime, elapsed: float | None, events: list[DbtRunCompleted]) -> str | None:
+    """The id of the ``DbtRunCompleted`` event a ``dbt_runs`` row was captured with.
+
+    It is one of the two events next to the capture in time, since a transform
+    writes its event right after the capture (up to v0.2.6) or right before it
+    (from v0.2.7). An event further away has another event in between, so it
+    belongs to another transform; that also keeps a transform that skipped the
+    capture (stale run_results.json) from borrowing a neighbour's run. Of the two,
+    the one whose duration is the capture's elapsed time wins, as both come from
+    the same run_results.json; then the nearer one.
+    """
+    before = max((e for e in events if e.timestamp <= captured_at), key=lambda e: e.timestamp, default=None)
+    after = min((e for e in events if e.timestamp >= captured_at), key=lambda e: e.timestamp, default=None)
+    near = [e for e in (before, after) if e is not None and abs(e.timestamp - captured_at) <= _EVENT_CAPTURE_WINDOW]
+    if not near:
+        return None
+    owner = min(near, key=lambda e: (e.duration_seconds != elapsed, abs(e.timestamp - captured_at)))
+    return owner.event_id
 
 
 def _resolve_run(metadata_db: Path, ref: str) -> str | None:

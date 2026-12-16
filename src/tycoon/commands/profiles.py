@@ -18,7 +18,8 @@ import typer
 import yaml
 from rich.table import Table
 
-from tycoon.config import config
+from tycoon.commands.context import project_config
+from tycoon.config import TycoonConfig, config
 from tycoon.dbt_profiles import (
     ProfileOverrides,
     discover_profiles,
@@ -51,23 +52,24 @@ _TARGET_OPTION = typer.Option(
 )
 
 
-def _require_project() -> None:
+def _require_project(cfg: TycoonConfig) -> None:
     """Bail when there's no tycoon.yml — every subcommand needs one."""
-    if not config.has_project_file:
+    if not cfg.has_project_file:
         error("No tycoon.yml found. Run [bold]tycoon init[/bold] first, or cd into an existing tycoon project.")
         raise typer.Exit(1)
 
 
 def _resolve_for_cli(
+    cfg: TycoonConfig,
     profile: str | None,
     profiles_dir: Path | None,
     target: str | None,
 ):
     """Centralized resolve_profile call; returns ResolvedProfile | None."""
-    project = config.project
+    project = cfg.project
     return resolve_profile(
-        project_root=config.root,
-        dbt_project_dir=config.dbt_project_dir,
+        project_root=cfg.root,
+        dbt_project_dir=cfg.dbt_project_dir,
         project_dbt_profiles_dir=project.dbt_profiles_dir if project else None,
         project_dbt_profile=project.dbt_profile if project else None,
         project_dbt_target=project.dbt_target if project else None,
@@ -81,13 +83,15 @@ def _resolve_for_cli(
 
 @app.command(name="list")
 def list_cmd(
+    ctx: typer.Context,
     profiles_dir: Path | None = _PROFILES_DIR_OPTION,
 ) -> None:
     """List every profile in the active profiles.yml + targets + adapters."""
-    _require_project()
+    cfg = project_config(ctx)
+    _require_project(cfg)
     header("Available dbt profiles")
 
-    resolved = _resolve_for_cli(profile=None, profiles_dir=profiles_dir, target=None)
+    resolved = _resolve_for_cli(cfg, profile=None, profiles_dir=profiles_dir, target=None)
     if resolved is None:
         warn(
             "No profiles.yml found in any of: --profiles-dir, tycoon.yml's "
@@ -134,6 +138,7 @@ def list_cmd(
 
 @app.command()
 def show(
+    ctx: typer.Context,
     name: str | None = typer.Argument(
         None,
         help="Profile name. Defaults to the active profile (per tycoon.yml + dbt_project.yml).",
@@ -141,9 +146,10 @@ def show(
     profiles_dir: Path | None = _PROFILES_DIR_OPTION,
 ) -> None:
     """Pretty-print one profile, with secrets redacted."""
-    _require_project()
+    cfg = project_config(ctx)
+    _require_project(cfg)
 
-    resolved = _resolve_for_cli(profile=name, profiles_dir=profiles_dir, target=None)
+    resolved = _resolve_for_cli(cfg, profile=name, profiles_dir=profiles_dir, target=None)
     if resolved is None:
         error(
             "No profiles.yml found, or the requested profile doesn't exist. "
@@ -167,15 +173,17 @@ def show(
 
 @app.command()
 def doctor(
+    ctx: typer.Context,
     profile: str | None = _PROFILE_OPTION,
     profiles_dir: Path | None = _PROFILES_DIR_OPTION,
     target: str | None = _TARGET_OPTION,
 ) -> None:
     """Validate the active profile + cross-check against tycoon.yml."""
-    _require_project()
+    cfg = project_config(ctx)
+    _require_project(cfg)
     header("Profile doctor")
 
-    rc = run_profile_checks(profile=profile, profiles_dir=profiles_dir, target=target)
+    rc = run_profile_checks(profile=profile, profiles_dir=profiles_dir, target=target, cfg=cfg)
     raise typer.Exit(rc)
 
 
@@ -183,14 +191,19 @@ def run_profile_checks(
     profile: str | None = None,
     profiles_dir: Path | None = None,
     target: str | None = None,
+    *,
+    cfg: TycoonConfig | None = None,
 ) -> int:
     """Shared check logic — also called by ``tycoon doctor``.
 
     Returns 0 if every check passes (or only emits informational rows),
     1 if at least one error was emitted. Warnings count as soft.
     """
-    project = config.project
-    resolved = _resolve_for_cli(profile=profile, profiles_dir=profiles_dir, target=target)
+    if cfg is None:
+        # `tycoon doctor` still calls this without a config; #592 passes it and removes this fallback.
+        cfg = config
+    project = cfg.project
+    resolved = _resolve_for_cli(cfg, profile=profile, profiles_dir=profiles_dir, target=target)
 
     if resolved is None:
         error(

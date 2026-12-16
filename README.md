@@ -59,6 +59,7 @@ Already have a pipeline? `tycoon init` will ask about your ingestion tool, wareh
 | Command | Description |
 |---|---|
 | `tycoon init` | Scaffold a new project |
+| `tycoon doctor` | Check the project setup and whether staging models read each registered source |
 | `tycoon data sources catalog` | Browse available source integrations |
 | `tycoon data sources add <type>` | Register a new data source |
 | `tycoon data sources list` | List sources configured in this project |
@@ -164,8 +165,12 @@ built-in in-memory OLAP. Dashboards are immediately usable without a dbt run.
 
 Every `tycoon data sources run` mirrors dlt's load history into `.tycoon/metadata.duckdb`.
 Every `tycoon data transform run/test/build` parses `target/run_results.json` and records
-one row per invocation plus one per model/test. Both captures are best-effort — they never
-break the underlying command.
+one row per invocation plus one per model/test.
+
+After a dbt run, tycoon also adds the run to run history and refreshes the Rill usage
+dashboards. When either fails on a DuckDB or file error, tycoon prints the cause on stderr,
+for example `Warning: this run was not recorded in <path>: <cause>`, and exits with dbt's
+own code. Any other error in those two steps stops the command.
 
 Peek at history from the terminal:
 

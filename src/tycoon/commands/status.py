@@ -19,15 +19,19 @@ existing per-source freshness + row-count detail.
 from __future__ import annotations
 
 import datetime
+import warnings
 from collections.abc import Iterable
 from pathlib import Path
 
+import duckdb
 import typer
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from tycoon.commands.context import project_config
+from tycoon.core.errors import MetadataError, failure_summary
+from tycoon.deprecation import TycoonWarning
 from tycoon.layers import (
     Layer,
     LayerClassification,
@@ -54,56 +58,49 @@ def _sources_from_backend(metadata_db: Path) -> dict[str, dict]:
     ``zero_rows`` counts toward ``runs`` but never becomes ``last_sync``, so
     a run that loaded nothing can't turn freshness green (gh-240).
     ``zero_row_warnings`` is set when the newest run loaded nothing, and
-    holds that run's warnings. Falls back to an empty dict on any failure
-    (missing file, missing table, legacy schema without an events table).
+    holds that run's warnings. Returns an empty dict when there is no history
+    to read: no file, or a legacy file without an events table. A file that
+    exists but can't be read (corrupt, locked) also yields an empty dict, with
+    a warning that names the cause.
     """
     if not metadata_db.exists():
         return {}
-    try:
-        from tycoon.core.events import RunCompleted
-        from tycoon.core.metadata import EventFilter
-        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+    from tycoon.core.events import RunCompleted
+    from tycoon.core.metadata import EventFilter
+    from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 
+    try:
         with DuckDBFileBackend(metadata_db, read_only=True) as b:
             events = b.query_events(EventFilter(event_type="run_completed"))
-
-        result: dict[str, dict] = {}
-        last_run: dict[str, RunCompleted] = {}
-        for e in events:
-            if not isinstance(e, RunCompleted):
-                continue
-            entry = result.setdefault(
-                e.source_id, {"last_sync": None, "rows": {}, "runs": 0, "zero_row_warnings": None}
-            )
-            entry["runs"] += 1
-            if e.source_id not in last_run or e.timestamp > last_run[e.source_id].timestamp:
-                last_run[e.source_id] = e
-            if e.zero_rows:
-                continue
-            if entry["last_sync"] is None or e.timestamp > entry["last_sync"]:
-                entry["last_sync"] = e.timestamp
-                entry["rows"] = dict(e.rows_loaded or {})
-        for source_id, newest in last_run.items():
-            if newest.zero_rows:
-                result[source_id]["zero_row_warnings"] = list(newest.warnings)
-                result[source_id]["zero_row_partial"] = any((newest.rows_loaded or {}).values())
-        return result
-    except Exception:
+    except duckdb.CatalogException:
+        return {}
+    except (duckdb.Error, OSError, MetadataError) as exc:
+        warnings.warn(
+            f"Run history could not be read: {failure_summary(exc)}. Showing sources without run history.",
+            TycoonWarning,
+            stacklevel=2,
+        )
         return {}
 
-
-def _query_run_counts(metadata_db: Path) -> dict[str, int]:
-    """Return {source_schema: run_count} from the observability metadata DB."""
-    import duckdb
-
-    if not metadata_db.exists():
-        return {}
-    try:
-        with duckdb.connect(str(metadata_db), read_only=True) as con:
-            rows = con.execute("SELECT source_schema, COUNT(*) FROM dlt_runs GROUP BY source_schema").fetchall()
-        return {schema: count for schema, count in rows}
-    except Exception:
-        return {}
+    result: dict[str, dict] = {}
+    last_run: dict[str, RunCompleted] = {}
+    for e in events:
+        if not isinstance(e, RunCompleted):
+            continue
+        entry = result.setdefault(e.source_id, {"last_sync": None, "rows": {}, "runs": 0, "zero_row_warnings": None})
+        entry["runs"] += 1
+        if e.source_id not in last_run or e.timestamp > last_run[e.source_id].timestamp:
+            last_run[e.source_id] = e
+        if e.zero_rows:
+            continue
+        if entry["last_sync"] is None or e.timestamp > entry["last_sync"]:
+            entry["last_sync"] = e.timestamp
+            entry["rows"] = dict(e.rows_loaded or {})
+    for source_id, newest in last_run.items():
+        if newest.zero_rows:
+            result[source_id]["zero_row_warnings"] = list(newest.warnings)
+            result[source_id]["zero_row_partial"] = any((newest.rows_loaded or {}).values())
+    return result
 
 
 # -- Layer-build freshness ------------------------------------------------------
@@ -121,8 +118,6 @@ def _query_layer_last_build(metadata_db: Path, unique_ids: list[str]) -> datetim
     session time zone recovers the real instant; reading the naive value
     as UTC would skew the age by the local UTC offset.
     """
-    import duckdb
-
     if not unique_ids or not metadata_db.exists():
         return None
     try:
@@ -134,7 +129,14 @@ def _query_layer_last_build(metadata_db: Path, unique_ids: list[str]) -> datetim
                 "WHERE n.status = 'success' AND list_contains(?, n.node_name)",
                 [unique_ids],
             ).fetchone()
-    except Exception:
+    except duckdb.CatalogException:
+        return None
+    except (duckdb.Error, OSError) as exc:
+        warnings.warn(
+            f"Run history could not be read: {type(exc).__name__}: {exc}. Showing sources without run history.",
+            TycoonWarning,
+            stacklevel=2,
+        )
         return None
     return row[0] if row else None
 

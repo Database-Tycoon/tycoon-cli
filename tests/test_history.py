@@ -36,8 +36,7 @@ def _seed_metadata(
 ) -> Path:
     """Seed .tycoon/metadata.duckdb with rows in the OLD observability schema.
 
-    Used only by TestStatusRunsColumn, which still reads ``dlt_runs`` via
-    ``_query_run_counts()``. All history tests use ``_seed_events()`` instead.
+    Used only by TestStatusRunsColumn. All history tests use ``_seed_events()`` instead.
     """
     from tycoon.observability import ensure_schema, metadata_db_path
 
@@ -142,6 +141,54 @@ class TestHistoryList:
         assert "dbt" in result.stdout
         assert "build" in result.stdout
         assert "inv-abcd" in result.stdout
+        assert "12 nodes" in result.stdout
+        assert "models" not in result.stdout
+
+    def test_dbt_row_uses_singular_node_for_one(self, history_project, cli_runner):
+        _seed_events(
+            history_project,
+            [
+                DbtRunCompleted(
+                    event_id="inv-onenode1",
+                    source_id="dbt",
+                    runtime_id="dbt",
+                    command="build",
+                    target="dev",
+                    models_run=1,
+                    models_passed=1,
+                    models_errored=0,
+                    duration_seconds=1.0,
+                    timestamp=datetime(2026, 4, 19, 16, 0, tzinfo=UTC),
+                ),
+            ],
+        )
+        result = cli_runner.invoke(app, ["data", "history"])
+        assert result.exit_code == 0
+        assert "1 node" in result.stdout
+        assert "1 nodes" not in result.stdout
+
+    def test_freshness_row_uses_singular_source_for_one(self, history_project, cli_runner):
+        _seed_events(
+            history_project,
+            [
+                DbtRunCompleted(
+                    event_id="inv-fresh001",
+                    source_id="dbt",
+                    runtime_id="dbt",
+                    command="source freshness",
+                    target="dev",
+                    models_run=1,
+                    models_passed=1,
+                    models_errored=0,
+                    duration_seconds=1.0,
+                    timestamp=datetime(2026, 4, 19, 16, 0, tzinfo=UTC),
+                ),
+            ],
+        )
+        result = cli_runner.invoke(app, ["data", "history"])
+        assert result.exit_code == 0
+        assert "1 source" in result.stdout
+        assert "1 sources" not in result.stdout
 
     def test_filters_by_tool_dlt(self, history_project, cli_runner):
         _seed_events(
@@ -192,6 +239,31 @@ class TestHistoryList:
         assert "eagle" in result.stdout
         assert "dolphin" in result.stdout
         assert "aardvark" not in result.stdout
+
+
+class TestHistoryOnAStoreWithoutEvents:
+    """A store only dbt has written to (``ensure_schema`` alone) has no events table: no runs yet, not an error."""
+
+    @pytest.fixture
+    def dbt_only_store(self, history_project):
+        from tycoon.observability import ensure_schema, metadata_db_path
+
+        ensure_schema(metadata_db_path(history_project))
+        return history_project
+
+    def test_list_says_no_runs_without_a_warning(self, dbt_only_store, cli_runner):
+        result = cli_runner.invoke(app, ["data", "history"])
+
+        assert result.exit_code == 0, result.output
+        assert "No runs captured yet" in result.output
+        assert "could not read run history" not in result.output
+
+    def test_show_says_no_run_found_without_a_warning(self, dbt_only_store, cli_runner):
+        result = cli_runner.invoke(app, ["data", "history", "show", "abc"])
+
+        assert result.exit_code == 1, result.output
+        assert "No run found matching prefix 'abc'" in result.output
+        assert "could not read run detail" not in result.output
 
 
 class TestHistorySourceFilter:

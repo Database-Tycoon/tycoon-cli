@@ -49,6 +49,9 @@ result.
 
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -99,7 +102,7 @@ class ScaffoldResult:
 
 
 class WarehouseOpenError(Exception):
-    """A MotherDuck warehouse could not be opened or read; the message is redacted and safe to print."""
+    """The warehouse could not be opened or read; the message is redacted and safe to print."""
 
 
 def _is_motherduck(target: Path | str) -> bool:
@@ -117,8 +120,9 @@ def scaffold_osi(
     """Read marts from ``warehouse_db`` and write an OSI YAML to ``out_path``.
 
     ``warehouse_db`` is a local DuckDB file path or an ``md:`` connection
-    string. When a MotherDuck warehouse cannot be opened, ``error`` is set
-    and ``out_path`` is left untouched.
+    string. When the warehouse cannot be opened or read, ``error`` is set
+    and ``out_path`` is left untouched. A rewrite replaces ``out_path`` only
+    once the new text is fully written.
 
     If ``out_path`` exists and the user removed the sentinel line, the
     file is preserved (return ``skipped_due_to_sentinel=True``) unless
@@ -144,11 +148,13 @@ def scaffold_osi(
             warnings=[f"Warehouse not found at {warehouse_db}. Run `tycoon data transform run` first."],
         )
 
-    mart_set, discovery_warnings = _resolve_marts_from_manifest(dbt_project_dir)
+    manifest = load_manifest(dbt_project_dir) if dbt_project_dir is not None else None
+    mart_set, discovery_warnings = _resolve_marts_from_manifest(dbt_project_dir, manifest)
     try:
-        datasets, ds_warnings = _build_datasets(warehouse_db, mart_set=mart_set)
+        datasets, ds_warnings = _build_datasets(warehouse_db, mart_set=mart_set, model_docs=_load_model_docs(manifest))
     except WarehouseOpenError as exc:
-        return ScaffoldResult(out_path=out_path, error=str(exc))
+        outcome = "was left as it was" if out_path.exists() else "was not written"
+        return ScaffoldResult(out_path=out_path, error=f"{exc}. {out_path} {outcome}.")
     warnings = list(discovery_warnings) + list(ds_warnings)
 
     if not datasets:
@@ -170,7 +176,7 @@ def scaffold_osi(
     yaml_body = yaml.dump(doc, default_flow_style=False, sort_keys=False)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(SENTINEL_LINE + "\n" + yaml_body)
+    _write_whole(out_path, SENTINEL_LINE + "\n" + yaml_body)
 
     return ScaffoldResult(
         out_path=out_path,
@@ -182,6 +188,31 @@ def scaffold_osi(
 # --------------------------------------------------------------------------
 # Sentinel + introspection helpers
 # --------------------------------------------------------------------------
+
+
+def _write_whole(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` so that a failure part way leaves an existing file whole.
+
+    A symlink is written through to its target. An existing file that can't be
+    written raises ``PermissionError``, as a plain write would, rather than being
+    replaced. A file that doesn't exist yet is written directly.
+    """
+    path = Path(os.path.realpath(path))
+    if not path.exists():
+        path.write_text(text, encoding="utf-8")
+        return
+    with path.open("r+b"):
+        pass
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def has_sentinel(path: Path) -> bool:
@@ -200,6 +231,7 @@ def has_sentinel(path: Path) -> bool:
 
 def _resolve_marts_from_manifest(
     dbt_project_dir: Path | None,
+    manifest: dict[str, Any] | None,
 ) -> tuple[set[tuple[str, str]] | None, list[str]]:
     """Build the ``(schema, name)`` mart set from a dbt manifest, if available.
 
@@ -210,7 +242,6 @@ def _resolve_marts_from_manifest(
     if dbt_project_dir is None:
         return None, []
 
-    manifest = load_manifest(dbt_project_dir)
     if manifest is None:
         return None, [
             f"No dbt manifest at {dbt_project_dir}/target/manifest.json — "
@@ -223,14 +254,55 @@ def _resolve_marts_from_manifest(
     return {(m.schema or "main", m.name) for m in marts}, []
 
 
+@dataclass(frozen=True)
+class _ModelDocs:
+    """Descriptions a dbt model carries: its own and one per documented column."""
+
+    description: str = ""
+    columns: dict[str, str] = field(default_factory=dict)
+
+
+def _non_empty_text(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _load_model_docs(manifest: dict[str, Any] | None) -> dict[tuple[str, str], _ModelDocs]:
+    """Map ``(schema, name)`` to the descriptions in the dbt manifest.
+
+    Empty when there is no readable manifest, and blank descriptions are left
+    out, so those datasets are emitted unchanged. Column names are lowercased
+    because DuckDB matches them case-insensitively.
+    """
+    nodes = manifest.get("nodes") if isinstance(manifest, dict) else None
+    if not isinstance(nodes, dict):
+        return {}
+
+    docs: dict[tuple[str, str], _ModelDocs] = {}
+    for node in nodes.values():
+        if not isinstance(node, dict) or node.get("resource_type") != "model" or not node.get("name"):
+            continue
+        raw_columns = node.get("columns")
+        columns = {}
+        for key, column in raw_columns.items() if isinstance(raw_columns, dict) else ():
+            text = _non_empty_text(column.get("description")) if isinstance(column, dict) else ""
+            if text:
+                columns[str(column.get("name") or key).lower()] = text
+        description = _non_empty_text(node.get("description"))
+        if description or columns:
+            docs[(node.get("schema") or "main", node["name"])] = _ModelDocs(description, columns)
+    return docs
+
+
 def _build_datasets(
     warehouse_db: Path | str,
     *,
     mart_set: set[tuple[str, str]] | None = None,
+    model_docs: dict[tuple[str, str], _ModelDocs] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Introspect DuckDB and return (datasets, warnings).
 
-    Connects read-only for a local file. Iterates schemas, finds mart tables, pulls
+    Connects read-only for a local file. Raises ``WarehouseOpenError`` when
+    the warehouse cannot be opened or read. Iterates schemas, finds mart tables, pulls
     column names + types, classifies each column as measure-eligible /
     dimension / time-dimension.
 
@@ -240,6 +312,8 @@ def _build_datasets(
         When provided, only ``(schema, table)`` pairs in this set are
         treated as marts. When ``None`` (no dbt manifest available),
         fall back to prefix matching on the table name.
+    model_docs
+        dbt model and column descriptions to carry onto datasets and fields.
     """
     warnings: list[str] = []
     out: list[dict[str, Any]] = []
@@ -248,7 +322,7 @@ def _build_datasets(
     try:
         con = duckdb.connect(str(warehouse_db)) if is_md else duckdb.connect(str(warehouse_db), read_only=True)
     except duckdb.Error as exc:
-        return _warehouse_failure("Could not open warehouse", exc, is_md=is_md)
+        raise _warehouse_error("Could not open warehouse", warehouse_db, exc) from None
 
     try:
         db_name = _resolve_db_name(con)
@@ -277,21 +351,19 @@ def _build_datasets(
             if not cols:
                 warnings.append(f"{schema}.{table}: no columns found, skipping.")
                 continue
-            out.append(_build_dataset_entry(db_name, schema, table, cols))
+            out.append(_build_dataset_entry(db_name, schema, table, cols, (model_docs or {}).get((schema, table))))
     except duckdb.Error as exc:
-        return _warehouse_failure("Could not read warehouse", exc, is_md=is_md)
+        raise _warehouse_error("Could not read warehouse", warehouse_db, exc) from None
     finally:
         con.close()
 
     return out, warnings
 
 
-def _warehouse_failure(prefix: str, exc: duckdb.Error, *, is_md: bool) -> tuple[list[dict[str, Any]], list[str]]:
-    """Turn a DuckDB error into a redacted message: raised for MotherDuck, a warning for a local file."""
-    message = f"{prefix}: {redact_secrets(str(exc))}"
-    if is_md:
-        raise WarehouseOpenError(message) from None
-    return [], [message]
+def _warehouse_error(prefix: str, warehouse_db: Path | str, exc: duckdb.Error) -> WarehouseOpenError:
+    """A redacted error naming the warehouse and the DuckDB error behind the failure."""
+    target = display_target(str(warehouse_db))
+    return WarehouseOpenError(f"{prefix} {target} ({type(exc).__name__}: {redact_secrets(str(exc))})")
 
 
 def _resolve_db_name(con: duckdb.DuckDBPyConnection) -> str:
@@ -308,11 +380,16 @@ def _build_dataset_entry(
     schema: str,
     table: str,
     cols: list[tuple[str, str]],
+    docs: _ModelDocs | None = None,
 ) -> dict[str, Any]:
     """One Dataset dict, conformant to the Ossie Dataset schema."""
+    docs = docs or _ModelDocs()
     fields_out: list[dict[str, Any]] = []
     for col_name, data_type in cols:
-        fields_out.append(_build_field_entry(col_name, data_type))
+        field_entry = _build_field_entry(col_name, data_type)
+        if col_name.lower() in docs.columns:
+            field_entry["description"] = docs.columns[col_name.lower()]
+        fields_out.append(field_entry)
 
     primary_key = _guess_primary_key(table, cols)
 
@@ -320,6 +397,8 @@ def _build_dataset_entry(
         "name": table,
         "source": f"{db_name}.{schema}.{table}",
     }
+    if docs.description:
+        entry["description"] = docs.description
     if primary_key:
         entry["primary_key"] = primary_key
     entry["fields"] = fields_out

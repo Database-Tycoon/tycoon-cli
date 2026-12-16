@@ -1,6 +1,7 @@
 # 0004: The `data status` reference slice, the error contract and the JSON envelope
 
 - **Status:** Accepted 2026-12-03 by the maintainer, with all four open questions answered yes and sign-off items 4 (WARN line when history cannot be read) and 5 (rename the codes in #574 before merge) approved.
+- **Amended 2026-12-14:** the "run history could not be read" warning is emitted on stderr, as a `TycoonWarning`, rather than on stdout, to match record 0001 and the other tycoon warnings. Shipped in #698.
 - **Date:** 2026-12-03
 - **Issues:** #564 (error base, PR #574), #596 (metadata access layer, record 0005), #513 and #433 (pull the slice into v0.2.7 and v0.2.8), #601 and #319 (later `data status` fields), #603 (transform `--json`, builds on the envelope), #597 and #608 (later typed-error migrations that adopt the code format). Issues to file: one per slice PR (S1, S2a, S2b, S3a), and one to move `commands/layers.py` onto the status service.
 - **Read against:** `origin/v0.2.6` at `ffa9e31`, and the diffs of open PRs #574 (`core/errors.py`), #569 (`tycoon.deprecation`, warning channel), #575 and #580 (CLI context, status reads it), #556 (`utils/timefmt.py`).
@@ -371,7 +372,7 @@ What waits for record 0005, and how this slice hands over:
 
 #### 3.5 CLI
 
-`status_cmd(ctx, json: bool = json_option(schema_version=1))` reads config from `CliState`, calls `project_status`, then either renders or emits. The renderer reproduces today's panels, tables, hints and stdout `WARN` lines in the same order. It prints the header, then any `fivetran.*` warnings, then Sources (zero-row notes under the table), the Fivetran detail, the history hint, then the dbt panels or their hint. The new `metadata.unavailable` warning prints right after the header.
+`status_cmd(ctx, json: bool = json_option(schema_version=1))` reads config from `CliState`, calls `project_status`, then either renders or emits. The renderer reproduces today's panels, tables, hints and stdout `WARN` lines in the same order. It prints the header, then any `fivetran.*` warnings, then Sources (zero-row notes under the table), the Fivetran detail, the history hint, then the dbt panels or their hint. The new `metadata.unavailable` warning is a `TycoonWarning` on stderr, so it appears right after the header when both streams share a terminal.
 
 #### 3.6 Tests: what a behaviour test looks like
 
@@ -392,7 +393,7 @@ What an upgrading user sees:
 
 | Area | Before | After | From |
 |---|---|---|---|
-| `data status` human output | as today | Same text, order and streams. Two exceptions. (1) When the metadata store exists but can't be read (locked by a running `run-all`, corrupt), a new stdout line `WARN Run history could not be read: <cause>. Showing sources without run history.` replaces the silent "never". (2) On Fivetran-managed projects, the header appears after the Fivetran API call returns rather than before. Timing only, same text. | 0.2.7 (S2a), 0.2.8 (S2b) |
+| `data status` human output | as today | Same text, order and streams. Two exceptions. (1) When the metadata store exists but can't be read (locked by a running `run-all`, corrupt), a new warning on stderr `WARN Run history could not be read: <cause>. Showing sources without run history.` replaces the silent "never". (2) On Fivetran-managed projects, the header appears after the Fivetran API call returns rather than before. Timing only, same text. | 0.2.7 (S2a), 0.2.8 (S2b) |
 | "No tycoon.yml found" from `data status` | `ERROR` line on stderr, exit 1 | Same text, stream and exit code, now raised as `project.not_found` | 0.2.7 (S1) |
 | Any `TycoonError` that escapes a command | Python traceback, exit 1 | `ERROR <message> <fix>` on stderr, a `cause:` line when there is one, exit 1. No shipped command lets one escape today; this is a safety net. | 0.2.7 (S1) |
 | Exit codes | 0, 1, 2, child's code | Unchanged. Now documented as a table. | 0.2.7 |

@@ -17,6 +17,8 @@ import duckdb
 import pytest
 
 from tycoon.cli import app
+from tycoon.core.events import RunCompleted
+from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 from tycoon.observability import capture_dbt, ensure_schema, metadata_db_path
 
 _YML_HEAD = "name: test\nversion: 0.1.0\nschema_version: 2\ndatabase:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\n"
@@ -168,6 +170,57 @@ class TestLayers:
     def test_health_is_not_a_command(self, project, cli_runner):
         result = cli_runner.invoke(app, ["data", "health"])
         assert result.exit_code != 0
+
+    def test_corrupt_metadata_warns_and_the_view_still_renders(self, project, cli_runner):
+        meta = metadata_db_path(project)
+        meta.parent.mkdir(parents=True, exist_ok=True)
+        meta.write_bytes(b"not a duckdb file" * 256)
+
+        result = cli_runner.invoke(app, ["data", "layers"])
+
+        assert result.exit_code == 0, result.output
+        warns = [line for line in result.stderr.splitlines() if line.startswith("WARN ")]
+        assert len(warns) == 1, warns
+        assert warns[0].startswith("WARN Run history could not be read: IOException")
+        assert "not a valid DuckDB database file" in warns[0]
+        assert "shop" in result.stdout
+
+    def test_corrupt_metadata_warns_about_the_fivetran_connectors(self, tmp_path, monkeypatch, cli_runner):
+        _make_project(tmp_path, monkeypatch, yml_tail="stack:\n  ingestion: fivetran\n")
+        meta = metadata_db_path(tmp_path)
+        meta.parent.mkdir(parents=True, exist_ok=True)
+        meta.write_bytes(b"not a duckdb file" * 256)
+
+        result = cli_runner.invoke(app, ["data", "layers"])
+
+        assert result.exit_code == 0, result.output
+        warns = [line for line in result.stderr.splitlines() if line.startswith("WARN ")]
+        assert len(warns) == 1, warns
+        assert warns[0].startswith("WARN Run history could not be read: IOException")
+
+    def test_metadata_from_before_the_events_table_is_not_an_error(self, project, cli_runner):
+        ensure_schema(metadata_db_path(project))
+
+        result = cli_runner.invoke(app, ["data", "layers"])
+
+        assert result.exit_code == 0, result.output
+        assert result.stderr == ""
+
+    def test_events_without_dbt_tables_is_not_an_error(self, project, cli_runner):
+        with DuckDBFileBackend(metadata_db_path(project)) as backend:
+            backend.append_event(
+                RunCompleted(
+                    source_id="shop",
+                    runtime_id="dlt-managed",
+                    timestamp=datetime.now(tz=UTC),
+                    rows_loaded={"orders": 3},
+                )
+            )
+
+        result = cli_runner.invoke(app, ["data", "layers"])
+
+        assert result.exit_code == 0, result.output
+        assert "WARN" not in result.stderr
 
     def test_a_captured_build_shows_as_the_layer_last_build(self, project, cli_runner):
         # Regression for the gh-390 shape: the ledger keys nodes by dbt unique_id,

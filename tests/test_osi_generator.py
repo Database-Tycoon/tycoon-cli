@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import os
 import secrets
+import subprocess
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import duckdb
 import pytest
 import yaml
 
+from tycoon.deprecation import TycoonWarning
 from tycoon.scaffolding.osi_generator import (
     GENERATED_DESCRIPTION,
     OSI_VERSION,
@@ -486,12 +491,13 @@ class TestMotherDuckTarget:
         assert "fake-secret-123" not in result.error
         assert not out.exists()
 
-    def test_introspection_failure_on_local_file_is_a_redacted_warning(self, warehouse, tmp_path, monkeypatch):
+    def test_introspection_failure_on_local_file_sets_redacted_error(self, warehouse, tmp_path, monkeypatch):
         monkeypatch.setattr(duckdb, "connect", lambda *_a, **_k: _FailingConnection())
-        result = scaffold_osi(warehouse_db=warehouse, out_path=tmp_path / "osi.yaml", project_name="demo")
-        assert result.error is None
-        assert any("Could not read warehouse" in w for w in result.warnings)
-        assert "fake-secret-123" not in "\n".join(result.warnings)
+        out = tmp_path / "osi.yaml"
+        result = scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo")
+        assert result.error and "Could not read warehouse" in result.error
+        assert "fake-secret-123" not in result.error
+        assert not out.exists()
 
     def test_open_failure_sets_error_and_writes_nothing(self, tmp_path, monkeypatch):
         def boom(*_a, **_k):
@@ -639,7 +645,7 @@ class TestAutoScaffoldMotherDuck:
         assert calls == []
         assert "Export MOTHERDUCK_TOKEN" in " ".join(capsys.readouterr().out.split())
 
-    def test_open_failure_is_reported(self, tmp_path, monkeypatch, capsys):
+    def test_open_failure_is_reported(self, tmp_path, monkeypatch):
         from tycoon.commands.transform import _auto_osi_scaffold_safe
 
         monkeypatch.setenv("MOTHERDUCK_TOKEN", "invalid-token-for-test")
@@ -649,11 +655,12 @@ class TestAutoScaffoldMotherDuck:
             raise duckdb.Error("token expired")
 
         monkeypatch.setattr(duckdb, "connect", fake_connect)
-        _auto_osi_scaffold_safe()
-        out = " ".join(capsys.readouterr().out.split())
-        assert "auto-scaffold failed" in out
-        assert "token expired" in out
-        assert "invalid-token-for-test" not in out
+        with pytest.warns(TycoonWarning) as record:
+            _auto_osi_scaffold_safe()
+        message = " ".join(str(w.message) for w in record)
+        assert "OSI auto-scaffold failed" in message
+        assert "token expired" in message
+        assert "invalid-token-for-test" not in message
 
     def test_md_with_token_attempts_the_scaffold(self, tmp_path, monkeypatch):
         from tycoon.commands.transform import _auto_osi_scaffold_safe
@@ -667,7 +674,8 @@ class TestAutoScaffoldMotherDuck:
             raise duckdb.Error("rejected")
 
         monkeypatch.setattr(duckdb, "connect", fake_connect)
-        _auto_osi_scaffold_safe()
+        with pytest.warns(TycoonWarning, match="OSI auto-scaffold failed"):
+            _auto_osi_scaffold_safe()
         assert calls
         assert not (tmp_path / "dbt_project" / "semantic" / "osi.yaml").exists()
 
@@ -681,5 +689,264 @@ class TestAutoScaffoldMotherDuck:
         con = duckdb.connect(str(tmp_path / "data" / "wh.duckdb"))
         con.execute("CREATE TABLE mart_a (id INTEGER)")
         con.close()
-        _auto_osi_scaffold_safe()
+        with pytest.warns(TycoonWarning, match="No dbt manifest"):
+            _auto_osi_scaffold_safe()
         assert (tmp_path / "dbt_project" / "semantic" / "osi.yaml").exists()
+
+
+_PYTHON = sys.executable
+
+
+@contextmanager
+def _held_for_writing(db: Path) -> Iterator[None]:
+    """Hold ``db`` open for writing from a second process, as a DuckDB shell or a notebook would."""
+    holder = subprocess.Popen(
+        [
+            _PYTHON,
+            "-c",
+            f"import duckdb, time; c = duckdb.connect({str(db)!r}); print('held', flush=True); time.sleep(60)",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
+        yield
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def _squash(text: str) -> str:
+    """``text`` without whitespace, so a match survives Rich wrapping a long path mid-word."""
+    return "".join(text.split())
+
+
+class TestUnreadableWarehouseKeepsOsiYaml:
+    """A project with a generated osi.yaml from an earlier run keeps it when the warehouse can't be read (#707)."""
+
+    @pytest.fixture
+    def project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        from tests.fixtures.tycoon_factory import make_tycoon_project
+
+        root = make_tycoon_project(tmp_path / "project", with_manifest=False, with_metadata=False)
+        monkeypatch.chdir(root)
+        return root
+
+    def _scaffold(self, cli_runner):
+        from tycoon.cli import app
+
+        return cli_runner.invoke(app, ["semantics", "scaffold"])
+
+    def _osi_yaml(self, project: Path) -> Path:
+        return project / "dbt" / "semantic" / "osi.yaml"
+
+    def _good_osi_yaml(self, project: Path, cli_runner) -> bytes:
+        result = self._scaffold(cli_runner)
+        assert result.exit_code == 0, result.output
+        good = self._osi_yaml(project).read_bytes()
+        assert b"name: fct_revenue" in good
+        return good
+
+    def test_warehouse_held_by_another_process(self, project, cli_runner):
+        good = self._good_osi_yaml(project, cli_runner)
+        warehouse = project / "data" / "fx.duckdb"
+
+        with _held_for_writing(warehouse):
+            result = self._scaffold(cli_runner)
+
+        assert result.exit_code == 1
+        stderr = _squash(result.stderr)
+        assert _squash(f"Could not open warehouse {warehouse} (IOException:") in stderr
+        assert "lock" in stderr
+        assert _squash(f"{self._osi_yaml(project)} was left as it was.") in stderr
+        assert self._osi_yaml(project).read_bytes() == good
+
+    def test_corrupt_warehouse(self, project, cli_runner):
+        good = self._good_osi_yaml(project, cli_runner)
+        warehouse = project / "data" / "fx.duckdb"
+        warehouse.write_bytes(b"not a duckdb database" * 512)
+
+        result = self._scaffold(cli_runner)
+
+        assert result.exit_code == 1
+        assert "Couldnotopenwarehouse" in _squash(result.stderr)
+        assert self._osi_yaml(project).read_bytes() == good
+
+    def test_auto_scaffold_after_transform_run_warns_and_keeps_dbt_exit_code(
+        self, project, cli_runner, tmp_path, monkeypatch
+    ):
+        from tycoon.cli import app
+
+        good = self._good_osi_yaml(project, cli_runner)
+        tycoon_yml = project / "tycoon.yml"
+        tycoon_yml.write_text(tycoon_yml.read_text() + "\ntransform:\n  auto_osi_scaffold: true\n")
+        (project / "dbt" / "dbt_project.yml").write_text("name: fx_dbt\nprofile: fx\nversion: '1'\n")
+        (project / "dbt" / "profiles.yml").write_text(
+            "fx:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: ../data/fx.duckdb\n"
+        )
+        # dbt is an external tool: a stub stands in for it. transform prefers the dbt next to the running Python.
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "dbt").write_text("#!/bin/sh\nexit 0\n")
+        (bin_dir / "dbt").chmod(0o755)
+        monkeypatch.setattr(sys, "executable", str(bin_dir / "python"))
+        warehouse = project / "data" / "fx.duckdb"
+
+        with _held_for_writing(warehouse):
+            result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+        assert result.exit_code == 0, result.output
+        stderr = _squash(result.stderr)
+        assert _squash(f"WARN OSI auto-scaffold failed: Could not open warehouse {warehouse} (IOException:") in stderr
+        assert _squash(f"{self._osi_yaml(project)} was left as it was.") in stderr
+        assert self._osi_yaml(project).read_bytes() == good
+
+
+class TestRegeneratingAnExistingOsiYaml:
+    """How a rewrite treats an osi.yaml the user set up as a symlink or made read-only."""
+
+    @pytest.fixture
+    def project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        from tests.fixtures.tycoon_factory import make_tycoon_project
+
+        root = make_tycoon_project(tmp_path / "project", with_manifest=False, with_metadata=False)
+        monkeypatch.chdir(root)
+        return root
+
+    def _scaffold(self, cli_runner):
+        from tycoon.cli import app
+
+        return cli_runner.invoke(app, ["semantics", "scaffold"])
+
+    def test_symlinked_osi_yaml_is_written_through_and_stays_a_link(self, project, cli_runner, tmp_path):
+        shared = tmp_path / "shared" / "osi.yaml"
+        shared.parent.mkdir()
+        shared.write_text(SENTINEL_LINE + "\nstale: true\n")
+        link = project / "dbt" / "semantic" / "osi.yaml"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(shared)
+
+        result = self._scaffold(cli_runner)
+
+        assert result.exit_code == 0, result.output
+        assert link.is_symlink()
+        assert "name: fct_revenue" in shared.read_text()
+
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can write a read-only file")
+    def test_read_only_osi_yaml_fails_and_is_left_as_it_was(self, project, cli_runner):
+        osi_yaml = project / "dbt" / "semantic" / "osi.yaml"
+        osi_yaml.parent.mkdir(parents=True)
+        osi_yaml.write_text(SENTINEL_LINE + "\nkept: true\n")
+        osi_yaml.chmod(0o444)
+
+        result = self._scaffold(cli_runner)
+
+        assert isinstance(result.exception, PermissionError)
+        assert osi_yaml.read_text() == SENTINEL_LINE + "\nkept: true\n"
+        assert osi_yaml.stat().st_mode & 0o777 == 0o444
+        osi_yaml.chmod(0o644)
+
+
+class TestDbtDescriptions:
+    """Model and column descriptions from the dbt manifest reach osi.yaml."""
+
+    @pytest.fixture
+    def orders_warehouse(self, tmp_path: Path) -> Path:
+        db = tmp_path / "wh.duckdb"
+        con = duckdb.connect(str(db))
+        con.execute("CREATE SCHEMA mart")
+        con.execute("CREATE TABLE mart.mart__orders (id INTEGER, status VARCHAR, total DECIMAL(18, 2))")
+        con.close()
+        return db
+
+    @staticmethod
+    def _orders_node(**overrides) -> dict:
+        node = {
+            "resource_type": "model",
+            "name": "mart__orders",
+            "schema": "mart",
+            "original_file_path": "models/marts/mart__orders.sql",
+            "config": {"meta": {}},
+            "description": "One row per order.",
+            "columns": {
+                "id": {"name": "id", "description": "Order identifier."},
+                "status": {"name": "status", "description": ""},
+                "total": {"name": "total"},
+            },
+        }
+        node.update(overrides)
+        return {"model.p.mart__orders": node}
+
+    def _scaffold(self, warehouse: Path, tmp_path: Path, nodes: dict | None) -> tuple[Path, dict]:
+        dbt_dir = tmp_path / "dbt"
+        if nodes is not None:
+            _write_manifest(dbt_dir, nodes)
+        out = tmp_path / "osi.yaml"
+        result = scaffold_osi(warehouse_db=warehouse, out_path=out, project_name="demo", dbt_project_dir=dbt_dir)
+        assert result.error is None
+        return out, yaml.safe_load(out.read_text())
+
+    def test_model_and_column_descriptions_are_carried_over(self, orders_warehouse, tmp_path) -> None:
+        out, doc = self._scaffold(orders_warehouse, tmp_path, self._orders_node())
+
+        dataset = doc["datasets"][0]
+        fields = {f["name"]: f for f in dataset["fields"]}
+        assert dataset["description"] == "One row per order."
+        assert fields["id"]["description"] == "Order identifier."
+        assert "description" not in fields["status"]
+        assert "description" not in fields["total"]
+        assert validate_osi_yaml(out) == []
+
+    def test_empty_model_description_adds_no_key(self, orders_warehouse, tmp_path) -> None:
+        _, doc = self._scaffold(orders_warehouse, tmp_path, self._orders_node(description="  ", columns={}))
+
+        assert "description" not in doc["datasets"][0]
+
+    def test_no_manifest_output_matches_a_run_without_descriptions(self, orders_warehouse, tmp_path) -> None:
+        _, with_missing_manifest = self._scaffold(orders_warehouse, tmp_path, None)
+        plain_out = tmp_path / "plain.yaml"
+        scaffold_osi(warehouse_db=orders_warehouse, out_path=plain_out, project_name="demo")
+
+        assert with_missing_manifest == yaml.safe_load(plain_out.read_text())
+
+    def test_unexpected_manifest_shapes_are_ignored(self, orders_warehouse, tmp_path) -> None:
+        nodes = self._orders_node(description=["not", "text"], columns=["id"])
+        _, doc = self._scaffold(orders_warehouse, tmp_path, nodes)
+
+        assert "description" not in doc["datasets"][0]
+        assert all("description" not in f for f in doc["datasets"][0]["fields"])
+
+    def test_column_names_match_case_insensitively(self, tmp_path: Path) -> None:
+        db = tmp_path / "wh.duckdb"
+        con = duckdb.connect(str(db))
+        con.execute("CREATE SCHEMA mart")
+        con.execute('CREATE TABLE mart.mart__orders ("OrderID" INTEGER, status VARCHAR)')
+        con.close()
+        nodes = self._orders_node(columns={"orderid": {"name": "orderid", "description": "Order identifier."}})
+
+        _, doc = self._scaffold(db, tmp_path, nodes)
+
+        fields = {f["name"]: f for f in doc["datasets"][0]["fields"]}
+        assert fields["OrderID"]["description"] == "Order identifier."
+
+    def test_manifest_without_descriptions_leaves_the_file_byte_identical(self, orders_warehouse, tmp_path) -> None:
+        undocumented = self._orders_node(description="", columns={"id": {"name": "id"}})
+        out, _ = self._scaffold(orders_warehouse, tmp_path, undocumented)
+
+        # The same manifest with no description keys at all.
+        stripped = self._orders_node()
+        for node in stripped.values():
+            node.pop("description")
+            node["columns"] = {}
+        _write_manifest(tmp_path / "dbt", stripped)
+        baseline_plain = tmp_path / "baseline_plain.yaml"
+        scaffold_osi(
+            warehouse_db=orders_warehouse,
+            out_path=baseline_plain,
+            project_name="demo",
+            dbt_project_dir=tmp_path / "dbt",
+        )
+
+        assert out.read_bytes() == baseline_plain.read_bytes()
+        assert "description:" not in out.read_text().split("datasets:", 1)[1]

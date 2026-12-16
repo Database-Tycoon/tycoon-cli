@@ -15,13 +15,17 @@ grouped by vendor (dlt vs. fivetran) in the Sources panel.
 from __future__ import annotations
 
 import datetime
+import warnings
 from pathlib import Path
 
+import duckdb
 import typer
 from rich.panel import Panel
 from rich.table import Table
 
 from tycoon.config import load_config
+from tycoon.core.errors import MetadataError, failure_summary
+from tycoon.deprecation import TycoonWarning
 from tycoon.layers import (
     Layer,
     LayerClassification,
@@ -47,30 +51,40 @@ def _sources_from_backend(metadata_db: Path) -> dict[str, dict]:
     """Read per-source last-sync and row counts from the events backend.
 
     Returns ``{source_id: {"last_sync": datetime, "rows": {table: count}}}``.
-    Falls back to an empty dict on any failure.
+    Returns an empty dict when there is no history to read: no file, or a
+    legacy file without an events table. A file that exists but can't be read
+    (corrupt, locked) also yields an empty dict, with a warning that names the
+    cause.
     """
     if not metadata_db.exists():
         return {}
-    try:
-        from tycoon.core.events import RunCompleted
-        from tycoon.core.metadata import EventFilter
-        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+    from tycoon.core.events import RunCompleted
+    from tycoon.core.metadata import EventFilter
+    from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 
+    try:
         with DuckDBFileBackend(metadata_db, read_only=True) as b:
             events = b.query_events(EventFilter(event_type="run_completed"))
-
-        result: dict[str, dict] = {}
-        for e in events:
-            if not isinstance(e, RunCompleted):
-                continue
-            entry = result.setdefault(e.source_id, {"last_sync": None, "rows": {}, "runs": 0})
-            entry["runs"] += 1
-            if entry["last_sync"] is None or e.timestamp > entry["last_sync"]:
-                entry["last_sync"] = e.timestamp
-                entry["rows"] = dict(e.rows_loaded or {})
-        return result
-    except Exception:
+    except duckdb.CatalogException:
         return {}
+    except (duckdb.Error, OSError, MetadataError) as exc:
+        warnings.warn(
+            f"Run history could not be read: {failure_summary(exc)}. Showing sources without run history.",
+            TycoonWarning,
+            stacklevel=2,
+        )
+        return {}
+
+    result: dict[str, dict] = {}
+    for e in events:
+        if not isinstance(e, RunCompleted):
+            continue
+        entry = result.setdefault(e.source_id, {"last_sync": None, "rows": {}, "runs": 0})
+        entry["runs"] += 1
+        if entry["last_sync"] is None or e.timestamp > entry["last_sync"]:
+            entry["last_sync"] = e.timestamp
+            entry["rows"] = dict(e.rows_loaded or {})
+    return result
 
 
 _STATUS_STYLES = {"success": "green", "error": "red", "skipped": "yellow"}
@@ -113,8 +127,12 @@ def layers() -> None:
 
         try:
             fivetran_sources = classify_fivetran_sources(latest_connector_snapshot(metadata_db))
-        except Exception:
-            # A locked or unreadable metadata DB costs the Fivetran rows, not the view.
+        except (duckdb.Error, OSError) as exc:
+            warnings.warn(
+                f"Run history could not be read: {type(exc).__name__}: {exc}. Showing sources without run history.",
+                TycoonWarning,
+                stacklevel=2,
+            )
             fivetran_sources = []
 
     _render_sources_panel([*dlt_sources, *fivetran_sources], metadata_db=metadata_db)

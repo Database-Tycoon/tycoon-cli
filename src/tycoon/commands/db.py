@@ -13,10 +13,20 @@ from tycoon.commands.context import project_config
 from tycoon.commands.schema_listing import SchemaRow, _local_schema_rows, _motherduck_schema_rows
 from tycoon.config import TycoonConfig, display_target, redact_secrets
 from tycoon.motherduck import require_motherduck_token
+from tycoon.project import IngestionTool
 from tycoon.utils.console import console, err_console, error, header, info, status_table, success, warn
 from tycoon.utils.duckdb_utils import db_file_size_mb
 from tycoon.utils.query_output import OutputFormat, emit_rows, print_table
 from tycoon.utils.sql_guard import refused_statement
+
+
+def _ingestion_not_managed(config: TycoonConfig) -> bool:
+    """True when tycoon does not load the raw database, so a missing file is expected."""
+    project = config.project
+    if project is None:
+        return False
+    stack = project.stack
+    return not stack.ingestion_managed or stack.ingestion in (IngestionTool.none, IngestionTool.fivetran)
 
 
 def _resolve_source_db(config: TycoonConfig, source_name: str) -> Path | None:
@@ -134,6 +144,8 @@ def schema(
     for db_path, label, target in databases:
         if db_path is None:
             md_rows, count = _motherduck_schema_rows(target, label, schema_pattern, include_dlt, exact)
+        elif label == "Raw" and every_database and not db_path.exists() and _ingestion_not_managed(config):
+            md_rows, count = [(f"{label} database", "SKIP", "not managed by tycoon")], None
         else:
             md_rows, count = _local_schema_rows(db_path, f"{label} database", schema_pattern, include_dlt)
         rows.extend(md_rows)
