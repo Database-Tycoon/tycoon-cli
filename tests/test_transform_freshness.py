@@ -407,5 +407,7 @@ def test_osi_scaffold_that_cannot_write_reports_the_cause(project: Project) -> N
     result = project.tycoon("data", "transform", "run")
 
     assert result.returncode == 0, _output(result)
-    assert "OSI auto-scaffold failed: [Errno 17] File exists:" in _output(result)
+    output = _output(result)
+    assert "OSI auto-scaffold failed for" in output
+    assert "FileExistsError: [Errno 17] File exists:" in output
     assert project.dbt_runs()[-1].exit_code == 0
