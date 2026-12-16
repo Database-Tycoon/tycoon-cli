@@ -14,9 +14,9 @@ from rich.panel import Panel
 from tycoon.config import config
 from tycoon.constants import MAX_PYTHON_EXCLUSIVE as _MAX_PYTHON_EXCLUSIVE
 from tycoon.constants import MIN_PYTHON as _MIN_PYTHON
-from tycoon.dbt_profiles import resolve_profile
+from tycoon.dbt_profiles import local_duckdb_file, resolve_profile
 from tycoon.motherduck import TOKEN_ENV, has_motherduck_token
-from tycoon.project import BITool, IngestionTool, TransformationTool, WarehouseType, is_motherduck
+from tycoon.project import BITool, IngestionTool, TransformationTool, WarehouseType
 from tycoon.utils.console import error, header, info, success, warn
 
 console = Console()
@@ -462,24 +462,6 @@ def _check_dbt_profile() -> None:
         warn(f"Warehouse directory check could not run: {escape(str(exc))}")
 
 
-def _local_duckdb_file(raw_target: dict) -> Path | None:
-    """The local DuckDB file a dbt-duckdb target's ``path`` opens, or ``None``.
-
-    A relative ``path`` resolves against the dbt project directory, where dbt runs.
-    MotherDuck, ``:memory:``, URL schemes, unrendered Jinja and targets with no
-    ``path`` have no local file.
-    """
-    if raw_target.get("type") != "duckdb":
-        return None
-    path = raw_target.get("path")
-    if not isinstance(path, str) or not path.strip():
-        return None
-    if is_motherduck(path) or path.startswith(":memory:") or "://" in path or "{{" in path or "{%" in path:
-        return None
-    resolved = Path(path).expanduser()
-    return resolved if resolved.is_absolute() else config.dbt_project_dir / resolved
-
-
 def _check_warehouse_directory(project) -> None:
     """Warn when the directory of the profile target's local DuckDB file is missing.
 
@@ -494,7 +476,7 @@ def _check_warehouse_directory(project) -> None:
     )
     if resolved is None:
         return
-    db_file = _local_duckdb_file(resolved.raw_target)
+    db_file = local_duckdb_file(resolved.raw_target, config.dbt_project_dir)
     if db_file is None or db_file.parent.exists():
         return
     directory = escape(os.path.normpath(db_file.parent))
