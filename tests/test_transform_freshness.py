@@ -359,6 +359,26 @@ def test_unwritable_metadata_warns_and_keeps_dbt_exit_code(project: Project) -> 
     assert project.events() == []
 
 
+def test_transform_run_on_a_corrupt_store_warns_once_and_keeps_dbt_exit_code(project: Project) -> None:
+    """Both steps after dbt fail on a file that isn't DuckDB; the cause is reported on one line.
+
+    The csv-import profile attaches the store, so dbt fails on it too and exits 2; tycoon keeps
+    that exit code instead of replacing it with its own failure.
+    """
+    meta = project.root / ".tycoon" / "metadata.duckdb"
+    meta.write_bytes(b"not a duckdb file" * 256)
+
+    result = project.tycoon("data", "transform", "run")
+
+    assert result.returncode == 2, _output(result)
+    stderr = " ".join(result.stderr.split())
+    assert f"Warning: this run was not recorded in {meta}: IO Error:" in stderr
+    assert stderr.count("not recorded") == 1
+    assert "Could not record" not in stderr
+    assert "Could not refresh the Rill usage dashboards" not in stderr
+    assert "dbt run exited with code 2" in _output(result)
+
+
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can write a read-only file")
 @pytest.mark.parametrize(("args", "dbt_exit_code"), [((), 0), (("--target", "nosuchtarget"), 2)])
 def test_unrecorded_transform_run_says_why_and_keeps_dbt_exit_code(
