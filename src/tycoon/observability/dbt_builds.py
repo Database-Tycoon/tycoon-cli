@@ -8,6 +8,8 @@ from pathlib import Path
 
 import duckdb
 
+from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
 
 @dataclass(frozen=True)
 class ModelBuild:
@@ -26,25 +28,18 @@ def model_builds(metadata_db: Path, unique_ids: list[str]) -> dict[str, ModelBui
     so callers pass unique ids rather than bare model names: a bare name never
     matches, and every layer reads "never" after a green build (gh-390).
 
-    ``capture_dbt`` writes a UTC-aware datetime into the naive ``started_at``
-    column, which DuckDB stores as wall-clock time in its session time zone.
-    Casting back to TIMESTAMPTZ in the same session recovers the real instant;
-    reading the naive value as UTC would skew the age by the local UTC offset.
+    Times are aware UTC; the metadata backend reads them as instants.
+    A store that can't be read yields no builds rather than an error, so the
+    layer view still renders.
     """
     if not unique_ids or not metadata_db.exists():
         return {}
     try:
-        with duckdb.connect(str(metadata_db), read_only=True) as con:
-            rows = con.execute(
-                "SELECT n.node_name, "
-                "  arg_max(n.status, r.started_at), "
-                "  (MAX(r.started_at) FILTER (WHERE n.status = 'success'))::TIMESTAMPTZ "
-                "FROM dbt_runs r "
-                "JOIN dbt_nodes n ON n.invocation_id = r.invocation_id "
-                "WHERE list_contains(?, n.node_name) "
-                "GROUP BY n.node_name",
-                [unique_ids],
-            ).fetchall()
-    except Exception:
+        with DuckDBFileBackend(metadata_db, read_only=True) as backend:
+            standings = backend.dbt_node_standings(unique_ids)
+    except duckdb.Error:
         return {}
-    return {name: ModelBuild(latest_status=status or "", last_success=success) for name, status, success in rows}
+    return {
+        unique_id: ModelBuild(latest_status=standing.latest_status, last_success=standing.last_success_at)
+        for unique_id, standing in standings.items()
+    }

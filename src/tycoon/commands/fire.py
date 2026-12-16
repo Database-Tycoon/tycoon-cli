@@ -188,7 +188,7 @@ def _invocation_for_history_id(metadata_db: Path, prefix: str) -> list[str]:
         event = matches[0]
         with duckdb.connect(str(metadata_db), read_only=True) as con:
             # captured_at holds a UTC-aware value written into a naive column;
-            # the cast in the same session recovers the instant (see dbt_builds).
+            # the cast in the same session recovers the instant (see duckdb_sql.instant).
             rows = con.execute(
                 "SELECT invocation_id, captured_at::TIMESTAMPTZ FROM dbt_runs WHERE command = ?",
                 [event.command],

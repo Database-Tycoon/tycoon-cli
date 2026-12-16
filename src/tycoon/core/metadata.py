@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import datetime
 from typing import Protocol
 
 from pydantic import BaseModel
 
 from tycoon.core.events import BaseEvent
+from tycoon.core.ledger import DbtInvocationSummary, DbtNodeResult, MetadataCounts, NodeStanding
 
 
 class EventFilter(BaseModel):
@@ -19,5 +21,41 @@ class MetadataBackend(Protocol):
     def query_events(self, filter: EventFilter | None = None) -> list[BaseEvent]: ...
     def upsert_snapshot(self, kind: str, key: str, blob: dict) -> None: ...
     def read_snapshot(self, kind: str, key: str) -> dict | None: ...
+
+    def dbt_node_standings(
+        self,
+        unique_ids: Collection[str] | None = None,
+        *,
+        resource_type: str | None = None,
+        commands: Collection[str] | None = None,
+    ) -> dict[str, NodeStanding]:
+        """Each node's newest status and last success, keyed by unique id.
+
+        ``None`` for a filter means no filter; an empty collection matches nothing.
+        """
+        ...
+
+    def dbt_invocations(
+        self,
+        *,
+        id_prefix: str | None = None,
+        command: str | None = None,
+        captured_between: tuple[datetime, datetime] | None = None,
+    ) -> list[DbtInvocationSummary]:
+        """Captured dbt invocations, newest first.
+
+        ``id_prefix`` matches literally (``%`` and ``_`` are not wildcards).
+        ``captured_between`` is inclusive at both ends; naive bounds are read
+        as UTC, as in ``query_events``. Invocations with no recorded start
+        time sort after every invocation that has one.
+        """
+        ...
+
+    def dbt_node_results(self, invocation_id: str) -> list[DbtNodeResult]:
+        """Every node's result in one invocation, ordered by unique id."""
+        ...
+
+    def counts(self) -> MetadataCounts: ...
+
     def __enter__(self) -> MetadataBackend: ...
     def __exit__(self, *args: object) -> None: ...
