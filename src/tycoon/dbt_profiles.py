@@ -19,6 +19,8 @@ Public API:
   output target (adapter, identifier, display, details).
 * :func:`motherduck_locations_without_token`: the MotherDuck databases a
   target would open with no token, so callers can refuse before dbt starts.
+* :func:`local_duckdb_file`: the local DuckDB file a target's ``path`` opens,
+  so callers can create its directory before dbt starts.
 * :class:`DbtWarehouseTarget`, :class:`ProfileOverrides`,
   :class:`ResolvedProfile` — data containers.
 """
@@ -516,6 +518,28 @@ def motherduck_locations_without_token(target: dict[str, Any]) -> list[str]:
     else:
         covered = _is_token(at_connect) or _is_token(_token_before_attach(target, plugins, md_attach))
     return [] if covered else locations
+
+
+def local_duckdb_file(target: dict[str, Any], dbt_project_dir: Path) -> Path | None:
+    """The local DuckDB file a dbt-duckdb target's ``path`` opens, or ``None``.
+
+    A relative ``path`` is resolved against ``dbt_project_dir``, where dbt runs.
+    Returns ``None`` for a target that is not DuckDB, has no ``path`` (dbt-duckdb
+    then opens an in-memory database), or whose ``path`` is not a plain local
+    file: MotherDuck, ``:memory:``, a URL scheme such as ``s3://``, or text with
+    an unrendered Jinja expression. ``attach:`` entries are not considered.
+    """
+    if target.get("type") != "duckdb":
+        return None
+    path = target.get("path")
+    if not isinstance(path, str) or not path.strip():
+        return None
+    if is_motherduck(path) or path.startswith(":memory:") or "://" in path or "{{" in path:
+        return None
+    resolved = Path(path).expanduser()
+    if not resolved.is_absolute():
+        resolved = dbt_project_dir / resolved
+    return resolved
 
 
 _SECRET_KEYS = {
