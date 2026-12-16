@@ -26,15 +26,17 @@ def listening_pids(port: int) -> list[int]:
     """
     try:
         result = subprocess.run(
-            ["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+            ["lsof", "-w", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
             capture_output=True,
             text=True,
         )
     except OSError as exc:
         raise PortLookupError(f"could not run lsof: {exc}") from exc
-    # lsof exits 1 when no process matches; anything else is a failure.
-    if result.returncode not in (0, 1):
-        detail = result.stderr.strip() or f"exit code {result.returncode}"
+    # lsof exits 1 both when no process matches and when it fails, so exit 1
+    # with something on stderr is a failure. ``-w`` keeps warnings off stderr.
+    stderr = result.stderr.strip()
+    if result.returncode not in (0, 1) or (result.returncode == 1 and stderr):
+        detail = stderr or f"exit code {result.returncode}"
         raise PortLookupError(f"lsof failed: {detail}")
     pids: list[int] = []
     for line in result.stdout.split():

@@ -81,12 +81,20 @@ def test_failed_lookup_is_an_error(project, killed, monkeypatch, args):
     assert "Nothing was stopped" in result.output
 
 
-def test_lsof_error_exit_is_a_failed_lookup(monkeypatch):
-    failed = subprocess.CompletedProcess(args=["lsof"], returncode=2, stdout="", stderr="lsof: bad option")
+@pytest.mark.parametrize("returncode", [1, 2])
+def test_lsof_error_exit_is_a_failed_lookup(monkeypatch, returncode):
+    failed = subprocess.CompletedProcess(args=["lsof"], returncode=returncode, stdout="", stderr="lsof: bad option")
     monkeypatch.setattr(process.subprocess, "run", lambda *_a, **_kw: failed)
 
     with pytest.raises(process.PortLookupError, match="bad option"):
         process.listening_pids(9009)
+
+
+def test_lsof_exit_1_without_stderr_means_nothing_listens(monkeypatch):
+    no_match = subprocess.CompletedProcess(args=["lsof"], returncode=1, stdout="", stderr="")
+    monkeypatch.setattr(process.subprocess, "run", lambda *_a, **_kw: no_match)
+
+    assert process.listening_pids(9009) == []
 
 
 def test_pid_file_path_needs_no_force(project, killed):
