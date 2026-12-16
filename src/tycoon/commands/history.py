@@ -115,7 +115,8 @@ def _render_history_table(runs: list[RunSummary]) -> Table:
             detail = _fmt_duration(s.duration_seconds)
             is_freshness = cmd == _FRESHNESS_COMMAND
             if s.rows_total:
-                detail += f" · {s.rows_total} {'sources' if is_freshness else 'models'}"
+                noun = "sources" if is_freshness else ("node" if s.rows_total == 1 else "nodes")
+                detail += f" · {s.rows_total} {noun}"
             if s.sources_warned:
                 detail += f" · [yellow]{s.sources_warned} warn[/yellow]"
             if s.sources_errored:
