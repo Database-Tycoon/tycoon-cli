@@ -96,6 +96,20 @@ class TestExtractFingerprint:
         assert fp["model.a.b"]["checksum"] == ""
         assert fp["model.a.b"]["columns"] == {}
 
+    def test_non_string_checksum_and_type_are_stored_as_text(self) -> None:
+        manifest = _manifest(
+            nodes={
+                "model.demo.a": {
+                    "resource_type": "model",
+                    "checksum": {"checksum": 1234},
+                    "columns": {"id": {"data_type": 7}},
+                }
+            }
+        )
+        fp = _extract_manifest_fingerprint(manifest)
+        assert fp["model.demo.a"]["checksum"] == "1234"
+        assert fp["model.demo.a"]["columns"] == {"id": "7"}
+
 
 class TestDiffFingerprints:
     def test_no_previous_yields_empty_diff(self) -> None:
@@ -255,6 +269,28 @@ class TestCaptureDbtManifestRoundTrip:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             assert capture_dbt_manifest_safe(meta, dbt_dir) is None
+
+    def test_a_stored_fingerprint_of_the_wrong_shape_is_diffed_against_nothing(self, tmp_path: Path) -> None:
+        meta = metadata_db_path(tmp_path)
+        ensure_schema(meta)
+        dbt_dir = tmp_path / "dbt_project"
+        self._write_manifest(dbt_dir, _manifest(invocation_id="inv-001"))
+        capture_dbt_manifest(meta, dbt_dir)
+        with duckdb.connect(str(meta)) as con:
+            con.execute("""UPDATE dbt_manifest_snapshots SET fingerprint_json = '{"model.demo.stg_widgets": "x"}'""")
+
+        self._write_manifest(dbt_dir, _manifest(invocation_id="inv-002"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert capture_dbt_manifest_safe(meta, dbt_dir) is None
+
+        with duckdb.connect(str(meta), read_only=True) as con:
+            snapshots = con.execute(
+                "SELECT invocation_id FROM dbt_manifest_snapshots ORDER BY invocation_id"
+            ).fetchall()
+            changes = con.execute("SELECT count(*) FROM dbt_schema_changes").fetchone()
+        assert snapshots == [("inv-001",), ("inv-002",)]
+        assert changes == (0,)
 
 
 def _corrupt_metadata_db(project_root: Path) -> Path:

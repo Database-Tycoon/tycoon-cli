@@ -202,6 +202,13 @@ _FINGERPRINTED_RESOURCE_TYPES = {"model", "seed", "snapshot"}
 _NO_COLUMN_SENTINEL = ""
 
 
+def _as_text(value: object) -> str:
+    """A manifest value as the string the stored fingerprint holds; ``""`` when empty."""
+    if not value:
+        return ""
+    return value if isinstance(value, str) else str(value)
+
+
 def _extract_manifest_fingerprint(manifest: dict) -> dict[str, dict]:
     """Reduce a dbt manifest to the minimum needed for a schema diff.
 
@@ -219,13 +226,13 @@ def _extract_manifest_fingerprint(manifest: dict) -> dict[str, dict]:
         checksum_val = ""
         checksum_obj = node.get("checksum") or {}
         if isinstance(checksum_obj, dict):
-            checksum_val = checksum_obj.get("checksum") or ""
+            checksum_val = _as_text(checksum_obj.get("checksum"))
         columns_raw = node.get("columns") or {}
         columns: dict[str, str] = {}
         if isinstance(columns_raw, dict):
             for col_name, col in columns_raw.items():
                 if isinstance(col, dict):
-                    columns[col_name] = col.get("data_type") or ""
+                    columns[col_name] = _as_text(col.get("data_type"))
                 else:
                     columns[col_name] = ""
         out[unique_id] = {
