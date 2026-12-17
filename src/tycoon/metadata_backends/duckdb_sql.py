@@ -219,6 +219,35 @@ CREATE TABLE IF NOT EXISTS fivetran_connectors (
 """
 
 
+def _readable_fingerprint(fingerprint_json: str | None) -> dict[str, dict] | None:
+    """The stored fingerprint, or ``None`` when it isn't one tycoon wrote.
+
+    A hand-edited row can hold valid JSON of the wrong shape. Returning it would
+    crash the next manifest diff after dbt has already run, so anything but
+    ``{unique_id: {checksum, resource_type, columns: {name: type}}}`` reads as
+    ``None`` and the next manifest is diffed against nothing.
+    """
+    if not fingerprint_json:
+        return None
+    try:
+        fingerprint = json.loads(fingerprint_json)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(fingerprint, dict):
+        return None
+    for node in fingerprint.values():
+        if not isinstance(node, dict):
+            return None
+        if not all(isinstance(node.get(key), str | None) for key in ("checksum", "resource_type")):
+            return None
+        columns = node.get("columns")
+        if columns is not None and not (
+            isinstance(columns, dict) and all(isinstance(kind, str | None) for kind in columns.values())
+        ):
+            return None
+    return fingerprint
+
+
 class DuckDBSqlBackend:
     """Every ``MetadataBackend`` method, written once against a DuckDB connection.
 
@@ -389,10 +418,7 @@ class DuckDBSqlBackend:
         if not rows:
             return None
         invocation_id, generated_at, dbt_schema_version, fingerprint_json = rows[0]
-        try:
-            fingerprint = json.loads(fingerprint_json) if fingerprint_json else None
-        except json.JSONDecodeError:
-            fingerprint = None  # a hand-edited row: diff the next manifest against nothing
+        fingerprint = _readable_fingerprint(fingerprint_json)
         return ManifestSnapshot(
             invocation_id=invocation_id,
             generated_at=_utc(generated_at),

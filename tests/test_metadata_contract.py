@@ -715,14 +715,25 @@ class TestManifestSnapshots:
             db, "SELECT invocation_id, prev_invocation_id, change_type, unique_id, column_name FROM dbt_schema_changes"
         ) == [("inv-2", "inv-1", "model_added", "model.p.b", "")]
 
-    def test_an_unreadable_fingerprint_reads_as_none(self, tmp_path):
+    @pytest.mark.parametrize(
+        "stored",
+        [
+            "{not json",
+            '["model.p.a"]',
+            '{"model.p.a": "x"}',
+            '{"model.p.a": {"checksum": 7}}',
+            '{"model.p.a": {"columns": ["id"]}}',
+            '{"model.p.a": {"columns": {"id": 1}}}',
+        ],
+    )
+    def test_an_unreadable_fingerprint_reads_as_none(self, tmp_path, stored):
         from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 
         db = tmp_path / ".tycoon" / "metadata.duckdb"
         with DuckDBFileBackend(db) as backend:
             backend.record_manifest_snapshot(self._snapshot("inv-1", 9, {}), [], previous=None)
         with duckdb.connect(str(db)) as con:
-            con.execute("UPDATE dbt_manifest_snapshots SET fingerprint_json = '{not json'")
+            con.execute("UPDATE dbt_manifest_snapshots SET fingerprint_json = ?", [stored])
 
         with DuckDBFileBackend(db, read_only=True) as backend:
             latest = backend.latest_manifest_snapshot(excluding="inv-2")
