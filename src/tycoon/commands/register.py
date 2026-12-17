@@ -14,7 +14,7 @@ from tycoon.commands.init import (
     _extract_dbt_warehouse_target,
     _normalize_warehouse_for_compare,
 )
-from tycoon.config import containment_boundary, resolve_contained_path
+from tycoon.config import default_sibling_dest, resolve_contained_path
 from tycoon.motherduck import has_motherduck_token
 from tycoon.project import (
     PROJECT_FILENAME,
@@ -49,29 +49,17 @@ def _is_contained(path: Path, root: Path, field: str, remedy: str = _MOVE_EXISTI
     return True
 
 
-def _default_sibling(root: Path, raw: dict, suffix: str) -> Path | None:
-    """The default location for a component cloned or created beside the project.
-
-    ``None`` for a project at a top-level directory (``/app``, ``/workspace``):
-    the boundary there is the project itself, so the only default the check
-    accepts is inside the project, and a repository cloned there would be
-    embedded in the tycoon repository. ``tycoon init`` offers no default in
-    that case either.
-    """
-    if containment_boundary(root) == root.resolve():
-        return None
-    return root.resolve().parent / f"{raw.get('name', root.name)}-{suffix}"
-
-
-def _resolve_path_or_url(source: str, default_clone_dest: Path | None, root: Path, field: str) -> Path | None:
+def _resolve_path_or_url(source: str, default_clone_dest: Path | None, root: Path, component: str) -> Path | None:
     """Accept a local path or a git URL. Clone if URL. Return resolved absolute path.
 
     A path outside the project boundary is rejected before anything is cloned.
     With no default destination, the user is asked for one outright.
     """
+    field = f"{component} project path"
+    where = f"Where should the {component} project be cloned?"
     if source.startswith(("http://", "https://", "git@")):
         if default_clone_dest is None:
-            dest = Path(typer.prompt("Where should the project be cloned?")).expanduser().resolve()
+            dest = Path(typer.prompt(where)).expanduser().resolve()
             if not _is_contained(dest, root, field, _CHOOSE_NEW):
                 return None
             if not _clone_repo(source, dest):
@@ -83,11 +71,7 @@ def _resolve_path_or_url(source: str, default_clone_dest: Path | None, root: Pat
         )
         dest = default_clone_dest
         if not clone_here:
-            dest = (
-                Path(typer.prompt("Where should the project be cloned?", default=str(default_clone_dest)))
-                .expanduser()
-                .resolve()
-            )
+            dest = Path(typer.prompt(where, default=str(default_clone_dest))).expanduser().resolve()
         if not _is_contained(dest, root, field, _CHOOSE_NEW):
             return None
         if not _clone_repo(source, dest):
@@ -125,8 +109,8 @@ def _create_new_dbt_project(
 
     if not source and default_target is None:
         error(
-            f"{root.resolve()} is at the top of the filesystem, so there is no default location "
-            "beside it. Pass the location: `tycoon register dbt --create <path>`."
+            f"{root.resolve()} sits directly under the filesystem root, so there is no default "
+            "location beside it. Pass the location: `tycoon register dbt --create <path>`."
         )
         return None
     target = Path(source).expanduser().resolve() if source else default_target.resolve()
@@ -312,7 +296,7 @@ def register_dbt(
         )
         raise typer.Exit(1)
 
-    default_clone = _default_sibling(root, raw, "dbt")
+    default_clone = default_sibling_dest(root, raw.get("name", root.name), "dbt")
 
     if create:
         resolved = _create_new_dbt_project(root, raw, source, default_clone)
@@ -320,7 +304,7 @@ def register_dbt(
             raise typer.Exit(1)
     else:
         assert source is not None  # narrowed by the check above
-        resolved = _resolve_path_or_url(source, default_clone, root, "dbt project path")
+        resolved = _resolve_path_or_url(source, default_clone, root, "dbt")
         if resolved is None:
             raise typer.Exit(1)
         if not (resolved / "dbt_project.yml").exists():
@@ -687,8 +671,8 @@ def register_rill(
             info("Aborted; no changes made.")
             raise typer.Exit(0)
 
-    default_clone = _default_sibling(root, raw, "rill")
-    resolved = _resolve_path_or_url(source, default_clone, root, "Rill project path")
+    default_clone = default_sibling_dest(root, raw.get("name", root.name), "rill")
+    resolved = _resolve_path_or_url(source, default_clone, root, "Rill")
     if resolved is None:
         raise typer.Exit(1)
     if not (resolved / "rill.yaml").exists():

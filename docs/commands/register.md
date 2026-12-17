@@ -69,6 +69,8 @@ tycoon register dbt ../my-dbt \
   --target prod
 ```
 
+SOURCE, the clone destination for a URL, and the `--create` location must be inside the tycoon project's parent directory. `register` refuses a path outside it before anything is cloned, created or written to `tycoon.yml`.
+
 ### `--create`: bootstrap a new dbt project
 
 If you picked **Skip** on the dbt prompt during `tycoon init`, `--create`
@@ -145,6 +147,8 @@ Arguments:
 ```bash
 tycoon register rill ../my-dashboards
 ```
+
+The path, or the clone destination for a URL, must be inside the tycoon project's parent directory, as for `register dbt`.
 
 `register rill` validates that the source contains `rill.yaml` and updates `tycoon.yml`:
 

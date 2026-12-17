@@ -55,6 +55,22 @@ def containment_boundary(root: Path) -> Path:
     return boundary
 
 
+def default_sibling_dest(root: Path, name: str, suffix: str) -> Path | None:
+    """Default location for a component cloned beside the project: `<parent>/<name>-<suffix>`.
+
+    `None` for a project at a top-level directory (`/app`, `/workspace`).
+    The boundary there is the project itself, so any location beside it
+    fails `resolve_contained_path`, and a default inside it would nest the
+    clone's own git repo in the tycoon repo. Callers ask for a location
+    outright instead. Shared by `tycoon init` and `tycoon register` so the
+    two offer the same default.
+    """
+    boundary = containment_boundary(root)
+    if boundary == root.resolve():
+        return None
+    return boundary / f"{name}-{suffix}"
+
+
 def resolve_contained_path(value: str, root: Path, field: str) -> Path:
     """Resolve a path field, rejecting escapes from the project area.
 
@@ -74,8 +90,8 @@ def resolve_contained_path(value: str, root: Path, field: str) -> Path:
     boundary). `field` names the caller's input; it does not say what the
     fix is, and the fix differs by caller: a tycoon.yml can be edited, a
     wizard answer cannot. Callers append their own remediation (see
-    `TycoonConfig._resolve_contained_path` and the wizard's
-    `_prompt_register_project`).
+    `TycoonConfig._resolve_contained_path`, the wizard's
+    `_prompt_register_project` and `register._is_contained`).
 
     The boundary exists so a shared tycoon.yml cannot be used to reach
     unrelated locations on the machine; that rationale lives here, not in

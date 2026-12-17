@@ -1170,7 +1170,6 @@ class TestRegisterPathContainment:
     def top_level_root(self, monkeypatch):
         """Treat the project as if it sat at /workspace: its boundary is itself."""
         monkeypatch.setattr("tycoon.config.containment_boundary", lambda root: root.resolve())
-        monkeypatch.setattr("tycoon.commands.register.containment_boundary", lambda root: root.resolve())
 
     @pytest.mark.parametrize("command", ["dbt", "rill"])
     def test_top_level_root_asks_for_a_clone_destination(
@@ -1200,3 +1199,24 @@ class TestRegisterPathContainment:
         assert "tycoon register dbt --create <path>" in " ".join(result.output.split())
         assert not (project / "proj-dbt").exists()
         assert yml.read_text() == before
+
+    @pytest.mark.parametrize(("command", "marker"), [("dbt", "dbt_project.yml"), ("rill", "rill.yaml")])
+    def test_accepted_default_clone_destination_is_registered(self, tmp_path, monkeypatch, cli_runner, command, marker):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        clones: list = []
+
+        def fake_clone(url, dest):
+            clones.append(dest)
+            dest.mkdir(parents=True)
+            (dest / marker).write_text("name: x\n")
+            return True
+
+        monkeypatch.setattr("tycoon.commands.register._clone_repo", fake_clone)
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", command, "https://example.com/repo.git"], input="y\n")
+
+        assert result.exit_code == 0, result.output
+        assert clones == [(tmp_path / "area" / f"proj-{command}").resolve()]
+        assert f"proj-{command}" in yml.read_text()
