@@ -49,12 +49,34 @@ def _is_contained(path: Path, root: Path, field: str, remedy: str = _MOVE_EXISTI
     return True
 
 
-def _resolve_path_or_url(source: str, default_clone_dest: Path, root: Path, field: str) -> Path | None:
+def _default_sibling(root: Path, raw: dict, suffix: str) -> Path | None:
+    """The default location for a component cloned or created beside the project.
+
+    ``None`` for a project at a top-level directory (``/app``, ``/workspace``):
+    the boundary there is the project itself, so the only default the check
+    accepts is inside the project, and a repository cloned there would be
+    embedded in the tycoon repository. ``tycoon init`` offers no default in
+    that case either.
+    """
+    if containment_boundary(root) == root.resolve():
+        return None
+    return root.resolve().parent / f"{raw.get('name', root.name)}-{suffix}"
+
+
+def _resolve_path_or_url(source: str, default_clone_dest: Path | None, root: Path, field: str) -> Path | None:
     """Accept a local path or a git URL. Clone if URL. Return resolved absolute path.
 
     A path outside the project boundary is rejected before anything is cloned.
+    With no default destination, the user is asked for one outright.
     """
     if source.startswith(("http://", "https://", "git@")):
+        if default_clone_dest is None:
+            dest = Path(typer.prompt("Where should the project be cloned?")).expanduser().resolve()
+            if not _is_contained(dest, root, field, _CHOOSE_NEW):
+                return None
+            if not _clone_repo(source, dest):
+                return None
+            return dest
         clone_here = typer.confirm(
             f"Clone into {default_clone_dest}?",
             default=True,
@@ -85,7 +107,7 @@ def _create_new_dbt_project(
     root: Path,
     raw: dict,
     source: str | None,
-    default_target: Path,
+    default_target: Path | None,
 ) -> Path | None:
     """Bootstrap a fresh dbt project wired to the active tycoon warehouse.
 
@@ -101,6 +123,12 @@ def _create_new_dbt_project(
     """
     from tycoon.scaffolding.templates import _scaffold_dbt_project
 
+    if not source and default_target is None:
+        error(
+            f"{root.resolve()} is at the top of the filesystem, so there is no default location "
+            "beside it. Pass the location: `tycoon register dbt --create <path>`."
+        )
+        return None
     target = Path(source).expanduser().resolve() if source else default_target.resolve()
 
     if not _is_contained(target, root, "dbt project path", _CHOOSE_NEW):
@@ -213,7 +241,8 @@ def register_dbt(
                 "Bootstrap a new dbt project (sibling repo at "
                 "../<project>-dbt by default) wired to the active tycoon "
                 "warehouse, then register it. Pass SOURCE to override the "
-                "location. Refuses if a dbt_project.yml already exists at "
+                "location; SOURCE is required for a project at a top-level "
+                "directory such as /workspace. Refuses if a dbt_project.yml already exists at "
                 "the target — use plain `register dbt <path>` for that case."
             ),
         ),
@@ -283,7 +312,7 @@ def register_dbt(
         )
         raise typer.Exit(1)
 
-    default_clone = containment_boundary(root) / f"{raw.get('name', root.name)}-dbt"
+    default_clone = _default_sibling(root, raw, "dbt")
 
     if create:
         resolved = _create_new_dbt_project(root, raw, source, default_clone)
@@ -658,7 +687,7 @@ def register_rill(
             info("Aborted; no changes made.")
             raise typer.Exit(0)
 
-    default_clone = containment_boundary(root) / f"{raw.get('name', root.name)}-rill"
+    default_clone = _default_sibling(root, raw, "rill")
     resolved = _resolve_path_or_url(source, default_clone, root, "Rill project path")
     if resolved is None:
         raise typer.Exit(1)

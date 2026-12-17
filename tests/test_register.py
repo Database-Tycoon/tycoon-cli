@@ -1166,20 +1166,37 @@ class TestRegisterPathContainment:
         assert "Choose a location inside that directory" in " ".join(result.output.split())
         assert yml.read_text() == before
 
-    @pytest.mark.parametrize("command", ["dbt", "rill"])
-    def test_default_clone_destination_is_inside_a_top_level_root(self, tmp_path, monkeypatch, cli_runner, command):
-        # A project at /app or /workspace has its own folder as the boundary;
-        # simulate that, then accept the default clone destination.
-        project = tmp_path / "proj"
-        _scaffold_tycoon_project(project)
+    @pytest.fixture
+    def top_level_root(self, monkeypatch):
+        """Treat the project as if it sat at /workspace: its boundary is itself."""
         monkeypatch.setattr("tycoon.config.containment_boundary", lambda root: root.resolve())
         monkeypatch.setattr("tycoon.commands.register.containment_boundary", lambda root: root.resolve())
+
+    @pytest.mark.parametrize("command", ["dbt", "rill"])
+    def test_top_level_root_asks_for_a_clone_destination(
+        self, tmp_path, monkeypatch, cli_runner, command, top_level_root
+    ):
+        project = tmp_path / "proj"
+        _scaffold_tycoon_project(project)
         clones: list = []
         monkeypatch.setattr("tycoon.commands.register._clone_repo", lambda src, dest: clones.append(dest) or False)
         monkeypatch.chdir(project)
+        chosen = project / "vendor" / command
 
-        result = cli_runner.invoke(app, ["register", command, "https://example.com/repo.git"], input="y\n")
+        result = cli_runner.invoke(app, ["register", command, "https://example.com/repo.git"], input=f"{chosen}\n")
 
-        assert "outside" not in result.output
-        assert len(clones) == 1
-        assert clones[0].parent == project.resolve()
+        assert "Clone into" not in result.output
+        assert clones == [chosen.resolve()]
+
+    def test_top_level_root_create_needs_a_location(self, tmp_path, monkeypatch, cli_runner, top_level_root):
+        project = tmp_path / "proj"
+        yml = _scaffold_tycoon_project(project)
+        before = yml.read_text()
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", "dbt", "--create"])
+
+        assert result.exit_code == 1
+        assert "tycoon register dbt --create <path>" in " ".join(result.output.split())
+        assert not (project / "proj-dbt").exists()
+        assert yml.read_text() == before

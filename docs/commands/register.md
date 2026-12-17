@@ -31,7 +31,9 @@ Arguments:
 Options:
   --create               Bootstrap a new dbt project at ../<project>-dbt
                          (or [SOURCE] if given), wired to the active tycoon
-                         warehouse, then register it
+                         warehouse, then register it. [SOURCE] is required
+                         for a project at a top-level directory such as
+                         /workspace
   --profiles-dir PATH    Directory containing profiles.yml (default:
                          <SOURCE>/profiles.yml, then ~/.dbt/profiles.yml)
   --profile NAME         Profile name within profiles.yml (default:
