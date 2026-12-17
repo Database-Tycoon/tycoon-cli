@@ -7,6 +7,7 @@ from typing import Annotated
 
 import typer
 import yaml
+from rich.markup import escape
 
 from tycoon.commands.context import project_config
 from tycoon.commands.init import (
@@ -35,54 +36,38 @@ _MOVE_EXISTING = "Move the project inside that directory, then register it again
 _CHOOSE_NEW = "Choose a location inside that directory, then register it again."
 
 
-def _is_contained(path: Path, root: Path, field: str, remedy: str = _MOVE_EXISTING) -> bool:
-    """Report whether tycoon.yml may point at ``path``, printing why when it may not.
-
-    ``remedy`` is the advice appended to the error: moving an existing project,
-    or choosing another location for one that is about to be cloned or created.
-    """
+def _resolve_register_path(path: Path, root: Path, field: str, remedy: str) -> Path | None:
+    """Resolve the CLI path relative to the working directory and check containment."""
     try:
-        resolve_contained_path(str(path), root, field)
+        absolute = path.expanduser().absolute()
+        return resolve_contained_path(str(absolute), root, field)
     except ValueError as exc:
-        error(f"{exc} {remedy}")
-        return False
-    return True
+        error(f"{escape(str(exc))} {remedy}")
+    except (OSError, RuntimeError) as exc:
+        error(escape(f"Could not resolve {field} ({str(path)!r}): {exc}"))
+    return None
 
 
 def _resolve_path_or_url(source: str, default_clone_dest: Path | None, root: Path, component: str) -> Path | None:
-    """Accept a local path or a git URL. Clone if URL. Return resolved absolute path.
-
-    A path outside the project boundary is rejected before anything is cloned.
-    With no default destination, the user is asked for one outright.
-    """
+    """Resolve a local path or clone a git URL after validating the destination."""
     field = f"{component} project path"
-    where = f"Where should the {component} project be cloned?"
     if source.startswith(("http://", "https://", "git@")):
+        where = f"Where should the {component} project be cloned?"
         if default_clone_dest is None:
-            dest = Path(typer.prompt(where)).expanduser().resolve()
-            if not _is_contained(dest, root, field, _CHOOSE_NEW):
-                return None
-            if not _clone_repo(source, dest):
-                return None
-            return dest
-        clone_here = typer.confirm(
-            f"Clone into {default_clone_dest}?",
-            default=True,
-        )
-        dest = default_clone_dest
-        if not clone_here:
-            dest = Path(typer.prompt(where, default=str(default_clone_dest))).expanduser().resolve()
-        if not _is_contained(dest, root, field, _CHOOSE_NEW):
-            return None
-        if not _clone_repo(source, dest):
+            destination = Path(typer.prompt(where))
+        elif typer.confirm(f"Clone into {default_clone_dest}?", default=True):
+            destination = default_clone_dest
+        else:
+            destination = Path(typer.prompt(where, default=str(default_clone_dest)))
+
+        dest = _resolve_register_path(destination, root, field, _CHOOSE_NEW)
+        if dest is None or not _clone_repo(source, dest):
             return None
         return dest
 
-    path = Path(source).expanduser().resolve()
-    if not path.exists():
-        error(f"Path does not exist: {path}")
-        return None
-    if not _is_contained(path, root, field):
+    path = _resolve_register_path(Path(source), root, field, _MOVE_EXISTING)
+    if path is not None and not path.exists():
+        error(f"Path does not exist: {escape(str(path))}")
         return None
     return path
 
@@ -107,15 +92,15 @@ def _create_new_dbt_project(
     """
     from tycoon.scaffolding.templates import _scaffold_dbt_project
 
-    if not source and default_target is None:
+    destination = Path(source) if source else default_target
+    if destination is None:
         error(
             f"{root.resolve()} sits directly under the filesystem root, so there is no default "
             "location beside it. Pass the location: `tycoon register dbt --create <path>`."
         )
         return None
-    target = Path(source).expanduser().resolve() if source else default_target.resolve()
-
-    if not _is_contained(target, root, "dbt project path", _CHOOSE_NEW):
+    target = _resolve_register_path(destination, root, "dbt project path", _CHOOSE_NEW)
+    if target is None:
         return None
 
     if (target / "dbt_project.yml").exists():

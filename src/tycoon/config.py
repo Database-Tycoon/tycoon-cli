@@ -91,7 +91,7 @@ def resolve_contained_path(value: str, root: Path, field: str) -> Path:
     fix is, and the fix differs by caller: a tycoon.yml can be edited, a
     wizard answer cannot. Callers append their own remediation (see
     `TycoonConfig._resolve_contained_path`, the wizard's
-    `_prompt_register_project` and `register._is_contained`).
+    `_prompt_register_project` and `register._resolve_register_path`).
 
     The boundary exists so a shared tycoon.yml cannot be used to reach
     unrelated locations on the machine; that rationale lives here, not in

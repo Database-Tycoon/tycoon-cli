@@ -69,7 +69,7 @@ tycoon register dbt ../my-dbt \
   --target prod
 ```
 
-SOURCE, the clone destination for a URL, and the `--create` location must be inside the tycoon project's parent directory. `register` refuses a path outside it before anything is cloned, created or written to `tycoon.yml`.
+SOURCE, the clone destination for a URL, and the `--create` location must be within the tycoon project's parent directory. For top-level projects such as `/workspace`, the path must be within the project directory itself, and `register` prompts for a clone destination without a default. `register` checks the resolved path, including any symlinks, before cloning, creating files, or writing `tycoon.yml`.
 
 ### `--create`: bootstrap a new dbt project
 

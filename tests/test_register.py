@@ -1118,8 +1118,8 @@ class TestRegisterPathContainment:
     def test_outside_path_is_rejected_and_nothing_written(self, tmp_path, monkeypatch, cli_runner, command, marker):
         project = tmp_path / "area" / "proj"
         yml = _scaffold_tycoon_project(project)
-        outside = tmp_path / "outside"
-        outside.mkdir()
+        outside = tmp_path / "outside[/bold]"
+        outside.mkdir(parents=True)
         (outside / marker).write_text("name: x\n")
         before = yml.read_text()
         monkeypatch.chdir(project)
@@ -1128,6 +1128,7 @@ class TestRegisterPathContainment:
 
         assert result.exit_code == 1
         output = " ".join(result.output.split())
+        assert "".join(str(outside.resolve()).split()) in "".join(result.output.split())
         assert "outside the project's parent directory" in output
         assert "Move the project inside that directory" in output
         assert yml.read_text() == before
@@ -1220,3 +1221,23 @@ class TestRegisterPathContainment:
         assert result.exit_code == 0, result.output
         assert clones == [(tmp_path / "area" / f"proj-{command}").resolve()]
         assert f"proj-{command}" in yml.read_text()
+
+    @pytest.mark.parametrize(
+        ("command", "field", "marker"),
+        [("dbt", "dbt_project_dir", "dbt_project.yml"), ("rill", "rill_dir", "rill.yaml")],
+    )
+    def test_default_clone_symlink_stores_resolved_destination(
+        self, tmp_path, monkeypatch, cli_runner, command, field, marker
+    ):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        destination = project.parent / f"actual-{command}"
+        destination.mkdir()
+        (destination / marker).write_text("name: x\n")
+        (project.parent / f"proj-{command}").symlink_to(destination, target_is_directory=True)
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", command, "https://example.com/repo.git"], input="y\n")
+
+        assert result.exit_code == 0, result.output
+        assert Path(yaml.safe_load(yml.read_text())[field]) == Path("..") / f"actual-{command}"
