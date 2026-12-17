@@ -1106,3 +1106,80 @@ class TestRegisterKeepsComments:
         data = yaml.safe_load(text)
         assert data["stack"]["transformation"] == "dbt"
         assert "dbt_project_dir" in data
+
+
+class TestRegisterPathContainment:
+    """gh-336: a path outside the project's parent never reaches tycoon.yml."""
+
+    @pytest.mark.parametrize(
+        ("command", "marker"),
+        [("dbt", "dbt_project.yml"), ("rill", "rill.yaml")],
+    )
+    def test_outside_path_is_rejected_and_nothing_written(self, tmp_path, monkeypatch, cli_runner, command, marker):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / marker).write_text("name: x\n")
+        before = yml.read_text()
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", command, str(outside)])
+
+        assert result.exit_code == 1
+        output = " ".join(result.output.split())
+        assert "outside the project's parent directory" in output
+        assert "Move the project inside that directory" in output
+        assert yml.read_text() == before
+
+    def test_create_outside_scaffolds_nothing(self, tmp_path, monkeypatch, cli_runner):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        outside = tmp_path / "outside-dbt"
+        before = yml.read_text()
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", "dbt", "--create", str(outside)])
+
+        assert result.exit_code == 1
+        assert not outside.exists()
+        assert "Choose a location inside that directory" in " ".join(result.output.split())
+        assert yml.read_text() == before
+
+    @pytest.mark.parametrize("command", ["dbt", "rill"])
+    def test_outside_clone_destination_is_rejected_before_cloning(self, tmp_path, monkeypatch, cli_runner, command):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        before = yml.read_text()
+        clones: list = []
+        monkeypatch.setattr("tycoon.commands.register._clone_repo", lambda *args: clones.append(args))
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(
+            app,
+            ["register", command, "https://example.com/repo.git"],
+            input=f"n\n{tmp_path / 'outside'}\n",
+        )
+
+        assert result.exit_code == 1
+        assert clones == []
+        assert "Choose a location inside that directory" in " ".join(result.output.split())
+        assert yml.read_text() == before
+
+    @pytest.mark.parametrize("command", ["dbt", "rill"])
+    def test_default_clone_destination_is_inside_a_top_level_root(self, tmp_path, monkeypatch, cli_runner, command):
+        # A project at /app or /workspace has its own folder as the boundary;
+        # simulate that, then accept the default clone destination.
+        project = tmp_path / "proj"
+        _scaffold_tycoon_project(project)
+        monkeypatch.setattr("tycoon.config.containment_boundary", lambda root: root.resolve())
+        monkeypatch.setattr("tycoon.commands.register.containment_boundary", lambda root: root.resolve())
+        clones: list = []
+        monkeypatch.setattr("tycoon.commands.register._clone_repo", lambda src, dest: clones.append(dest) or False)
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", command, "https://example.com/repo.git"], input="y\n")
+
+        assert "outside" not in result.output
+        assert len(clones) == 1
+        assert clones[0].parent == project.resolve()

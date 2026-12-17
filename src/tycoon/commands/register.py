@@ -14,6 +14,7 @@ from tycoon.commands.init import (
     _extract_dbt_warehouse_target,
     _normalize_warehouse_for_compare,
 )
+from tycoon.config import containment_boundary, resolve_contained_path
 from tycoon.motherduck import has_motherduck_token
 from tycoon.project import (
     PROJECT_FILENAME,
@@ -30,8 +31,29 @@ app = typer.Typer(
 )
 
 
-def _resolve_path_or_url(source: str, default_clone_dest: Path) -> Path | None:
-    """Accept a local path or a git URL. Clone if URL. Return resolved absolute path."""
+_MOVE_EXISTING = "Move the project inside that directory, then register it again."
+_CHOOSE_NEW = "Choose a location inside that directory, then register it again."
+
+
+def _is_contained(path: Path, root: Path, field: str, remedy: str = _MOVE_EXISTING) -> bool:
+    """Report whether tycoon.yml may point at ``path``, printing why when it may not.
+
+    ``remedy`` is the advice appended to the error: moving an existing project,
+    or choosing another location for one that is about to be cloned or created.
+    """
+    try:
+        resolve_contained_path(str(path), root, field)
+    except ValueError as exc:
+        error(f"{exc} {remedy}")
+        return False
+    return True
+
+
+def _resolve_path_or_url(source: str, default_clone_dest: Path, root: Path, field: str) -> Path | None:
+    """Accept a local path or a git URL. Clone if URL. Return resolved absolute path.
+
+    A path outside the project boundary is rejected before anything is cloned.
+    """
     if source.startswith(("http://", "https://", "git@")):
         clone_here = typer.confirm(
             f"Clone into {default_clone_dest}?",
@@ -44,6 +66,8 @@ def _resolve_path_or_url(source: str, default_clone_dest: Path) -> Path | None:
                 .expanduser()
                 .resolve()
             )
+        if not _is_contained(dest, root, field, _CHOOSE_NEW):
+            return None
         if not _clone_repo(source, dest):
             return None
         return dest
@@ -51,6 +75,8 @@ def _resolve_path_or_url(source: str, default_clone_dest: Path) -> Path | None:
     path = Path(source).expanduser().resolve()
     if not path.exists():
         error(f"Path does not exist: {path}")
+        return None
+    if not _is_contained(path, root, field):
         return None
     return path
 
@@ -76,6 +102,9 @@ def _create_new_dbt_project(
     from tycoon.scaffolding.templates import _scaffold_dbt_project
 
     target = Path(source).expanduser().resolve() if source else default_target.resolve()
+
+    if not _is_contained(target, root, "dbt project path", _CHOOSE_NEW):
+        return None
 
     if (target / "dbt_project.yml").exists():
         error(
@@ -254,7 +283,7 @@ def register_dbt(
         )
         raise typer.Exit(1)
 
-    default_clone = root.parent / f"{raw.get('name', root.name)}-dbt"
+    default_clone = containment_boundary(root) / f"{raw.get('name', root.name)}-dbt"
 
     if create:
         resolved = _create_new_dbt_project(root, raw, source, default_clone)
@@ -262,7 +291,7 @@ def register_dbt(
             raise typer.Exit(1)
     else:
         assert source is not None  # narrowed by the check above
-        resolved = _resolve_path_or_url(source, default_clone)
+        resolved = _resolve_path_or_url(source, default_clone, root, "dbt project path")
         if resolved is None:
             raise typer.Exit(1)
         if not (resolved / "dbt_project.yml").exists():
@@ -629,8 +658,8 @@ def register_rill(
             info("Aborted; no changes made.")
             raise typer.Exit(0)
 
-    default_clone = root.parent / f"{raw.get('name', root.name)}-rill"
-    resolved = _resolve_path_or_url(source, default_clone)
+    default_clone = containment_boundary(root) / f"{raw.get('name', root.name)}-rill"
+    resolved = _resolve_path_or_url(source, default_clone, root, "Rill project path")
     if resolved is None:
         raise typer.Exit(1)
     if not (resolved / "rill.yaml").exists():

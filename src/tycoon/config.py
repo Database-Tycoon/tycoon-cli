@@ -66,12 +66,9 @@ def resolve_contained_path(value: str, root: Path, field: str) -> Path:
     `/etc/cron.d` or traversing out via `../../..` (#65).
 
     Used at runtime by `TycoonConfig` (reading an existing tycoon.yml) and
-    at prompt time by the `tycoon init` wizard, before tycoon.yml exists, so
-    a path outside the boundary is rejected the moment it's entered there
-    rather than only the first time a command tries to use it. `tycoon
-    register`'s own prompt flow doesn't call this yet (gh-259 review), so a
-    path it accepts can still only fail later, the first time something
-    reads tycoon.yml.
+    when a path is entered, by the `tycoon init` wizard and by `tycoon
+    register`, so a path outside the boundary is rejected then rather than
+    only the first time a command tries to use it.
 
     The raised message states only the fact (what is outside, and the
     boundary). `field` names the caller's input; it does not say what the
