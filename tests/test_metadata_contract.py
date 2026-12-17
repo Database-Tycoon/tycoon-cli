@@ -741,6 +741,22 @@ class TestManifestSnapshots:
         assert latest is not None
         assert (latest.invocation_id, latest.fingerprint) == ("inv-1", None)
 
+    @pytest.mark.parametrize("stored", ["infinity", "-infinity"])
+    def test_an_infinite_generated_at_reads_as_none(self, tmp_path, stored):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        with DuckDBFileBackend(db) as backend:
+            backend.record_manifest_snapshot(self._snapshot("inv-1", 9, {}), [], previous=None)
+        with duckdb.connect(str(db)) as con:
+            con.execute("UPDATE dbt_manifest_snapshots SET generated_at = ?::TIMESTAMP", [stored])
+
+        with DuckDBFileBackend(db, read_only=True) as backend:
+            latest = backend.latest_manifest_snapshot(excluding="inv-2")
+
+        assert latest is not None
+        assert (latest.invocation_id, latest.generated_at, latest.fingerprint) == ("inv-1", None, {})
+
 
 class TestDbtCaptureIntoAV0_2_6Store:
     def test_a_recorded_invocation_is_skipped_and_a_new_one_added(self, tmp_path):

@@ -410,7 +410,10 @@ class DuckDBSqlBackend:
         if not self._has_tables("dbt_manifest_snapshots"):
             return None
         rows = self._read(
-            f"SELECT invocation_id, {instant('generated_at')}, dbt_schema_version, fingerprint_json "
+            "SELECT invocation_id, "
+            # a hand-edited 'infinity' would overflow Python's datetime: read it as unknown
+            f"CASE WHEN isfinite(generated_at) THEN {instant('generated_at')} END, "
+            "dbt_schema_version, fingerprint_json "
             "FROM dbt_manifest_snapshots WHERE invocation_id <> ? "
             "ORDER BY COALESCE(generated_at, captured_at) DESC LIMIT 1",
             [excluding],
