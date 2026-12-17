@@ -159,7 +159,7 @@ def run_all_cmd(
             console.print(f"[dim]Running: {' '.join(cmd)}[/dim]")
             started_at = time.time()
             result = subprocess.run(cmd, cwd=project_dir)
-            _capture_dbt_and_refresh_safe("build", started_at=started_at)
+            _capture_dbt_and_refresh_safe("build", started_at=started_at, exit_code=result.returncode, target=target)
             if result.returncode != 0:
                 error(f"dbt build failed (exit {result.returncode}).")
                 _emit("error", "run-all failed during dbt build", stage="transform", exit_code=str(result.returncode))

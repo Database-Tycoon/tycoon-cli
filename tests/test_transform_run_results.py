@@ -1,8 +1,8 @@
-"""`data transform run` records the run from dbt's run_results.json, whatever its entries hold.
+"""`data transform run` and `data run-all` record the run from dbt's run_results.json, whatever its entries hold.
 
 Each test builds a real tmp project with the shared factory and runs the real
 command in-process. dbt is a stub script that writes a given run_results.json,
-or none, and exits 0, so a test controls the file's shape. The run is read back from the
+or none, and exits 0 (or non-zero for a failing build), so a test controls the file's shape. The run is read back from the
 real `.tycoon/metadata.duckdb`. Nothing in tycoon is patched.
 """
 
@@ -34,7 +34,15 @@ def project(tmp_path: Path, monkeypatch) -> Path:
     root = make_tycoon_project(tmp_path / "project")
     dbt_dir = root / "dbt"
     (dbt_dir / "dbt_project.yml").write_text(yaml.dump({"name": "fx", "profile": "fx", "version": "1"}))
-    profiles = {"fx": {"target": "dev", "outputs": {"dev": {"type": "duckdb", "path": "../data/fx.duckdb"}}}}
+    profiles = {
+        "fx": {
+            "target": "dev",
+            "outputs": {
+                "dev": {"type": "duckdb", "path": "../data/fx.duckdb"},
+                "prod": {"type": "duckdb", "path": "../data/fx_prod.duckdb"},
+            },
+        }
+    }
     (dbt_dir / "profiles.yml").write_text(yaml.dump(profiles))
 
     bin_dir = tmp_path / "bin"
@@ -240,3 +248,18 @@ def test_a_read_only_store_is_reported_by_the_manifest_capture_when_there_is_no_
     assert output.count("Couldnotrecord") == 1
     assert "notrecorded" not in output
     assert "CouldnotrefreshtheRillusagedashboards" not in output
+
+
+def test_run_all_records_a_dbt_build_that_fails_before_writing_run_results(cli_runner, project):
+    dbt = project.parent / "bin" / "dbt"
+    dbt.write_text("#!/bin/sh\nmkdir -p target\nexit 2\n")
+
+    result = cli_runner.invoke(app, ["data", "run-all", "--skip-ingest", "--target", "prod"])
+
+    assert result.exit_code == 2, result.output
+    [run] = _dbt_runs(project)
+    assert run.command == "build"
+    assert run.exit_code == 2
+    assert run.target == "prod"
+    assert run.models_run == 0
+    assert run.failed
