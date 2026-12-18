@@ -19,12 +19,14 @@ from typing import Self
 import duckdb
 from pydantic import TypeAdapter, ValidationError
 
+from tycoon.core.destination import Destination
 from tycoon.core.errors import MetadataUnavailable
 from tycoon.core.events import BaseEvent, Event
 from tycoon.core.ledger import (
     DbtInvocation,
     DbtInvocationSummary,
     DbtNodeResult,
+    DltTrace,
     ManifestSnapshot,
     MetadataCounts,
     NodeStanding,
@@ -36,6 +38,11 @@ from tycoon.core.motherduck import redact_secrets
 EVENT_ADAPTER: TypeAdapter[Event] = TypeAdapter(Event)
 
 _SUCCESS_STATUSES = ["success", "pass"]
+
+_DLT_INTERNAL_TABLES = {"_dlt_loads", "_dlt_pipeline_state", "_dlt_version"}
+
+# The name the raw database is attached under while its loads are mirrored.
+_RAW_ALIAS = "_tycoon_raw_capture"
 
 
 def instant(column: str) -> str:
@@ -219,6 +226,11 @@ CREATE TABLE IF NOT EXISTS fivetran_connectors (
 """
 
 
+def _identifier(name: str) -> str:
+    """A quoted SQL identifier, for the schema and table names dlt chose."""
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _readable_fingerprint(fingerprint_json: str | None) -> dict[str, dict] | None:
     """The stored fingerprint, or ``None`` when it isn't one tycoon wrote.
 
@@ -254,8 +266,8 @@ class DuckDBSqlBackend:
     Subclasses say where the database is by implementing ``_connect``.
 
     Opening and every read raise ``MetadataUnavailable`` when DuckDB fails.
-    Writes (``append_event``, ``upsert_snapshot`` and the ``record_*`` methods)
-    still raise DuckDB's own ``duckdb.Error``.
+    Writes (``append_event``, ``upsert_snapshot``, ``mirror_dlt_loads`` and the
+    ``record_*`` methods) still raise DuckDB's own ``duckdb.Error``.
     """
 
     def __init__(self, *, read_only: bool = False) -> None:
@@ -476,6 +488,168 @@ class DuckDBSqlBackend:
                     captured_at,
                 ],
             )
+        return True
+
+    def mirror_dlt_loads(self, raw: Destination) -> int:
+        if raw.kind != "duckdb" or not raw.ping():
+            return 0
+        con = self.connection
+        con.execute(OBSERVABILITY_DDL)
+        # ATTACH, not a second connection: dlt may still hold the raw file open
+        # with its own config, and DuckDB refuses a second open of the same file
+        # with a different one in one process (#24). An attached file coexists.
+        path = raw.target.replace("'", "''")
+        con.execute(f"ATTACH '{path}' AS {_identifier(_RAW_ALIAS)} (READ_ONLY)")
+        try:
+            return self._mirror_attached_loads(con)
+        finally:
+            con.execute(f"DETACH {_identifier(_RAW_ALIAS)}")
+
+    def _mirror_attached_loads(self, con: duckdb.DuckDBPyConnection) -> int:
+        captured_at = datetime.now(tz=UTC)
+        raw = _identifier(_RAW_ALIAS)
+        loads_seen = 0
+        schemas = con.execute(
+            """
+            SELECT DISTINCT table_schema
+            FROM information_schema.tables
+            WHERE table_catalog = ? AND table_name = '_dlt_loads'
+            ORDER BY table_schema
+            """,
+            [_RAW_ALIAS],
+        ).fetchall()
+        for (schema,) in schemas:
+            columns = con.execute(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_catalog = ?
+                  AND table_schema = ?
+                  AND table_name = '_dlt_loads'
+                """,
+                [_RAW_ALIAS, schema],
+            ).fetchall()
+            # dlt releases before schema_version_hash existed left it out.
+            svh = '"schema_version_hash"' if ("schema_version_hash",) in columns else "NULL"
+            loads = con.execute(
+                f"""
+                SELECT load_id, status, inserted_at, {svh} AS schema_version_hash
+                FROM {raw}.{_identifier(schema)}.{_identifier("_dlt_loads")}
+                """
+            ).fetchall()
+            for load_id, status, inserted_at, schema_version_hash in loads:
+                con.execute(
+                    """
+                    INSERT INTO dlt_runs
+                      (source_schema, load_id, status, inserted_at,
+                       schema_version_hash, captured_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    [schema, load_id, status, inserted_at, schema_version_hash, captured_at],
+                )
+                loads_seen += 1
+
+            tables = con.execute(
+                """
+                SELECT DISTINCT table_name
+                FROM information_schema.columns
+                WHERE table_catalog = ?
+                  AND table_schema = ?
+                  AND column_name = '_dlt_load_id'
+                ORDER BY table_name
+                """,
+                [_RAW_ALIAS, schema],
+            ).fetchall()
+            # Row counts for the tables a user named: not dlt's own, not nested child tables.
+            for (table,) in tables:
+                if table in _DLT_INTERNAL_TABLES or "__" in table or table.startswith("_"):
+                    continue
+                per_load = con.execute(
+                    f"""
+                    SELECT _dlt_load_id, COUNT(*) AS rows_loaded
+                    FROM {raw}.{_identifier(schema)}.{_identifier(table)}
+                    WHERE _dlt_load_id IS NOT NULL
+                    GROUP BY _dlt_load_id
+                    """
+                ).fetchall()
+                for load_id, rows_loaded in per_load:
+                    con.execute(
+                        """
+                        INSERT INTO dlt_rows_by_table
+                          (source_schema, table_name, load_id,
+                           rows_loaded, captured_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT DO NOTHING
+                        """,
+                        [schema, table, load_id, rows_loaded, captured_at],
+                    )
+        return loads_seen
+
+    def has_dlt_trace(self, transaction_id: str | int) -> bool:
+        if not self._has_tables("dlt_trace_runs"):
+            return False
+        return bool(self._read("SELECT 1 FROM dlt_trace_runs WHERE transaction_id = ?", [transaction_id]))
+
+    def record_dlt_trace(self, trace: DltTrace) -> bool:
+        con = self.connection
+        con.execute(OBSERVABILITY_DDL)
+        if con.execute("SELECT 1 FROM dlt_trace_runs WHERE transaction_id = ?", [trace.transaction_id]).fetchone():
+            return False
+
+        con.execute(
+            """
+            INSERT INTO dlt_trace_runs
+              (transaction_id, pipeline_name, started_at, finished_at,
+               duration_s, engine_version, success, exception, captured_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                trace.transaction_id,
+                trace.pipeline_name,
+                trace.started_at,
+                trace.finished_at,
+                trace.duration_s,
+                trace.engine_version,
+                trace.success,
+                trace.exception,
+                datetime.now(tz=UTC),
+            ],
+        )
+        for step in trace.steps:
+            con.execute(
+                """
+                INSERT INTO dlt_trace_steps
+                  (transaction_id, step, started_at, finished_at,
+                   duration_s, step_exception)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                """,
+                [trace.transaction_id, step.step, step.started_at, step.finished_at, step.duration_s, step.exception],
+            )
+            for job in step.jobs:
+                con.execute(
+                    """
+                    INSERT INTO dlt_trace_jobs
+                      (transaction_id, load_id, job_id, table_name,
+                       file_format, state, file_size_bytes, elapsed_s,
+                       failed_message, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    [
+                        trace.transaction_id,
+                        job.load_id,
+                        job.job_id,
+                        job.table_name,
+                        job.file_format,
+                        job.state,
+                        job.file_size_bytes,
+                        job.elapsed_s,
+                        job.failed_message,
+                        job.created_at,
+                    ],
+                )
         return True
 
     def _read(self, sql: str, params: list[object] | None = None) -> list[tuple]:

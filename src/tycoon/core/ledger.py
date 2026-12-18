@@ -4,10 +4,10 @@ Every datetime a read returns is aware and in UTC, whatever time zone wrote the
 row or reads it.
 
 The records capture writes are plain dataclasses, not validated models. They
-carry the values a dbt artifact held, as parsed, and the store converts each
-one to its column's type exactly as earlier releases did. Validating them here
-would turn a value DuckDB has always accepted, or rejected with its own error,
-into a different outcome.
+carry the values a dbt artifact or a dlt trace held, as parsed, and the store
+converts each one to its column's type exactly as earlier releases did.
+Validating them here would turn a value DuckDB has always accepted, or rejected
+with its own error, into a different outcome.
 """
 
 from __future__ import annotations
@@ -81,6 +81,51 @@ class SchemaChange:
     column_name: str
     old_value: str | None
     new_value: str | None
+
+
+@dataclass(frozen=True)
+class DltTraceJob:
+    """One job of a load package in a dlt trace (a ``dlt_trace_jobs`` row)."""
+
+    load_id: str
+    job_id: str
+    table_name: str | None
+    file_format: str | None
+    state: str | None  # dlt's word, such as completed_jobs or failed_jobs
+    file_size_bytes: int | None
+    elapsed_s: float | None
+    failed_message: str | None
+    created_at: datetime | None
+
+
+@dataclass(frozen=True)
+class DltTraceStep:
+    """One step of a dlt trace (a ``dlt_trace_steps`` row) and the jobs it reported.
+
+    Only a ``load`` or ``run`` step carries jobs.
+    """
+
+    step: str  # extract, normalize, load or run
+    started_at: datetime | None
+    finished_at: datetime | None
+    duration_s: float | None
+    exception: str | None
+    jobs: tuple[DltTraceJob, ...]
+
+
+@dataclass(frozen=True)
+class DltTrace:
+    """One dlt pipeline run, from its trace (a ``dlt_trace_runs`` row), and its steps."""
+
+    transaction_id: str | int  # dlt writes a str; a hand-built trace's int is stored as text
+    pipeline_name: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    duration_s: float | None
+    engine_version: int | str | None  # dlt writes an int; text DuckDB can read as one is stored as one
+    success: bool
+    exception: str | None  # the first step's exception, when a step raised
+    steps: tuple[DltTraceStep, ...]
 
 
 class NodeStanding(BaseModel, frozen=True):
