@@ -7,11 +7,13 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel
 
+from tycoon.core.destination import Destination
 from tycoon.core.events import BaseEvent
 from tycoon.core.ledger import (
     DbtInvocation,
     DbtInvocationSummary,
     DbtNodeResult,
+    DltTrace,
     ManifestSnapshot,
     MetadataCounts,
     NodeStanding,
@@ -98,6 +100,20 @@ class MetadataBackend(Protocol):
 
         ``False``, writing nothing, when a snapshot of the same invocation is already recorded.
         """
+        ...
+
+    def mirror_dlt_loads(self, raw: Destination) -> int:
+        """Copy every dlt load in ``raw``, and its row count per table, into run history.
+
+        Loads already mirrored are left as they are. Returns how many loads
+        ``raw`` holds, mirrored before or not. Only a local DuckDB file is
+        read; any other destination, such as MotherDuck, returns 0 and writes
+        nothing, as does a file that doesn't exist.
+        """
+        ...
+
+    def record_dlt_trace(self, trace: DltTrace) -> bool:
+        """Record one dlt pipeline run, its steps and its jobs. ``False``, writing nothing, when it is already recorded."""
         ...
 
     def dbt_node_standings(

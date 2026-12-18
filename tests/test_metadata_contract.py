@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import warnings
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -831,6 +832,331 @@ def test_a_recorded_invocation_stores_what_v0_2_6_stored(tmp_path, tz):
     assert new_runs[0][2] != "2026-12-01 10:00:00"  # stored as the local wall clock, as v0.2.6 did
     assert result["nodes"][1] == result["nodes"][0]
     assert result["captured_in_window"] is True
+
+
+# ---------------------------------------------------------------------------
+# dlt capture writes: mirror_dlt_loads and record_dlt_trace
+# ---------------------------------------------------------------------------
+
+
+def _dlt_raw(path: Path, loads: dict[str, list[tuple[str, int]]]) -> Path:
+    """A raw database shaped as dlt's duckdb destination leaves it.
+
+    ``loads`` maps a dataset to its loads, as ``(load_id, rows loaded into widgets)``;
+    a dataset's loads are inserted hourly from 2026-12-01 09:00 UTC.
+    The ``_dlt_loads`` columns and types are the ones dlt 1.x creates, and
+    ``widgets__child`` stands in for the nested table dlt adds for a list field.
+    """
+    with duckdb.connect(str(path)) as con:
+        for schema, schema_loads in loads.items():
+            con.execute(f"CREATE SCHEMA {schema}")
+            con.execute(
+                f"CREATE TABLE {schema}._dlt_loads (load_id VARCHAR, schema_name VARCHAR, status BIGINT, "
+                "inserted_at TIMESTAMPTZ, schema_version_hash VARCHAR)"
+            )
+            con.execute(f"CREATE TABLE {schema}.widgets (id BIGINT, _dlt_load_id VARCHAR, _dlt_id VARCHAR)")
+            con.execute(f"CREATE TABLE {schema}.widgets__child (x BIGINT, _dlt_load_id VARCHAR)")
+            for hour, (load_id, rows) in enumerate(schema_loads, start=9):
+                inserted = datetime(2026, 12, 1, hour, tzinfo=UTC)
+                con.execute(
+                    f"INSERT INTO {schema}._dlt_loads VALUES (?, ?, 0, ?, 'hash-v1')", [load_id, schema, inserted]
+                )
+                for i in range(rows):
+                    con.execute(f"INSERT INTO {schema}.widgets VALUES (?, ?, ?)", [i, load_id, f"{load_id}-{i}"])
+                    con.execute(f"INSERT INTO {schema}.widgets__child VALUES (?, ?)", [i, load_id])
+    return path
+
+
+class TestMirrorDltLoads:
+    def test_mirrors_every_load_and_its_row_counts_once(self, tmp_path):
+        from tycoon.destinations import DuckDBDestination
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        raw = _dlt_raw(
+            tmp_path / "raw.duckdb",
+            {"raw_chess": [("1764579600.0", 3), ("1764583200.0", 2)], "raw_shop": [("1764586800.0", 1)]},
+        )
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        with DuckDBFileBackend(db) as backend:
+            first = backend.mirror_dlt_loads(DuckDBDestination(raw))
+        stored = _rows(db, "SELECT * FROM dlt_runs ORDER BY ALL"), _rows(db, "SELECT * FROM dlt_rows_by_table")
+        with DuckDBFileBackend(db) as backend:
+            again = backend.mirror_dlt_loads(DuckDBDestination(raw))
+
+        assert (first, again) == (3, 3)  # loads in the raw database, mirrored before or not
+        assert _rows(db, "SELECT source_schema, load_id, status, schema_version_hash FROM dlt_runs ORDER BY ALL") == [
+            ("raw_chess", "1764579600.0", 0, "hash-v1"),
+            ("raw_chess", "1764583200.0", 0, "hash-v1"),
+            ("raw_shop", "1764586800.0", 0, "hash-v1"),
+        ]
+        assert _rows(
+            db, "SELECT source_schema, table_name, load_id, rows_loaded FROM dlt_rows_by_table ORDER BY ALL"
+        ) == [
+            ("raw_chess", "widgets", "1764579600.0", 3),
+            ("raw_chess", "widgets", "1764583200.0", 2),
+            ("raw_shop", "widgets", "1764586800.0", 1),
+        ]
+        assert (
+            _rows(db, "SELECT * FROM dlt_runs ORDER BY ALL"),
+            _rows(db, "SELECT * FROM dlt_rows_by_table"),
+        ) == stored
+
+    def test_a_raw_path_with_a_quote_in_it_is_mirrored(self, tmp_path):
+        """v0.2.6 built the ATTACH from the raw path unescaped, so a folder like o'brien warned on every ingest."""
+        from tycoon.observability import capture_dlt_safe
+
+        project = tmp_path / "o'brien"
+        project.mkdir()
+        raw = _dlt_raw(project / "raw.duckdb", {"raw_chess": [("1764579600.0", 3)]})
+        db = project / ".tycoon" / "metadata.duckdb"
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            capture_dlt_safe(db, raw)
+
+        assert _rows(db, "SELECT source_schema, load_id FROM dlt_runs") == [("raw_chess", "1764579600.0")]
+
+    def test_a_raw_file_that_does_not_exist_writes_nothing(self, tmp_path):
+        from tycoon.destinations import DuckDBDestination
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        with DuckDBFileBackend(db) as backend:
+            assert backend.mirror_dlt_loads(DuckDBDestination(tmp_path / "raw.duckdb")) == 0
+
+        assert not (tmp_path / "raw.duckdb").exists()
+        assert _tables_in(db) == _EVENT_TABLES
+
+    def test_a_motherduck_raw_database_is_not_mirrored(self, tmp_path, monkeypatch):
+        """As the ingestion runner has always skipped it; no connection is made, so no token is needed."""
+        from tycoon.destinations import MotherDuckDestination
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
+        monkeypatch.delenv("motherduck_token", raising=False)
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        with DuckDBFileBackend(db) as backend:
+            assert backend.mirror_dlt_loads(MotherDuckDestination("md:raw")) == 0
+
+        assert _tables_in(db) == _EVENT_TABLES
+
+    def test_capture_into_an_open_backend_leaves_it_open(self, tmp_path):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+        from tycoon.observability import capture_dlt
+
+        raw = _dlt_raw(tmp_path / "raw.duckdb", {"raw_chess": [("1764579600.0", 3)]})
+        with DuckDBFileBackend(tmp_path / ".tycoon" / "metadata.duckdb") as backend:
+            assert capture_dlt(backend, raw) == 1
+            assert capture_dlt(backend, raw) == 1
+            assert backend.counts().dlt_loads == 1
+
+    def test_loads_dlt_writes_are_mirrored(self, tmp_path):
+        """The same capture over a raw database a real dlt pipeline loaded."""
+        dlt = pytest.importorskip("dlt")
+        from tycoon.observability import capture_dlt
+
+        raw = tmp_path / "raw.duckdb"
+        pipeline = dlt.pipeline(
+            pipeline_name="mirror_contract",
+            pipelines_dir=str(tmp_path / "pipelines"),
+            destination=dlt.destinations.duckdb(str(raw)),
+            dataset_name="raw_contract",
+        )
+        pipeline.run([{"id": 1, "child": [{"x": 1}]}, {"id": 2, "child": []}], table_name="widgets")
+        pipeline.run([{"id": 3, "child": []}], table_name="widgets")
+
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        assert capture_dlt(db, raw) == 2
+        assert _rows(db, "SELECT source_schema, status FROM dlt_runs") == [("raw_contract", 0), ("raw_contract", 0)]
+        assert sorted(_rows(db, "SELECT table_name, rows_loaded FROM dlt_rows_by_table")) == [
+            ("widgets", 1),
+            ("widgets", 2),
+        ]
+
+
+class TestDltCaptureIntoAV0_2_6Store:
+    def test_earlier_loads_stay_as_they_were_and_new_ones_are_added(self, tmp_path):
+        """A user upgrading from v0.2.6 keeps their dlt history, and loads captured then are not captured again."""
+        from tycoon.observability import capture_dlt
+
+        db = v0_2_6_store(tmp_path / ".tycoon" / "metadata.duckdb")
+        write_v0_2_6_run_rows(db, source_schema="raw_chess", load_id="1764579600.0")
+        before = _schema_of(db)
+        (old_row,) = _rows(db, "SELECT * FROM dlt_runs")
+
+        raw = _dlt_raw(tmp_path / "raw.duckdb", {"raw_chess": [("1764579600.0", 3), ("1764583200.0", 2)]})
+        assert capture_dlt(db, raw) == 2
+
+        rows = _rows(db, "SELECT * FROM dlt_runs ORDER BY load_id")
+        assert rows[0] == old_row
+        assert [row[:3] for row in rows] == [
+            ("raw_chess", "1764579600.0", 0),
+            ("raw_chess", "1764583200.0", 0),
+        ]
+        assert _rows(db, "SELECT load_id, rows_loaded FROM dlt_rows_by_table ORDER BY load_id") == [
+            ("1764579600.0", 3),
+            ("1764583200.0", 2),
+        ]
+        assert _schema_of(db) == before
+
+
+@pytest.mark.parametrize("tz", ["America/New_York", "Asia/Tokyo"])
+def test_a_mirrored_load_stores_what_v0_2_6_stored(tmp_path, tz):
+    """In a non-UTC zone, mirroring writes the same dlt_runs values as v0.2.6's SQL."""
+    script = (
+        "import json, sys\n"
+        "from datetime import UTC, datetime\n"
+        "from pathlib import Path\n"
+        "import duckdb\n"
+        "from tests.fixtures.metadata_stores import v0_2_6_store, write_v0_2_6_run_rows\n"
+        "from tests.test_metadata_contract import _dlt_raw\n"
+        "from tycoon.destinations import DuckDBDestination\n"
+        "from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend\n"
+        "root = Path(sys.argv[1])\n"
+        "old = v0_2_6_store(root / 'old.duckdb')\n"
+        "write_v0_2_6_run_rows(old, source_schema='raw_chess', load_id='1764579600.0')\n"
+        "raw = _dlt_raw(root / 'raw.duckdb', {'raw_chess': [('1764579600.0', 1)]})\n"
+        "new = root / 'new.duckdb'\n"
+        "before = datetime.now(tz=UTC)\n"
+        "with DuckDBFileBackend(new) as backend:\n"
+        "    backend.mirror_dlt_loads(DuckDBDestination(raw))\n"
+        "after = datetime.now(tz=UTC)\n"
+        "def rows(db, sql):\n"
+        "    with duckdb.connect(str(db), read_only=True) as con:\n"
+        "        return [[str(v) for v in row] for row in con.execute(sql).fetchall()]\n"
+        "runs = 'SELECT * EXCLUDE (captured_at) FROM dlt_runs'\n"
+        "with duckdb.connect(str(new), read_only=True) as con:\n"
+        "    captured = [c for (c,) in con.execute(\n"
+        "        'SELECT captured_at::TIMESTAMPTZ FROM dlt_runs UNION ALL '\n"
+        "        'SELECT captured_at::TIMESTAMPTZ FROM dlt_rows_by_table').fetchall()]\n"
+        "print(json.dumps({\n"
+        "    'runs': [rows(old, runs), rows(new, runs)],\n"
+        "    'captured_in_window': all(before <= c <= after for c in captured),\n"
+        "}))\n"
+    )
+    # DuckDB fixes its session time zone when the process starts, so a
+    # non-UTC zone can only be exercised from a fresh interpreter.
+    out = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        env={**os.environ, "TZ": tz},
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    result = json.loads(out.stdout)
+    old_runs, new_runs = result["runs"]
+    assert new_runs == old_runs
+    assert new_runs[0][3] != "2026-12-01 09:00:00"  # stored as the local wall clock, as v0.2.6 did
+    assert result["captured_in_window"] is True
+
+
+def _dlt_trace(transaction_id: str = "txn-1", **run: object):
+    """A trace of one finished run: an extract step, and a load step with two jobs."""
+    from tycoon.core.ledger import DltTrace, DltTraceJob, DltTraceStep
+
+    started = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    finished = datetime(2026, 12, 1, 9, 0, 8, tzinfo=UTC)
+    jobs = (
+        DltTraceJob(
+            "1764579600.0",
+            "widgets.a.insert_values",
+            "widgets",
+            "insert_values",
+            "completed_jobs",
+            2048,
+            0.5,
+            None,
+            started,
+        ),
+        DltTraceJob(
+            "1764579600.0",
+            "orders.b.insert_values",
+            "orders",
+            "insert_values",
+            "completed_jobs",
+            4096,
+            0.6,
+            None,
+            finished,
+        ),
+    )
+    fields: dict[str, object] = {
+        "transaction_id": transaction_id,
+        "pipeline_name": "chess",
+        "started_at": started,
+        "finished_at": finished,
+        "duration_s": 8.0,
+        "engine_version": 1,
+        "success": True,
+        "exception": None,
+        "steps": (
+            DltTraceStep("extract", started, started, 0.0, None, ()),
+            DltTraceStep("load", started, finished, 8.0, None, jobs),
+        ),
+    }
+    return DltTrace(**{**fields, **run})
+
+
+class TestRecordDltTrace:
+    def test_records_a_run_its_steps_and_jobs_once(self, tmp_path):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        with DuckDBFileBackend(db) as backend:
+            first = backend.record_dlt_trace(_dlt_trace())
+            again = backend.record_dlt_trace(_dlt_trace(pipeline_name="renamed"))
+
+        assert (first, again) == (True, False)
+        assert _rows(
+            db, "SELECT transaction_id, pipeline_name, duration_s, engine_version, success FROM dlt_trace_runs"
+        ) == [("txn-1", "chess", 8.0, 1, True)]
+        assert _rows(db, "SELECT step, duration_s FROM dlt_trace_steps ORDER BY step") == [
+            ("extract", 0.0),
+            ("load", 8.0),
+        ]
+        assert _rows(db, "SELECT load_id, job_id, table_name, file_size_bytes FROM dlt_trace_jobs ORDER BY job_id") == [
+            ("1764579600.0", "orders.b.insert_values", "orders", 4096),
+            ("1764579600.0", "widgets.a.insert_values", "widgets", 2048),
+        ]
+
+    def test_a_value_duckdb_can_convert_is_stored_as_before(self, tmp_path):
+        """Hand-built traces may carry text where dlt writes numbers; DuckDB converts it, as it did."""
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        with DuckDBFileBackend(db) as backend:
+            backend.record_dlt_trace(_dlt_trace(engine_version="2", duration_s="8.5"))
+
+        assert _rows(db, "SELECT engine_version, duration_s FROM dlt_trace_runs") == [(2, 8.5)]
+
+    def test_a_value_duckdb_cannot_convert_raises_duckdbs_error_and_writes_nothing(self, tmp_path):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        with DuckDBFileBackend(db) as backend:
+            with pytest.raises(duckdb.ConversionException):
+                backend.record_dlt_trace(_dlt_trace(engine_version="abc"))
+
+        assert _rows(db, "SELECT count(*) FROM dlt_trace_runs") == [(0,)]
+
+
+class TestDltTraceCaptureIntoAV0_2_6Store:
+    def test_a_trace_is_added_next_to_earlier_history(self, tmp_path):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = v0_2_6_store(tmp_path / ".tycoon" / "metadata.duckdb")
+        write_v0_2_6_run_rows(db)
+        before = _schema_of(db)
+        history = _rows(db, "SELECT * FROM dlt_runs"), _rows(db, "SELECT * FROM dbt_runs")
+
+        with DuckDBFileBackend(db) as backend:
+            assert backend.record_dlt_trace(_dlt_trace()) is True
+
+        assert (_rows(db, "SELECT * FROM dlt_runs"), _rows(db, "SELECT * FROM dbt_runs")) == history
+        assert _rows(db, "SELECT count(*) FROM dlt_trace_jobs") == [(2,)]
+        assert _schema_of(db) == before
 
 
 # ---------------------------------------------------------------------------

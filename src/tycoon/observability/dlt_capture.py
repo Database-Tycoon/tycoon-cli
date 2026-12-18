@@ -1,193 +1,56 @@
-"""Mirror dlt load history and run traces into the metadata DuckDB."""
+"""Read dlt's load history and run traces, and record them in the metadata store."""
 
 from __future__ import annotations
 
+import os
 import warnings
-from datetime import UTC, datetime
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 import duckdb
 
+from tycoon.core.errors import MetadataError, failure_summary
+from tycoon.core.ledger import DltTrace, DltTraceJob, DltTraceStep
+from tycoon.core.metadata import MetadataBackend
 from tycoon.deprecation import TycoonWarning
-from tycoon.observability.store import ensure_schema
+from tycoon.destinations.duckdb import DuckDBDestination
+from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+
+@contextmanager
+def _opened(metadata_db: Path | MetadataBackend) -> Iterator[MetadataBackend]:
+    """The backend to record into: a file path is opened (and closed) here, an open backend is used as given."""
+    if isinstance(metadata_db, (str, os.PathLike)):
+        with DuckDBFileBackend(Path(metadata_db)) as backend:
+            yield backend
+    else:
+        yield metadata_db
+
 
 # ---------------------------------------------------------------------------
 # dlt capture
 # ---------------------------------------------------------------------------
 
 
-def _dlt_schemas(con: duckdb.DuckDBPyConnection) -> list[str]:
-    rows = con.execute(
-        """
-        SELECT DISTINCT table_schema
-        FROM information_schema.tables
-        WHERE table_name = '_dlt_loads'
-        ORDER BY table_schema
-        """
-    ).fetchall()
-    return [r[0] for r in rows]
+def capture_dlt(metadata_db: Path | MetadataBackend, raw_db: Path) -> int:
+    """Mirror the dlt loads in the DuckDB file ``raw_db`` into run history.
 
+    Every schema's ``_dlt_loads`` rows go to ``dlt_runs``, and each user
+    table's row count per load to ``dlt_rows_by_table``. Loads captured
+    before are left as they are, so calling it again adds nothing.
 
-def _dlt_loads_columns(con: duckdb.DuckDBPyConnection, schema: str) -> set[str]:
-    rows = con.execute(
-        """
-        SELECT column_name
-        FROM information_schema.columns
-        WHERE table_schema = ? AND table_name = '_dlt_loads'
-        """,
-        [schema],
-    ).fetchall()
-    return {r[0] for r in rows}
+    ``metadata_db`` is the store's file, opened for this capture and closed
+    after, or an open backend, which is used and left open.
 
-
-_DLT_INTERNAL_TABLES = {"_dlt_loads", "_dlt_pipeline_state", "_dlt_version"}
-
-
-def _dlt_user_tables(con: duckdb.DuckDBPyConnection, schema: str) -> list[str]:
-    rows = con.execute(
-        """
-        SELECT DISTINCT table_name
-        FROM information_schema.columns
-        WHERE table_schema = ?
-          AND column_name = '_dlt_load_id'
-        ORDER BY table_name
-        """,
-        [schema],
-    ).fetchall()
-    return [r[0] for r in rows if r[0] not in _DLT_INTERNAL_TABLES and "__" not in r[0] and not r[0].startswith("_")]
-
-
-def capture_dlt(metadata_db: Path, raw_db: Path) -> int:
-    """Mirror new dlt loads from raw_db into metadata.duckdb.
-
-    Reads every schema's ``_dlt_loads`` table plus per-table
-    ``_dlt_load_id`` row counts and inserts them into the metadata DB
-    using ``ON CONFLICT DO NOTHING`` — safe to call repeatedly; only
-    new loads produce new rows.
-
-    Implementation note (issue #24): we ATTACH ``raw_db`` from
-    ``meta_con`` rather than opening a second python-level connection,
-    because DuckDB rejects intra-process opens of the same file with
-    mismatched config — and capture typically runs immediately after a
-    ``dlt.pipeline.run`` whose destination connection is still alive
-    with whatever config dlt picked. ATTACH coexists fine with that
-    open handle.
-
-    Returns the number of newly-captured load entries.
+    Returns how many loads ``raw_db`` holds, captured before or not, and 0
+    when ``raw_db`` doesn't exist.
     """
     if not raw_db.exists():
         return 0
-
-    ensure_schema(metadata_db)
-
-    meta_con = duckdb.connect(str(metadata_db))
-    raw_alias = "_tycoon_raw_capture"
-    new_loads = 0
-
-    def q(name: str) -> str:
-        # Quote a SQL identifier; capture handles arbitrary user-named
-        # schemas/tables coming back from information_schema.
-        return '"' + name.replace('"', '""') + '"'
-
-    try:
-        meta_con.execute(f"ATTACH '{raw_db}' AS {q(raw_alias)} (READ_ONLY)")
-        try:
-            captured_at = datetime.now(tz=UTC)
-
-            schema_rows = meta_con.execute(
-                """
-                SELECT DISTINCT table_schema
-                FROM information_schema.tables
-                WHERE table_catalog = ? AND table_name = '_dlt_loads'
-                ORDER BY table_schema
-                """,
-                [raw_alias],
-            ).fetchall()
-            schemas = [r[0] for r in schema_rows]
-
-            for schema in schemas:
-                col_rows = meta_con.execute(
-                    """
-                    SELECT column_name
-                    FROM information_schema.columns
-                    WHERE table_catalog = ?
-                      AND table_schema = ?
-                      AND table_name = '_dlt_loads'
-                    """,
-                    [raw_alias, schema],
-                ).fetchall()
-                cols = {r[0] for r in col_rows}
-                svh_expr = '"schema_version_hash"' if "schema_version_hash" in cols else "NULL"
-
-                loads = meta_con.execute(
-                    f"""
-                    SELECT
-                        load_id,
-                        status,
-                        inserted_at,
-                        {svh_expr} AS schema_version_hash
-                    FROM {q(raw_alias)}.{q(schema)}.{q("_dlt_loads")}
-                    """
-                ).fetchall()
-
-                for load_id, status, inserted_at, svh in loads:
-                    meta_con.execute(
-                        """
-                        INSERT INTO dlt_runs
-                          (source_schema, load_id, status, inserted_at,
-                           schema_version_hash, captured_at)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                        ON CONFLICT DO NOTHING
-                        """,
-                        [schema, load_id, status, inserted_at, svh, captured_at],
-                    )
-                    new_loads += 1
-
-                # Per-table row counts. Filter to user-named tables
-                # (skip dlt internals + nested-table mangled names).
-                table_rows = meta_con.execute(
-                    """
-                    SELECT DISTINCT table_name
-                    FROM information_schema.columns
-                    WHERE table_catalog = ?
-                      AND table_schema = ?
-                      AND column_name = '_dlt_load_id'
-                    ORDER BY table_name
-                    """,
-                    [raw_alias, schema],
-                ).fetchall()
-                user_tables = [
-                    r[0]
-                    for r in table_rows
-                    if r[0] not in _DLT_INTERNAL_TABLES and "__" not in r[0] and not r[0].startswith("_")
-                ]
-
-                for table in user_tables:
-                    per_load = meta_con.execute(
-                        f"""
-                        SELECT _dlt_load_id, COUNT(*) AS rows_loaded
-                        FROM {q(raw_alias)}.{q(schema)}.{q(table)}
-                        WHERE _dlt_load_id IS NOT NULL
-                        GROUP BY _dlt_load_id
-                        """
-                    ).fetchall()
-                    for load_id, rows_loaded in per_load:
-                        meta_con.execute(
-                            """
-                            INSERT INTO dlt_rows_by_table
-                              (source_schema, table_name, load_id,
-                               rows_loaded, captured_at)
-                            VALUES (?, ?, ?, ?, ?)
-                            ON CONFLICT DO NOTHING
-                            """,
-                            [schema, table, load_id, rows_loaded, captured_at],
-                        )
-
-            return new_loads
-        finally:
-            meta_con.execute(f"DETACH {q(raw_alias)}")
-    finally:
-        meta_con.close()
+    with _opened(metadata_db) as backend:
+        return backend.mirror_dlt_loads(DuckDBDestination(raw_db))
 
 
 # ---------------------------------------------------------------------------
@@ -280,115 +143,86 @@ def _derive_success_and_exception(steps: list[dict]) -> tuple[bool, str | None]:
     return (first_exc is None), first_exc
 
 
-def capture_dlt_trace_from_dict(metadata_db: Path, trace: dict) -> str | None:
-    """Insert one dlt trace (as returned by ``PipelineTrace.asdict()``).
+def _job_records(step_info: dict) -> tuple[DltTraceJob, ...]:
+    """The jobs a load or run step reported, skipping any without a load id or job id."""
+    jobs: list[DltTraceJob] = []
+    for pkg in step_info.get("load_packages") or []:
+        load_id = pkg.get("load_id")
+        if not load_id:
+            continue
+        for job in pkg.get("jobs") or []:
+            job_id = job.get("job_id") or job.get("file_id")
+            if not job_id:
+                continue
+            jobs.append(
+                DltTraceJob(
+                    load_id=load_id,
+                    job_id=job_id,
+                    table_name=job.get("table_name"),
+                    file_format=job.get("file_format"),
+                    state=job.get("state"),
+                    file_size_bytes=job.get("file_size"),
+                    elapsed_s=job.get("elapsed"),
+                    failed_message=job.get("failed_message"),
+                    created_at=_coerce_ts(job.get("created_at")),
+                )
+            )
+    return tuple(jobs)
+
+
+def _step_record(step: dict) -> DltTraceStep:
+    name = step.get("step") or "unknown"
+    started_at = _coerce_ts(step.get("started_at"))
+    finished_at = _coerce_ts(step.get("finished_at"))
+    duration_s = _duration_s(step.get("started_at"), step.get("finished_at"))
+    exception = str(step.get("step_exception"))[:2000] if step.get("step_exception") else None
+    return DltTraceStep(
+        step=name,
+        started_at=started_at,
+        finished_at=finished_at,
+        duration_s=duration_s,
+        exception=exception,
+        jobs=_job_records(step.get("step_info") or {}) if name in ("load", "run") else (),
+    )
+
+
+def _trace_record(transaction_id: str, trace: dict) -> DltTrace:
+    """Turn a trace dict into the run to record. Values are kept as the trace held them."""
+    steps = trace.get("steps") or []
+    started_at = _coerce_ts(trace.get("started_at"))
+    finished_at = _coerce_ts(trace.get("finished_at"))
+    duration_s = _duration_s(trace.get("started_at"), trace.get("finished_at"))
+    success, exception = _derive_success_and_exception(steps)
+    return DltTrace(
+        transaction_id=transaction_id,
+        pipeline_name=trace.get("pipeline_name"),
+        started_at=started_at,
+        finished_at=finished_at,
+        duration_s=duration_s,
+        engine_version=trace.get("engine_version"),
+        success=success,
+        exception=exception,
+        steps=tuple(_step_record(step) for step in steps),
+    )
+
+
+def capture_dlt_trace_from_dict(metadata_db: Path | MetadataBackend, trace: dict) -> str | None:
+    """Record one dlt trace (as returned by ``PipelineTrace.asdict()``).
 
     Idempotent: re-calling with the same ``transaction_id`` is a no-op.
-    Returns the transaction_id on capture, None on skip.
+    ``metadata_db`` is the store's file or an open backend, as for
+    :func:`capture_dlt`. Returns the transaction_id on capture, None on skip.
     """
     transaction_id = trace.get("transaction_id")
     if not transaction_id:
         return None
-
-    ensure_schema(metadata_db)
-    con = duckdb.connect(str(metadata_db))
-    try:
-        pre = con.execute(
-            "SELECT 1 FROM dlt_trace_runs WHERE transaction_id = ?",
-            [transaction_id],
-        ).fetchone()
-        if pre is not None:
-            return None
-
-        steps = trace.get("steps") or []
-        started = _coerce_ts(trace.get("started_at"))
-        finished = _coerce_ts(trace.get("finished_at"))
-        duration = _duration_s(trace.get("started_at"), trace.get("finished_at"))
-        success, exception = _derive_success_and_exception(steps)
-        captured_at = datetime.now(tz=UTC)
-
-        con.execute(
-            """
-            INSERT INTO dlt_trace_runs
-              (transaction_id, pipeline_name, started_at, finished_at,
-               duration_s, engine_version, success, exception, captured_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                transaction_id,
-                trace.get("pipeline_name"),
-                started,
-                finished,
-                duration,
-                trace.get("engine_version"),
-                success,
-                exception,
-                captured_at,
-            ],
-        )
-
-        for step in steps:
-            step_name = step.get("step") or "unknown"
-            con.execute(
-                """
-                INSERT INTO dlt_trace_steps
-                  (transaction_id, step, started_at, finished_at,
-                   duration_s, step_exception)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT DO NOTHING
-                """,
-                [
-                    transaction_id,
-                    step_name,
-                    _coerce_ts(step.get("started_at")),
-                    _coerce_ts(step.get("finished_at")),
-                    _duration_s(step.get("started_at"), step.get("finished_at")),
-                    (str(step.get("step_exception"))[:2000] if step.get("step_exception") else None),
-                ],
-            )
-
-            if step_name not in ("load", "run"):
-                continue
-            step_info = step.get("step_info") or {}
-            packages = step_info.get("load_packages") or []
-            for pkg in packages:
-                load_id = pkg.get("load_id")
-                if not load_id:
-                    continue
-                for job in pkg.get("jobs") or []:
-                    job_id = job.get("job_id") or job.get("file_id")
-                    if not job_id:
-                        continue
-                    con.execute(
-                        """
-                        INSERT INTO dlt_trace_jobs
-                          (transaction_id, load_id, job_id, table_name,
-                           file_format, state, file_size_bytes, elapsed_s,
-                           failed_message, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT DO NOTHING
-                        """,
-                        [
-                            transaction_id,
-                            load_id,
-                            job_id,
-                            job.get("table_name"),
-                            job.get("file_format"),
-                            job.get("state"),
-                            job.get("file_size"),
-                            job.get("elapsed"),
-                            job.get("failed_message"),
-                            _coerce_ts(job.get("created_at")),
-                        ],
-                    )
-
-        return transaction_id
-    finally:
-        con.close()
+    with _opened(metadata_db) as backend:
+        recorded = backend.record_dlt_trace(_trace_record(transaction_id, trace))
+    return transaction_id if recorded else None
 
 
 def capture_dlt_trace(
-    metadata_db: Path,
+    metadata_db: Path | MetadataBackend,
     pipeline_name: str,
     pipelines_dir: Path | None = None,
 ) -> str | None:
@@ -410,14 +244,17 @@ def capture_dlt_trace(
 # Best-effort wrappers for call sites that must never raise
 # ---------------------------------------------------------------------------
 
+_CAPTURE_ERRORS = (duckdb.Error, OSError, ValueError, MetadataError)
+"""Failures a capture can expect after an ingest; ``MetadataError`` is a store the backend could not open."""
+
 
 def capture_dlt_safe(metadata_db: Path, raw_db: Path) -> None:
     """Best-effort wrapper around capture_dlt; warns instead of raising."""
     try:
         capture_dlt(metadata_db, raw_db)
-    except (duckdb.Error, OSError, ValueError) as exc:
+    except _CAPTURE_ERRORS as exc:
         warnings.warn(
-            f"Could not record dlt loads in run history at {metadata_db} ({type(exc).__name__}: {exc}); "
+            f"Could not record dlt loads in run history at {metadata_db} ({failure_summary(exc)}); "
             "the ingest itself was not affected.",
             TycoonWarning,
             stacklevel=2,
@@ -439,10 +276,10 @@ def capture_dlt_trace_safe(
         return
     try:
         capture_dlt_trace(metadata_db, pipeline_name, pipelines_dir)
-    except (duckdb.Error, OSError, ValueError) as exc:
+    except _CAPTURE_ERRORS as exc:
         warnings.warn(
             f"Could not record the dlt trace for pipeline '{pipeline_name}' in run history at {metadata_db} "
-            f"({type(exc).__name__}: {exc}); the ingest itself was not affected.",
+            f"({failure_summary(exc)}); the ingest itself was not affected.",
             TycoonWarning,
             stacklevel=2,
         )
