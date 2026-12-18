@@ -1127,9 +1127,10 @@ class TestRecordDltTrace:
 
         db = tmp_path / ".tycoon" / "metadata.duckdb"
         with DuckDBFileBackend(db) as backend:
-            backend.record_dlt_trace(_dlt_trace(engine_version="2", duration_s="8.5"))
+            assert backend.record_dlt_trace(_dlt_trace(transaction_id=42, engine_version="2", duration_s="8.5"))
+            assert not backend.record_dlt_trace(_dlt_trace(transaction_id=42))
 
-        assert _rows(db, "SELECT engine_version, duration_s FROM dlt_trace_runs") == [(2, 8.5)]
+        assert _rows(db, "SELECT transaction_id, engine_version, duration_s FROM dlt_trace_runs") == [("42", 2, 8.5)]
 
     def test_a_value_duckdb_cannot_convert_raises_duckdbs_error_and_writes_nothing(self, tmp_path):
         from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
