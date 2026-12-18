@@ -420,6 +420,7 @@ def capture_dbt_safe(
     exit_code: int | None = None,
     *,
     store_failure_reported: bool = False,
+    backend: MetadataBackend | None = None,
 ) -> duckdb.Error | OSError | ValueError | MetadataError | None:
     """Run :func:`capture_dbt`, catching only DuckDB, file, value and run-history store errors.
 
@@ -428,9 +429,11 @@ def capture_dbt_safe(
     propagates. ``store_failure_reported`` means the caller has already told the user
     that ``metadata_db`` could not be opened or written: a store failure (see
     :func:`is_metadata_store_failure`) is then returned without a second warning.
+    ``backend`` is the store at ``metadata_db`` already open: the capture records into
+    it and leaves it open, and ``metadata_db`` only names the store in the warning.
     """
     try:
-        capture_dbt(metadata_db, dbt_project_dir, command, exit_code)
+        capture_dbt(metadata_db if backend is None else backend, dbt_project_dir, command, exit_code)
     except _CAPTURE_ERRORS as exc:
         _warn_unless_reported(exc, f"the dbt run in run history at {metadata_db}", store_failure_reported)
         return exc
@@ -442,14 +445,15 @@ def capture_dbt_manifest_safe(
     dbt_project_dir: Path,
     *,
     store_failure_reported: bool = False,
+    backend: MetadataBackend | None = None,
 ) -> duckdb.Error | OSError | ValueError | MetadataError | None:
     """Run :func:`capture_dbt_manifest`, catching only DuckDB, file, value and run-history store errors.
 
     Warns, returns and propagates as :func:`capture_dbt_safe` does, including
-    ``store_failure_reported``.
+    ``store_failure_reported`` and ``backend``.
     """
     try:
-        capture_dbt_manifest(metadata_db, dbt_project_dir)
+        capture_dbt_manifest(metadata_db if backend is None else backend, dbt_project_dir)
     except _CAPTURE_ERRORS as exc:
         _warn_unless_reported(exc, f"dbt schema changes in run history at {metadata_db}", store_failure_reported)
         return exc
