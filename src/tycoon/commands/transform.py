@@ -11,6 +11,7 @@ import time
 import warnings
 from collections import Counter, deque
 from collections.abc import Iterable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,8 @@ from rich.markup import escape
 
 from tycoon.config import config, redact_secrets
 from tycoon.core.errors import MetadataError, MetadataUnavailable, failure_summary
-from tycoon.core.events import SourceFreshnessChecked
+from tycoon.core.events import DBT_ERROR_STATUSES, DbtRunCompleted, SourceFreshnessChecked
+from tycoon.core.metadata import MetadataBackend, MetadataLocation
 from tycoon.dbt_profiles import (
     ProfileOverrides,
     local_duckdb_file,
@@ -29,13 +31,14 @@ from tycoon.dbt_profiles import (
     resolve_profile,
 )
 from tycoon.deprecation import TycoonWarning
-from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+from tycoon.metadata_backends import open_metadata_backend
 from tycoon.motherduck import has_motherduck_token, missing_token_message
 from tycoon.observability import (
     FRESHNESS_LOG_DIR,
+    capture_dbt_manifest_safe,
+    capture_dbt_safe,
     freshness_event,
     is_metadata_store_failure,
-    metadata_db_path,
     read_freshness_artifacts,
 )
 from tycoon.scaffolding.osi_generator import scaffold_osi
@@ -196,28 +199,41 @@ def _capture_dbt_and_refresh_safe(
     except OSError:
         fresh = False
 
-    meta = metadata_db_path(config.root)
-    store_error = _record_dbt_run(
-        dbt_cmd,
-        metadata_path=meta,
-        run_results_path=run_results_path if fresh else None,
-        started_at=started_at,
-        exit_code=exit_code,
-        target=target,
-        output_tail=output_tail,
-    )
-    # The first step to report a metadata store it cannot open or write is the only one to
-    # say so. The run-history line goes first; when dbt exited 0 without writing
-    # run_results.json there is no run to record, and a capture reports it instead.
-    store_failure_reported = is_metadata_store_failure(store_error)
-
-    refresh_error: duckdb.Error | OSError | MetadataError | None = None
+    location = MetadataLocation.default(config.root)
+    meta = location.file  # names the store in every warning below
+    assert meta is not None  # the default store is a local file
+    store_error: duckdb.Error | OSError | MetadataError | ValueError | None = None
     try:
-        from tycoon.observability import capture_dbt_manifest_safe, capture_dbt_safe
-        from tycoon.scaffolding.rill_generator import refresh_usage_dashboards
+        event = _dbt_run_event(
+            dbt_cmd,
+            run_results_path=run_results_path if fresh else None,
+            started_at=started_at,
+            exit_code=exit_code,
+            target=target,
+            output_tail=output_tail,
+        )
+    except (OSError, ValueError) as exc:
+        _warn_not_recorded(meta, exc)
+        event, store_error = None, exc
 
-        # The captures warn about their own DuckDB, file and value errors, so only the
-        # refresh's reach the handler below; any other error from either propagates.
+    with ExitStack() as stack:
+        backend: MetadataBackend | None
+        try:
+            backend = stack.enter_context(open_metadata_backend(location))
+        except (OSError, MetadataError) as exc:
+            # Each capture below then opens the store itself and fails the same way, so the
+            # warning a user sees when there is no run to record is the capture's, as before.
+            backend = None
+            if event is not None:
+                _warn_not_recorded(meta, exc)
+                store_error = exc
+        else:
+            if event is not None:
+                store_error = _append_dbt_run(backend, event, meta)
+        # The first step to report a metadata store it cannot open or write is the only one to
+        # say so. The run-history line goes first; when dbt exited 0 without writing
+        # run_results.json there is no run to record, and a capture reports it instead.
+        store_failure_reported = is_metadata_store_failure(store_error)
 
         # A stale run_results.json belongs to an earlier invocation, which may
         # never have gone through tycoon; recording it here would file it as
@@ -229,12 +245,19 @@ def _capture_dbt_and_refresh_safe(
                 command=dbt_cmd,
                 exit_code=exit_code,
                 store_failure_reported=store_failure_reported,
+                backend=backend,
             )
             store_failure_reported = store_failure_reported or is_metadata_store_failure(capture_error)
         capture_error = capture_dbt_manifest_safe(
-            meta, config.dbt_project_dir, store_failure_reported=store_failure_reported
+            meta, config.dbt_project_dir, store_failure_reported=store_failure_reported, backend=backend
         )
         store_failure_reported = store_failure_reported or is_metadata_store_failure(capture_error)
+
+    # The refresh opens the store read-only, and DuckDB refuses that while this process has it open for writing.
+    refresh_error: duckdb.Error | OSError | MetadataError | None = None
+    try:
+        from tycoon.scaffolding.rill_generator import refresh_usage_dashboards
+
         refresh_usage_dashboards(project_root=config.root, rill_dir=config.rill_dir)
     except (duckdb.Error, OSError, MetadataError) as exc:
         refresh_error = exc
@@ -248,54 +271,57 @@ def _capture_dbt_and_refresh_safe(
         )
 
 
-def _record_dbt_run(
+def _dbt_run_event(
     dbt_cmd: str,
     *,
-    metadata_path: Path,
     run_results_path: Path | None,
     started_at: float,
     exit_code: int | None,
     target: str | None,
     output_tail: Iterable[str],
-) -> duckdb.Error | OSError | MetadataError | ValueError | None:
-    """Append a ``DbtRunCompleted`` event, or print why the run was not recorded and return the cause.
+) -> DbtRunCompleted | None:
+    """The ``DbtRunCompleted`` event for this invocation, from its run_results.json.
 
     ``run_results_path`` is None when dbt wrote no run_results.json for this invocation; a run
-    that also exited 0 is then not recorded at all.
+    that also exited 0 has no event. Raises ``OSError`` or ``ValueError`` when the file can't
+    be read or isn't shaped like dbt's.
     """
-    from tycoon.core.events import DBT_ERROR_STATUSES, DbtRunCompleted
+    if run_results_path is not None:
+        run_results = _read_run_results(run_results_path)
+        elapsed = run_results.elapsed_seconds
+        target = run_results.target or target
+        results = run_results.node_results
+    elif exit_code not in (None, 0):
+        elapsed = time.time() - started_at
+        results = []
+    else:
+        return None
 
+    models_run = len(results)
+    models_errored = sum(1 for r in results if r["status"].lower() in DBT_ERROR_STATUSES)
+    failed = models_errored > 0 or exit_code not in (None, 0)
+
+    return DbtRunCompleted(
+        source_id="dbt",
+        runtime_id="dbt",
+        command=dbt_cmd,
+        target=target or "dev",
+        models_run=models_run,
+        models_passed=models_run - models_errored,
+        models_errored=models_errored,
+        duration_seconds=elapsed,
+        exit_code=exit_code,
+        error=_dbt_error_summary(results, output_tail) if failed else None,
+    )
+
+
+def _append_dbt_run(
+    backend: MetadataBackend, event: DbtRunCompleted, metadata_path: Path
+) -> duckdb.Error | MetadataError | None:
+    """Append the event, or print why the run was not recorded and return the cause."""
     try:
-        if run_results_path is not None:
-            run_results = _read_run_results(run_results_path)
-            elapsed = run_results.elapsed_seconds
-            target = run_results.target or target
-            results = run_results.node_results
-        elif exit_code not in (None, 0):
-            elapsed = time.time() - started_at
-            results = []
-        else:
-            return None
-
-        models_run = len(results)
-        models_errored = sum(1 for r in results if r["status"].lower() in DBT_ERROR_STATUSES)
-        failed = models_errored > 0 or exit_code not in (None, 0)
-
-        event = DbtRunCompleted(
-            source_id="dbt",
-            runtime_id="dbt",
-            command=dbt_cmd,
-            target=target or "dev",
-            models_run=models_run,
-            models_passed=models_run - models_errored,
-            models_errored=models_errored,
-            duration_seconds=elapsed,
-            exit_code=exit_code,
-            error=_dbt_error_summary(results, output_tail) if failed else None,
-        )
-        with DuckDBFileBackend(metadata_path) as b:
-            b.append_event(event)
-    except (duckdb.Error, OSError, MetadataError, ValueError) as exc:
+        backend.append_event(event)
+    except (duckdb.Error, MetadataError) as exc:
         _warn_not_recorded(metadata_path, exc)
         return exc
     return None
@@ -615,13 +641,16 @@ def _warn_not_recorded(metadata_path: Path, exc: Exception) -> None:
     )
 
 
-def _record_freshness(event: SourceFreshnessChecked, metadata_path: Path) -> bool:
+def _record_freshness(event: SourceFreshnessChecked, project_root: Path) -> bool:
     """Append the event to run history. A failed write warns and leaves dbt's exit code alone."""
+    location = MetadataLocation.default(project_root)
+    store = location.file  # names the store in the warning
+    assert store is not None  # the default store is a local file
     try:
-        with DuckDBFileBackend(metadata_path) as backend:
+        with open_metadata_backend(location) as backend:
             backend.append_event(event)
     except (duckdb.Error, OSError, MetadataError) as exc:
-        _warn_not_recorded(metadata_path, exc)
+        _warn_not_recorded(store, exc)
         return False
     return True
 
@@ -661,7 +690,7 @@ def freshness(
         finished_at=invocation.finished_at,
         output_error=_dbt_error_summary([], invocation.output_tail),
     )
-    recorded = _record_freshness(event, metadata_db_path(root))
+    recorded = _record_freshness(event, root)
 
     if invocation.exit_code != 0:
         if event.sources:
