@@ -38,7 +38,7 @@ from tycoon.observability import (
     metadata_db_path,
     read_freshness_artifacts,
 )
-from tycoon.project import BITool
+from tycoon.project import BITool, IngestionTool, TycoonProject
 from tycoon.scaffolding.osi_generator import scaffold_osi
 from tycoon.utils.console import console, err_console, error, header, info, next_steps, success, warn
 
@@ -506,11 +506,10 @@ def _require_dbt_project() -> Path:
     return config.dbt_project_dir
 
 
-def _run_next_steps() -> list[tuple[str, str]]:
+def _run_next_steps(project: TycoonProject | None) -> list[tuple[str, str]]:
     """Suggest follow-ups that apply to this project's stack after a dbt run."""
-    project = config.project
     rill_managed = project is None or (project.stack.bi == BITool.rill and project.stack.bi_managed)
-    has_sources = project is None or bool(project.sources)
+    has_sources = project is None or bool(project.sources) or project.stack.ingestion == IngestionTool.fivetran
 
     steps: list[tuple[str, str]] = []
     if rill_managed:
@@ -546,7 +545,7 @@ def run(
 
     if rc == 0:
         success("dbt run completed successfully.")
-        next_steps(*_run_next_steps())
+        next_steps(*_run_next_steps(config.project))
     else:
         error(f"dbt run exited with code {rc}.")
         raise typer.Exit(rc)

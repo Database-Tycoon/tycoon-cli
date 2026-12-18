@@ -102,3 +102,23 @@ def test_unmanaged_rill_is_not_suggested(cli_runner, tmp_path, monkeypatch):
     _project(tmp_path, monkeypatch, stack={"bi": "rill", "bi_managed": False}, sources={"files": _SOURCE})
 
     assert "tycoon start --only rill" not in _hints(cli_runner)
+
+
+def test_fivetran_project_without_sources_keeps_the_status_hint(cli_runner, tmp_path, monkeypatch):
+    _project(tmp_path, monkeypatch, stack={"ingestion": "fivetran", "bi": "other", "bi_managed": False})
+
+    hints = _hints(cli_runner)
+
+    assert "rill" not in hints
+    assert "tycoon data status" in hints
+
+
+def test_directory_without_tycoon_yml_keeps_both_hints(cli_runner, tmp_path, monkeypatch):
+    _project(tmp_path, monkeypatch)
+    Path("tycoon.yml").unlink()
+    Path("dbt").rename("dbt_project")
+
+    hints = _hints(cli_runner)
+
+    assert "tycoon start --only rill" in hints
+    assert "tycoon data status" in hints
