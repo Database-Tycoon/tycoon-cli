@@ -227,6 +227,39 @@ def test_a_store_written_by_v0_2_6_records_the_run_and_keeps_its_history(cli_run
     assert snapshots == [("inv-after-upgrade",)]
 
 
+def test_a_capture_that_fails_on_the_open_store_leaves_the_other_writes_recorded(cli_runner, project):
+    # The store opens, but its dbt_runs table lacks every column but one, so only the run capture fails.
+    meta = project / ".tycoon" / "metadata.duckdb"
+    with duckdb.connect(str(meta)) as con:
+        con.execute("DROP TABLE IF EXISTS dbt_nodes")
+        con.execute("DROP TABLE IF EXISTS dbt_runs")
+        con.execute("CREATE TABLE dbt_runs (invocation_id VARCHAR)")
+    _dbt_writes(
+        project,
+        {
+            "metadata": {"invocation_id": "inv-shared"},
+            "elapsed_time": 1.0,
+            "args": {},
+            "results": [{"unique_id": "model.fx.a", "status": "success"}],
+        },
+    )
+    manifest = {"metadata": {"invocation_id": "inv-shared"}, "nodes": {}}
+    (project / "dbt" / "target").mkdir(parents=True, exist_ok=True)
+    (project / "dbt" / "target" / "manifest.json").write_text(json.dumps(manifest))
+
+    result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+    assert result.exit_code == 0, result.output
+    output = _unwrapped(result.output)
+    assert _unwrapped(f"Could not record the dbt run in run history at {meta} (BinderException:") in output
+    assert output.count("Couldnotrecord") == 1
+    assert "notrecorded" not in output
+    [run] = _dbt_runs(project)
+    assert run.models_run == 1
+    with duckdb.connect(str(meta), read_only=True) as con:
+        assert con.execute("SELECT invocation_id FROM dbt_manifest_snapshots").fetchall() == [("inv-shared",)]
+
+
 def _store_is_read_only(project: Path) -> Path:
     """Give the project a metadata store with tables, a manifest to capture and a Rill directory, then lock the store."""
     meta = project / ".tycoon" / "metadata.duckdb"

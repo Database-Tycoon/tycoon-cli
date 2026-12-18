@@ -39,7 +39,6 @@ from tycoon.observability import (
     capture_dbt_safe,
     freshness_event,
     is_metadata_store_failure,
-    metadata_db_path,
     read_freshness_artifacts,
 )
 from tycoon.scaffolding.osi_generator import scaffold_osi
@@ -201,7 +200,8 @@ def _capture_dbt_and_refresh_safe(
         fresh = False
 
     location = MetadataLocation.default(config.root)
-    meta = metadata_db_path(config.root)
+    meta = location.file  # names the store in every warning below
+    assert meta is not None  # the default store is a local file
     store_error: duckdb.Error | OSError | MetadataError | ValueError | None = None
     try:
         event = _dbt_run_event(
@@ -643,11 +643,14 @@ def _warn_not_recorded(metadata_path: Path, exc: Exception) -> None:
 
 def _record_freshness(event: SourceFreshnessChecked, project_root: Path) -> bool:
     """Append the event to run history. A failed write warns and leaves dbt's exit code alone."""
+    location = MetadataLocation.default(project_root)
+    store = location.file  # names the store in the warning
+    assert store is not None  # the default store is a local file
     try:
-        with open_metadata_backend(MetadataLocation.default(project_root)) as backend:
+        with open_metadata_backend(location) as backend:
             backend.append_event(event)
     except (duckdb.Error, OSError, MetadataError) as exc:
-        _warn_not_recorded(metadata_db_path(project_root), exc)
+        _warn_not_recorded(store, exc)
         return False
     return True
 
