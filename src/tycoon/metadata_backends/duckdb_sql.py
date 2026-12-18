@@ -3,15 +3,15 @@
 The store holds two groups of tables. ``EVENTS_DDL`` creates ``events`` and
 ``snapshots``, which a writable backend creates when it opens.
 ``OBSERVABILITY_DDL`` creates the ten run-history tables, which
-``tycoon.observability.ensure_schema`` creates before capture writes to them.
-The two entry points stay separate so that opening a backend never adds the
+``tycoon.observability.ensure_schema`` and every capture write create before
+writing. The two stay separate so that opening a backend never adds the
 run-history tables to a file that doesn't have them yet.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Self
@@ -21,7 +21,15 @@ from pydantic import TypeAdapter, ValidationError
 
 from tycoon.core.errors import MetadataUnavailable
 from tycoon.core.events import BaseEvent, Event
-from tycoon.core.ledger import DbtInvocationSummary, DbtNodeResult, MetadataCounts, NodeStanding
+from tycoon.core.ledger import (
+    DbtInvocation,
+    DbtInvocationSummary,
+    DbtNodeResult,
+    ManifestSnapshot,
+    MetadataCounts,
+    NodeStanding,
+    SchemaChange,
+)
 from tycoon.core.metadata import EventFilter
 from tycoon.core.motherduck import redact_secrets
 
@@ -211,14 +219,43 @@ CREATE TABLE IF NOT EXISTS fivetran_connectors (
 """
 
 
+def _readable_fingerprint(fingerprint_json: str | None) -> dict[str, dict] | None:
+    """The stored fingerprint, or ``None`` when it isn't one tycoon wrote.
+
+    A hand-edited row can hold valid JSON of the wrong shape. Returning it would
+    crash the next manifest diff after dbt has already run, so anything but
+    ``{unique_id: {checksum, resource_type, columns: {name: type}}}`` reads as
+    ``None`` and the next manifest is diffed against nothing.
+    """
+    if not fingerprint_json:
+        return None
+    try:
+        fingerprint = json.loads(fingerprint_json)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(fingerprint, dict):
+        return None
+    for node in fingerprint.values():
+        if not isinstance(node, dict):
+            return None
+        if not all(isinstance(node.get(key), str | None) for key in ("checksum", "resource_type")):
+            return None
+        columns = node.get("columns")
+        if columns is not None and not (
+            isinstance(columns, dict) and all(isinstance(kind, str | None) for kind in columns.values())
+        ):
+            return None
+    return fingerprint
+
+
 class DuckDBSqlBackend:
     """Every ``MetadataBackend`` method, written once against a DuckDB connection.
 
     Subclasses say where the database is by implementing ``_connect``.
 
     Opening and every read raise ``MetadataUnavailable`` when DuckDB fails.
-    Writes (``append_event``, ``upsert_snapshot``) still raise DuckDB's own
-    ``duckdb.Error``.
+    Writes (``append_event``, ``upsert_snapshot`` and the ``record_*`` methods)
+    still raise DuckDB's own ``duckdb.Error``.
     """
 
     def __init__(self, *, read_only: bool = False) -> None:
@@ -317,6 +354,129 @@ class DuckDBSqlBackend:
     def read_snapshot(self, kind: str, key: str) -> dict | None:
         rows = self._read("SELECT blob FROM snapshots WHERE kind = ? AND key = ?", [kind, key])
         return json.loads(rows[0][0]) if rows else None
+
+    def record_dbt_invocation(self, invocation: DbtInvocation) -> bool:
+        con = self.connection
+        con.execute(OBSERVABILITY_DDL)
+        if con.execute("SELECT 1 FROM dbt_runs WHERE invocation_id = ?", [invocation.invocation_id]).fetchone():
+            return False
+
+        con.execute(
+            """
+            INSERT INTO dbt_runs
+              (invocation_id, command, started_at, elapsed_s, success,
+               models_ok, models_error, tests_passed, tests_failed,
+               dbt_version, target_name, captured_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                invocation.invocation_id,
+                invocation.command,
+                invocation.started_at,
+                invocation.elapsed_s,
+                invocation.success,
+                invocation.models_ok,
+                invocation.models_errored,
+                invocation.tests_passed,
+                invocation.tests_failed,
+                invocation.dbt_version,
+                invocation.target,
+                datetime.now(tz=UTC),
+            ],
+        )
+        for node in invocation.nodes:
+            con.execute(
+                """
+                INSERT INTO dbt_nodes
+                  (invocation_id, node_name, resource_type, status,
+                   execution_time_s, rows_affected, compile_time_s, message)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                """,
+                [
+                    invocation.invocation_id,
+                    node.unique_id,
+                    node.resource_type,
+                    node.status,
+                    node.execution_time_s,
+                    node.rows_affected,
+                    node.compile_time_s,
+                    node.message,
+                ],
+            )
+        return True
+
+    def latest_manifest_snapshot(self, *, excluding: str) -> ManifestSnapshot | None:
+        if not self._has_tables("dbt_manifest_snapshots"):
+            return None
+        rows = self._read(
+            "SELECT invocation_id, "
+            # a hand-edited 'infinity' would overflow Python's datetime: read it as unknown
+            f"CASE WHEN isfinite(generated_at) THEN {instant('generated_at')} END, "
+            "dbt_schema_version, fingerprint_json "
+            "FROM dbt_manifest_snapshots WHERE invocation_id <> ? "
+            "ORDER BY COALESCE(generated_at, captured_at) DESC LIMIT 1",
+            [excluding],
+        )
+        if not rows:
+            return None
+        invocation_id, generated_at, dbt_schema_version, fingerprint_json = rows[0]
+        fingerprint = _readable_fingerprint(fingerprint_json)
+        return ManifestSnapshot(
+            invocation_id=invocation_id,
+            generated_at=_utc(generated_at),
+            dbt_schema_version=dbt_schema_version,
+            fingerprint=fingerprint,
+        )
+
+    def record_manifest_snapshot(
+        self, snapshot: ManifestSnapshot, changes: Sequence[SchemaChange], *, previous: str | None
+    ) -> bool:
+        con = self.connection
+        con.execute(OBSERVABILITY_DDL)
+        exists = con.execute(
+            "SELECT 1 FROM dbt_manifest_snapshots WHERE invocation_id = ?", [snapshot.invocation_id]
+        ).fetchone()
+        if exists:
+            return False
+
+        captured_at = datetime.now(tz=UTC)
+        con.execute(
+            """
+            INSERT INTO dbt_manifest_snapshots
+              (invocation_id, generated_at, dbt_schema_version,
+               fingerprint_json, captured_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [
+                snapshot.invocation_id,
+                snapshot.generated_at,
+                snapshot.dbt_schema_version,
+                json.dumps(snapshot.fingerprint, sort_keys=True),
+                captured_at,
+            ],
+        )
+        for change in changes:
+            con.execute(
+                """
+                INSERT INTO dbt_schema_changes
+                  (invocation_id, prev_invocation_id, change_type, unique_id,
+                   column_name, old_value, new_value, captured_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                """,
+                [
+                    snapshot.invocation_id,
+                    previous,
+                    change.change_type,
+                    change.unique_id,
+                    change.column_name,
+                    change.old_value,
+                    change.new_value,
+                    captured_at,
+                ],
+            )
+        return True
 
     def _read(self, sql: str, params: list[object] | None = None) -> list[tuple]:
         with _store_errors_as_unavailable():
