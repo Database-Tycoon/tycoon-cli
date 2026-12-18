@@ -14,19 +14,35 @@ def is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
         return s.connect_ex((host, port)) == 0
 
 
-def find_pid_on_port(port: int) -> int | None:
-    """Return the PID using the given port, or None."""
+class PortLookupError(RuntimeError):
+    """Raised when tycoon can't find out which processes listen on a port."""
+
+
+def listening_pids(port: int) -> list[int]:
+    """PIDs with a TCP socket listening on *port*, not clients connected to it.
+
+    Raises PortLookupError when ``lsof`` is missing or fails, so callers never
+    mistake a failed lookup for "nothing is listening".
+    """
     try:
         result = subprocess.run(
-            ["lsof", "-ti", f":{port}"],
+            ["lsof", "-w", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
             capture_output=True,
             text=True,
         )
-        if result.returncode == 0 and result.stdout.strip():
-            return int(result.stdout.strip().split("\n")[0])
-    except (subprocess.SubprocessError, ValueError):
-        pass
-    return None
+    except OSError as exc:
+        raise PortLookupError(f"could not run lsof: {exc}") from exc
+    # lsof exits 1 both when no process matches and when it fails, so exit 1
+    # with something on stderr is a failure. ``-w`` keeps warnings off stderr.
+    stderr = result.stderr.strip()
+    if result.returncode not in (0, 1) or (result.returncode == 1 and stderr):
+        detail = stderr or f"exit code {result.returncode}"
+        raise PortLookupError(f"lsof failed: {detail}")
+    pids: list[int] = []
+    for line in result.stdout.split():
+        if line.isdigit() and int(line) not in pids:
+            pids.append(int(line))
+    return pids
 
 
 def command_exists(name: str) -> bool:

@@ -6,9 +6,11 @@ import os
 import signal
 
 import typer
+from rich.markup import escape
 
 from tycoon.constants import PORTS
-from tycoon.utils.console import info, success, warn
+from tycoon.utils.console import error, info, success, warn
+from tycoon.utils.process import PortLookupError, listening_pids
 
 _SERVER_NAMES = ["rill", "quack"]
 _SERVER_PORTS = {name: PORTS[name] for name in _SERVER_NAMES}
@@ -19,25 +21,33 @@ def stop_cmd(
         default=None,
         help="Specific server(s) to stop. Defaults to all (rill, quack).",
     ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="With no PID file, also stop whatever is listening on the servers' ports.",
+    ),
 ) -> None:
     """Stop tycoon servers started by `tycoon start`."""
-    from tycoon.commands.start import _pid_file, clear_pids
+    from tycoon.commands.start import _pid_file
 
     targets = list(services) if services else _SERVER_NAMES
 
     pid_file = _pid_file()
     if pid_file.exists():
         _stop_via_pid_file(pid_file, targets)
-    else:
-        # Fallback: find processes by port using lsof
-        info("No PID file found — finding processes by port...")
-        _stop_via_ports(targets)
-
-    clear_pids()
+    elif not _stop_via_ports(targets, force=force):
+        raise typer.Exit(1)
 
 
 def _stop_via_pid_file(pid_file, targets: list[str]) -> None:
+    """Stop the targets recorded in the PID file and keep the other entries.
+
+    ``tycoon stop rill`` leaves Quack's entry in place, so a later
+    ``tycoon stop quack`` still finds it.
+    """
     import json
+
+    from tycoon.commands.start import clear_pids, write_pids
 
     pids: dict[str, int] = json.loads(pid_file.read_text())
     stopped_any = False
@@ -53,30 +63,62 @@ def _stop_via_pid_file(pid_file, targets: list[str]) -> None:
     if not stopped_any:
         info("Nothing to stop.")
 
+    remaining = {name: pid for name, pid in pids.items() if name not in targets}
+    if remaining:
+        write_pids(remaining)
+    else:
+        clear_pids()
 
-def _stop_via_ports(targets: list[str]) -> None:
-    import subprocess
 
-    stopped_any = False
+def _stop_via_ports(targets: list[str], *, force: bool) -> bool:
+    """Stop what listens on the servers' ports when there is no PID file.
+
+    Without a PID file, tycoon can't tell its own servers from another
+    project's Rill or an unrelated program on the same port, so it lists them
+    and stops them only with ``--force``. Returns False when it left a
+    listener running for that reason, or when it could not look up the
+    listeners at all.
+    """
+    found: list[tuple[str, int, int]] = []
     for name in targets:
         port = _SERVER_PORTS.get(name)
         if port is None:
             continue
-        result = subprocess.run(
-            ["lsof", "-ti", f":{port}"],
-            capture_output=True,
-            text=True,
-        )
-        pids = [int(p) for p in result.stdout.strip().splitlines() if p.strip()]
+        try:
+            pids = listening_pids(port)
+        except PortLookupError as exc:
+            error(f"{name}: could not check what is listening on port {port} ({escape(str(exc))}).")
+            error("Nothing was stopped. Install lsof, or stop the servers by hand.")
+            return False
         if not pids:
-            info(f"{name}: nothing on port {port}")
-            continue
-        for pid in pids:
-            _kill_pid(name, pid)
-            stopped_any = True
+            info(f"{name}: nothing listening on port {port}")
+        found.extend((name, port, pid) for pid in pids)
 
-    if not stopped_any:
+    if not found:
         info("Nothing to stop.")
+        return True
+
+    if force:
+        for name, _port, pid in found:
+            _kill_pid(name, pid)
+        return True
+
+    warn("No PID file, so these may not be servers tycoon started:")
+    for name, port, pid in found:
+        info(f"  {name} port {port}: PID {pid} {escape(_command_of(pid))}")
+    error("Nothing was stopped. Rerun with --force to stop them.")
+    return False
+
+
+def _command_of(pid: int) -> str:
+    """The command line of *pid*, or an empty string if it can't be read."""
+    import subprocess
+
+    try:
+        result = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+    except OSError:
+        return ""
+    return result.stdout.strip()
 
 
 def _kill_pid(name: str, pid: int) -> None:
