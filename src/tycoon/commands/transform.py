@@ -38,6 +38,7 @@ from tycoon.observability import (
     metadata_db_path,
     read_freshness_artifacts,
 )
+from tycoon.project import BITool
 from tycoon.scaffolding.osi_generator import scaffold_osi
 from tycoon.utils.console import console, err_console, error, header, info, next_steps, success, warn
 
@@ -505,6 +506,22 @@ def _require_dbt_project() -> Path:
     return config.dbt_project_dir
 
 
+def _run_next_steps() -> list[tuple[str, str]]:
+    """Suggest follow-ups that apply to this project's stack after a dbt run."""
+    project = config.project
+    rill_managed = project is None or (project.stack.bi == BITool.rill and project.stack.bi_managed)
+    has_sources = project is None or bool(project.sources)
+
+    steps: list[tuple[str, str]] = []
+    if rill_managed:
+        steps.append(("tycoon start --only rill", "explore data in the Rill dashboard"))
+    if has_sources:
+        steps.append(("tycoon data status", "check source freshness and row counts"))
+    if not steps:
+        steps.append(("tycoon data history", "review recent dbt runs"))
+    return steps
+
+
 @app.command()
 def run(
     target: str | None = _TARGET_OPTION,
@@ -529,10 +546,7 @@ def run(
 
     if rc == 0:
         success("dbt run completed successfully.")
-        next_steps(
-            ("tycoon start --only rill", "explore data in the Rill dashboard"),
-            ("tycoon data status", "check source freshness and row counts"),
-        )
+        next_steps(*_run_next_steps())
     else:
         error(f"dbt run exited with code {rc}.")
         raise typer.Exit(rc)
