@@ -186,7 +186,7 @@ def _step_record(step: dict) -> DltTraceStep:
     )
 
 
-def _trace_record(transaction_id: str, trace: dict) -> DltTrace:
+def _trace_record(transaction_id: str | int, trace: dict) -> DltTrace:
     """Turn a trace dict into the run to record. Values are kept as the trace held them."""
     steps = trace.get("steps") or []
     started_at = _coerce_ts(trace.get("started_at"))
@@ -217,6 +217,9 @@ def capture_dlt_trace_from_dict(metadata_db: Path | MetadataBackend, trace: dict
     if not transaction_id:
         return None
     with _opened(metadata_db) as backend:
+        # Checked before the trace is read, so a recorded run is skipped even when its steps can't be read.
+        if backend.has_dlt_trace(transaction_id):
+            return None
         recorded = backend.record_dlt_trace(_trace_record(transaction_id, trace))
     return transaction_id if recorded else None
 

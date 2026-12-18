@@ -112,6 +112,10 @@ class MetadataBackend(Protocol):
         """
         ...
 
+    def has_dlt_trace(self, transaction_id: str | int) -> bool:
+        """Whether a dlt run with this transaction id is already recorded."""
+        ...
+
     def record_dlt_trace(self, trace: DltTrace) -> bool:
         """Record one dlt pipeline run, its steps and its jobs. ``False``, writing nothing, when it is already recorded."""
         ...

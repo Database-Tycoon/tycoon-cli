@@ -586,6 +586,11 @@ class DuckDBSqlBackend:
                     )
         return loads_seen
 
+    def has_dlt_trace(self, transaction_id: str | int) -> bool:
+        if not self._has_tables("dlt_trace_runs"):
+            return False
+        return bool(self._read("SELECT 1 FROM dlt_trace_runs WHERE transaction_id = ?", [transaction_id]))
+
     def record_dlt_trace(self, trace: DltTrace) -> bool:
         con = self.connection
         con.execute(OBSERVABILITY_DDL)

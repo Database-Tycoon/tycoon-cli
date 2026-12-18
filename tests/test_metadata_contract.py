@@ -1109,6 +1109,8 @@ class TestRecordDltTrace:
             again = backend.record_dlt_trace(_dlt_trace(pipeline_name="renamed"))
 
         assert (first, again) == (True, False)
+        with DuckDBFileBackend(db, read_only=True) as backend:
+            assert (backend.has_dlt_trace("txn-1"), backend.has_dlt_trace("txn-2")) == (True, False)
         assert _rows(
             db, "SELECT transaction_id, pipeline_name, duration_s, engine_version, success FROM dlt_trace_runs"
         ) == [("txn-1", "chess", 8.0, 1, True)]
@@ -1120,6 +1122,15 @@ class TestRecordDltTrace:
             ("1764579600.0", "orders.b.insert_values", "orders", 4096),
             ("1764579600.0", "widgets.a.insert_values", "widgets", 2048),
         ]
+
+    def test_a_store_without_trace_tables_has_no_trace(self, tmp_path):
+        from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+        db = tmp_path / ".tycoon" / "metadata.duckdb"
+        with DuckDBFileBackend(db) as backend:
+            assert backend.has_dlt_trace("txn-1") is False
+
+        assert _tables_in(db) == _EVENT_TABLES
 
     def test_a_value_duckdb_can_convert_is_stored_as_before(self, tmp_path):
         """Hand-built traces may carry text where dlt writes numbers; DuckDB converts it, as it did."""

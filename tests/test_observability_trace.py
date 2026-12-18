@@ -435,6 +435,18 @@ class TestCaptureThroughTheMetadataBackend:
             assert con.execute("SELECT count(*) FROM dlt_trace_runs").fetchone() == (0,)
             assert con.execute("SELECT count(*) FROM dlt_trace_steps").fetchone() == (0,)
 
+    def test_a_recorded_run_is_skipped_before_its_steps_are_read(self, tmp_path: Path) -> None:
+        """As in v0.2.6: a transaction id already stored returns None, whatever shape the trace's steps have."""
+        meta = metadata_db_path(tmp_path)
+        assert capture_dlt_trace_from_dict(meta, _sample_trace()) == "txn-001"
+        trace = _sample_trace()
+        trace["steps"][2]["step_info"] = ["x"]
+
+        assert capture_dlt_trace_from_dict(meta, trace) is None
+
+        with duckdb.connect(str(meta), read_only=True) as con:
+            assert con.execute("SELECT count(*) FROM dlt_trace_jobs").fetchone() == (2,)
+
 
 def _write_sample_trace_as_v0_2_6(meta: Path, captured_at: datetime) -> None:
     """Store ``_sample_trace()`` with the statements and values v0.2.6's capture bound."""
