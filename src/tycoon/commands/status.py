@@ -20,17 +20,18 @@ from __future__ import annotations
 
 import datetime
 import warnings
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
-import duckdb
 import typer
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from tycoon.commands.context import project_config
-from tycoon.core.errors import MetadataError, failure_summary
+from tycoon.core.errors import MetadataError, MetadataStoreMissing, failure_summary
+from tycoon.core.events import RunCompleted
+from tycoon.core.metadata import EventFilter, MetadataBackend, MetadataLocation
 from tycoon.deprecation import TycoonWarning
 from tycoon.layers import (
     Layer,
@@ -42,6 +43,7 @@ from tycoon.layers import (
     filter_by_layer,
     load_manifest,
 )
+from tycoon.metadata_backends import open_metadata_backend
 from tycoon.observability import metadata_db_path
 from tycoon.project import TransformationTool
 from tycoon.utils.console import console, error, header, info, warn
@@ -50,7 +52,27 @@ from tycoon.utils.timefmt import freshness_label, local_timestamp
 # -- Freshness helpers ---------------------------------------------------------
 
 
-def _sources_from_backend(metadata_db: Path) -> dict[str, dict]:
+def _read_run_history[T](history: MetadataLocation, read: Callable[[MetadataBackend], T]) -> T | None:
+    """``read(backend)`` on the project's run-history store, or None when there is no history to read.
+
+    No store yet is not an error. A store that exists but can't be read
+    (corrupt, locked) also gives None, with a warning that names the cause.
+    """
+    try:
+        with open_metadata_backend(history, read_only=True) as backend:
+            return read(backend)
+    except MetadataStoreMissing:
+        return None
+    except (MetadataError, OSError) as exc:
+        warnings.warn(
+            f"Run history could not be read: {failure_summary(exc)}. Showing sources without run history.",
+            TycoonWarning,
+            stacklevel=2,
+        )
+        return None
+
+
+def _sources_from_backend(history: MetadataLocation) -> dict[str, dict]:
     """Read per-source last-sync and row counts from the events backend.
 
     Returns ``{source_id: {"last_sync": datetime, "rows": {table: count},
@@ -59,28 +81,10 @@ def _sources_from_backend(metadata_db: Path) -> dict[str, dict]:
     a run that loaded nothing can't turn freshness green (gh-240).
     ``zero_row_warnings`` is set when the newest run loaded nothing, and
     holds that run's warnings. Returns an empty dict when there is no history
-    to read: no file, or a legacy file without an events table. A file that
-    exists but can't be read (corrupt, locked) also yields an empty dict, with
-    a warning that names the cause.
+    to read: no store, a legacy store without an events table, or a store
+    that can't be read.
     """
-    if not metadata_db.exists():
-        return {}
-    from tycoon.core.events import RunCompleted
-    from tycoon.core.metadata import EventFilter
-    from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
-
-    try:
-        with DuckDBFileBackend(metadata_db, read_only=True) as b:
-            events = b.query_events(EventFilter(event_type="run_completed"))
-    except duckdb.CatalogException:
-        return {}
-    except (duckdb.Error, OSError, MetadataError) as exc:
-        warnings.warn(
-            f"Run history could not be read: {failure_summary(exc)}. Showing sources without run history.",
-            TycoonWarning,
-            stacklevel=2,
-        )
-        return {}
+    events = _read_run_history(history, lambda b: b.query_events(EventFilter(event_type="run_completed"))) or []
 
     result: dict[str, dict] = {}
     last_run: dict[str, RunCompleted] = {}
@@ -106,39 +110,11 @@ def _sources_from_backend(metadata_db: Path) -> dict[str, dict]:
 # -- Layer-build freshness ------------------------------------------------------
 
 
-def _query_layer_last_build(metadata_db: Path, unique_ids: list[str]) -> datetime.datetime | None:
-    """Latest successful build start time across the dbt nodes in ``unique_ids``.
-
-    ``dbt_nodes.node_name`` holds the dbt ``unique_id``
-    (``model.<project>.<name>``), not the bare model name.
-
-    ``capture_dbt`` writes a UTC-aware datetime into the naive
-    ``started_at`` TIMESTAMP column, which DuckDB stores as wall-clock time
-    in its session time zone. Casting back to TIMESTAMPTZ in the same
-    session time zone recovers the real instant; reading the naive value
-    as UTC would skew the age by the local UTC offset.
-    """
-    if not unique_ids or not metadata_db.exists():
-        return None
-    try:
-        with duckdb.connect(str(metadata_db), read_only=True) as con:
-            row = con.execute(
-                "SELECT MAX(r.started_at)::TIMESTAMPTZ "
-                "FROM dbt_runs r "
-                "JOIN dbt_nodes n ON n.invocation_id = r.invocation_id "
-                "WHERE n.status = 'success' AND list_contains(?, n.node_name)",
-                [unique_ids],
-            ).fetchone()
-    except duckdb.CatalogException:
-        return None
-    except (duckdb.Error, OSError) as exc:
-        warnings.warn(
-            f"Run history could not be read: {type(exc).__name__}: {exc}. Showing sources without run history.",
-            TycoonWarning,
-            stacklevel=2,
-        )
-        return None
-    return row[0] if row else None
+def _layer_last_build(history: MetadataLocation, unique_ids: list[str]) -> datetime.datetime | None:
+    """Start of the newest captured dbt invocation that built any of ``unique_ids`` successfully."""
+    standings = _read_run_history(history, lambda b: b.dbt_node_standings(unique_ids)) or {}
+    successes = [s.last_success_at for s in standings.values() if s.last_success_at is not None]
+    return max(successes, default=None)
 
 
 # -- Panel renderers -----------------------------------------------------------
@@ -147,7 +123,7 @@ def _query_layer_last_build(metadata_db: Path, unique_ids: list[str]) -> datetim
 def _render_sources_panel(
     sources: list[LayerClassification],
     *,
-    metadata_db: Path,
+    history: MetadataLocation,
 ) -> None:
     """The unified Sources panel: dlt + Fivetran rows side by side."""
     console.print()
@@ -160,7 +136,7 @@ def _render_sources_panel(
         )
         return
 
-    sources_data = _sources_from_backend(metadata_db)
+    sources_data = _sources_from_backend(history)
 
     table = Table(show_lines=False)
     table.add_column("Source", style="bold cyan")
@@ -308,7 +284,7 @@ def _render_fivetran_detail(metadata_db: Path) -> None:
 def _render_layer_panel(
     title: str,
     models: Iterable[LayerClassification],
-    metadata_db: Path,
+    history: MetadataLocation,
     *,
     empty_hint: str,
 ) -> None:
@@ -321,7 +297,7 @@ def _render_layer_panel(
         info(empty_hint)
         return
 
-    last_build = _query_layer_last_build(metadata_db, [m.identifier.removeprefix("dbt:") for m in listed])
+    last_build = _layer_last_build(history, [m.identifier.removeprefix("dbt:") for m in listed])
     fresh_label, fresh_style = freshness_label(last_build)
 
     table = Table(show_header=True, header_style="bold cyan")
@@ -353,6 +329,7 @@ def status_cmd(ctx: typer.Context) -> None:
 
     # ---- Sources panel (dlt + Fivetran unified) ----
     metadata_db = metadata_db_path(config.root)
+    history = MetadataLocation.default(config.root)
     dlt_sources = classify_dlt_sources(project.sources)
     fivetran_sources: list[LayerClassification] = []
     fivetran_managed = project.stack.ingestion.value == "fivetran"
@@ -365,7 +342,7 @@ def status_cmd(ctx: typer.Context) -> None:
         fivetran_sources = classify_fivetran_sources(latest_connector_snapshot(metadata_db))
 
     all_sources = [*dlt_sources, *fivetran_sources]
-    _render_sources_panel(all_sources, metadata_db=metadata_db)
+    _render_sources_panel(all_sources, history=history)
     if fivetran_managed:
         _render_fivetran_detail(metadata_db)
 
@@ -398,19 +375,19 @@ def status_cmd(ctx: typer.Context) -> None:
     _render_layer_panel(
         "Staging",
         filter_by_layer(models, Layer.STAGING),
-        metadata_db,
+        history,
         empty_hint=("No staging models. Scaffold one with [bold]tycoon data analyze <source>[/bold]."),
     )
     _render_layer_panel(
         "Intermediate",
         filter_by_layer(models, Layer.INTERMEDIATE),
-        metadata_db,
+        history,
         empty_hint=("No intermediate models. Optional layer — typically used to combine staging models before marts."),
     )
     _render_layer_panel(
         "Marts",
         filter_by_layer(models, Layer.MART),
-        metadata_db,
+        history,
         empty_hint=(
             "No mart models. Write `fct_*` / `dim_*` / `obt_*` models under "
             "`models/marts/` (or override per-folder with "
