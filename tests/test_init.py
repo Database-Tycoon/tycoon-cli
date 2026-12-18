@@ -1089,6 +1089,7 @@ class TestPromptRegisterProjectContainment:
         target = tmp_path / "workspace"
         target.mkdir()
         monkeypatch.setattr(init_mod, "containment_boundary", lambda root: root.resolve())
+        monkeypatch.setattr("tycoon.config.containment_boundary", lambda root: root.resolve())
 
         dest = tmp_path / "workspace" / "dbt_registered"
         dest.mkdir()

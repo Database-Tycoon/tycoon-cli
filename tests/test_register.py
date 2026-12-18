@@ -1106,3 +1106,138 @@ class TestRegisterKeepsComments:
         data = yaml.safe_load(text)
         assert data["stack"]["transformation"] == "dbt"
         assert "dbt_project_dir" in data
+
+
+class TestRegisterPathContainment:
+    """gh-336: a path outside the project's parent never reaches tycoon.yml."""
+
+    @pytest.mark.parametrize(
+        ("command", "marker"),
+        [("dbt", "dbt_project.yml"), ("rill", "rill.yaml")],
+    )
+    def test_outside_path_is_rejected_and_nothing_written(self, tmp_path, monkeypatch, cli_runner, command, marker):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        outside = tmp_path / "outside[/bold]"
+        outside.mkdir(parents=True)
+        (outside / marker).write_text("name: x\n")
+        before = yml.read_text()
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", command, str(outside)])
+
+        assert result.exit_code == 1
+        output = " ".join(result.output.split())
+        assert "".join(str(outside.resolve()).split()) in "".join(result.output.split())
+        assert "outside the project's parent directory" in output
+        assert "Move the project inside that directory" in output
+        assert yml.read_text() == before
+
+    def test_create_outside_scaffolds_nothing(self, tmp_path, monkeypatch, cli_runner):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        outside = tmp_path / "outside-dbt"
+        before = yml.read_text()
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", "dbt", "--create", str(outside)])
+
+        assert result.exit_code == 1
+        assert not outside.exists()
+        assert "Choose a location inside that directory" in " ".join(result.output.split())
+        assert yml.read_text() == before
+
+    @pytest.mark.parametrize("command", ["dbt", "rill"])
+    def test_outside_clone_destination_is_rejected_before_cloning(self, tmp_path, monkeypatch, cli_runner, command):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        before = yml.read_text()
+        clones: list = []
+        monkeypatch.setattr("tycoon.commands.register._clone_repo", lambda *args: clones.append(args))
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(
+            app,
+            ["register", command, "https://example.com/repo.git"],
+            input=f"n\n{tmp_path / 'outside'}\n",
+        )
+
+        assert result.exit_code == 1
+        assert clones == []
+        assert "Choose a location inside that directory" in " ".join(result.output.split())
+        assert yml.read_text() == before
+
+    @pytest.fixture
+    def top_level_root(self, monkeypatch):
+        """Treat the project as if it sat at /workspace: its boundary is itself."""
+        monkeypatch.setattr("tycoon.config.containment_boundary", lambda root: root.resolve())
+
+    @pytest.mark.parametrize("command", ["dbt", "rill"])
+    def test_top_level_root_asks_for_a_clone_destination(
+        self, tmp_path, monkeypatch, cli_runner, command, top_level_root
+    ):
+        project = tmp_path / "proj"
+        _scaffold_tycoon_project(project)
+        clones: list = []
+        monkeypatch.setattr("tycoon.commands.register._clone_repo", lambda src, dest: clones.append(dest) or False)
+        monkeypatch.chdir(project)
+        chosen = project / "vendor" / command
+
+        result = cli_runner.invoke(app, ["register", command, "https://example.com/repo.git"], input=f"{chosen}\n")
+
+        assert "Clone into" not in result.output
+        assert clones == [chosen.resolve()]
+
+    def test_top_level_root_create_needs_a_location(self, tmp_path, monkeypatch, cli_runner, top_level_root):
+        project = tmp_path / "proj"
+        yml = _scaffold_tycoon_project(project)
+        before = yml.read_text()
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", "dbt", "--create"])
+
+        assert result.exit_code == 1
+        assert "tycoon register dbt --create <path>" in " ".join(result.output.split())
+        assert not (project / "proj-dbt").exists()
+        assert yml.read_text() == before
+
+    @pytest.mark.parametrize(("command", "marker"), [("dbt", "dbt_project.yml"), ("rill", "rill.yaml")])
+    def test_accepted_default_clone_destination_is_registered(self, tmp_path, monkeypatch, cli_runner, command, marker):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        clones: list = []
+
+        def fake_clone(url, dest):
+            clones.append(dest)
+            dest.mkdir(parents=True)
+            (dest / marker).write_text("name: x\n")
+            return True
+
+        monkeypatch.setattr("tycoon.commands.register._clone_repo", fake_clone)
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", command, "https://example.com/repo.git"], input="y\n")
+
+        assert result.exit_code == 0, result.output
+        assert clones == [(tmp_path / "area" / f"proj-{command}").resolve()]
+        assert f"proj-{command}" in yml.read_text()
+
+    @pytest.mark.parametrize(
+        ("command", "field", "marker"),
+        [("dbt", "dbt_project_dir", "dbt_project.yml"), ("rill", "rill_dir", "rill.yaml")],
+    )
+    def test_default_clone_symlink_stores_resolved_destination(
+        self, tmp_path, monkeypatch, cli_runner, command, field, marker
+    ):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        destination = project.parent / f"actual-{command}"
+        destination.mkdir()
+        (destination / marker).write_text("name: x\n")
+        (project.parent / f"proj-{command}").symlink_to(destination, target_is_directory=True)
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", command, "https://example.com/repo.git"], input="y\n")
+
+        assert result.exit_code == 0, result.output
+        assert Path(yaml.safe_load(yml.read_text())[field]) == Path("..") / f"actual-{command}"
