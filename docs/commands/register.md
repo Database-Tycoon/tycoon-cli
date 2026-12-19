@@ -31,7 +31,9 @@ Arguments:
 Options:
   --create               Bootstrap a new dbt project at ../<project>-dbt
                          (or [SOURCE] if given), wired to the active tycoon
-                         warehouse, then register it
+                         warehouse, then register it. [SOURCE] is required
+                         for a project at a top-level directory such as
+                         /workspace
   --profiles-dir PATH    Directory containing profiles.yml (default:
                          <SOURCE>/profiles.yml, then ~/.dbt/profiles.yml)
   --profile NAME         Profile name within profiles.yml (default:
@@ -66,6 +68,8 @@ tycoon register dbt ../my-dbt \
   --profile production_profile \
   --target prod
 ```
+
+SOURCE, the clone destination for a URL, and the `--create` location must be within the tycoon project's parent directory. For top-level projects such as `/workspace`, the path must be within the project directory itself, and `register` prompts for a clone destination without a default. `register` checks the resolved path, including any symlinks, before cloning, creating files, or writing `tycoon.yml`.
 
 ### `--create`: bootstrap a new dbt project
 
@@ -143,6 +147,8 @@ Arguments:
 ```bash
 tycoon register rill ../my-dashboards
 ```
+
+The path, or the clone destination for a URL, must be inside the tycoon project's parent directory, as for `register dbt`.
 
 `register rill` validates that the source contains `rill.yaml` and updates `tycoon.yml`:
 

@@ -9,7 +9,7 @@ from typing import Annotated
 
 import typer
 
-from tycoon.config import containment_boundary, resolve_contained_path
+from tycoon.config import containment_boundary, default_sibling_dest, resolve_contained_path
 from tycoon.project import (
     BITool,
     IngestionTool,
@@ -185,16 +185,12 @@ def _prompt_register_project(component: str, target: Path, project_name: str) ->
     is_url = raw.startswith(("http://", "https://", "git@"))
 
     if is_url:
-        boundary = containment_boundary(target)
-        if boundary == target.resolve():
-            # Top-level project root (/app, /workspace): containment_boundary
-            # falls back to root-scoped there, so any "beside the project"
-            # default is guaranteed outside it. No default to offer; ask
-            # outright instead of proposing one resolve_contained_path will
-            # always reject.
+        clone_default = default_sibling_dest(target, project_name, component.lower())
+        if clone_default is None:
+            # Top-level project root (/app, /workspace): no default to offer,
+            # so ask outright (see default_sibling_dest).
             dest_input = typer.prompt(f"Where should the {component} project be cloned?")
         else:
-            clone_default = target.parent / f"{project_name}-{component.lower()}"
             clone_here = typer.confirm(f"Clone into {clone_default}?", default=True)
             dest_input = (
                 str(clone_default)

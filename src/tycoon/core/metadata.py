@@ -1,14 +1,24 @@
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol
 
 from pydantic import BaseModel
 
+from tycoon.core.destination import Destination
 from tycoon.core.events import BaseEvent
-from tycoon.core.ledger import DbtInvocationSummary, DbtNodeResult, MetadataCounts, NodeStanding
+from tycoon.core.ledger import (
+    DbtInvocation,
+    DbtInvocationSummary,
+    DbtNodeResult,
+    DltTrace,
+    ManifestSnapshot,
+    MetadataCounts,
+    NodeStanding,
+    SchemaChange,
+)
 from tycoon.core.motherduck import display_target
 
 MetadataBackendKind = Literal["duckdb_file", "motherduck"]
@@ -74,6 +84,41 @@ class MetadataBackend(Protocol):
     def query_events(self, filter: EventFilter | None = None) -> list[BaseEvent]: ...
     def upsert_snapshot(self, kind: str, key: str, blob: dict) -> None: ...
     def read_snapshot(self, kind: str, key: str) -> dict | None: ...
+
+    def record_dbt_invocation(self, invocation: DbtInvocation) -> bool:
+        """Record one dbt invocation and its nodes. ``False``, writing nothing, when it is already recorded."""
+        ...
+
+    def latest_manifest_snapshot(self, *, excluding: str) -> ManifestSnapshot | None:
+        """The newest manifest snapshot of any invocation but ``excluding``, by generation time."""
+        ...
+
+    def record_manifest_snapshot(
+        self, snapshot: ManifestSnapshot, changes: Sequence[SchemaChange], *, previous: str | None
+    ) -> bool:
+        """Record a manifest snapshot and its changes since the snapshot of invocation ``previous``.
+
+        ``False``, writing nothing, when a snapshot of the same invocation is already recorded.
+        """
+        ...
+
+    def mirror_dlt_loads(self, raw: Destination) -> int:
+        """Copy every dlt load in ``raw``, and its row count per table, into run history.
+
+        Loads already mirrored are left as they are. Returns how many loads
+        ``raw`` holds, mirrored before or not. Only a local DuckDB file is
+        read; any other destination, such as MotherDuck, returns 0 and writes
+        nothing, as does a file that doesn't exist.
+        """
+        ...
+
+    def has_dlt_trace(self, transaction_id: str | int) -> bool:
+        """Whether a dlt run with this transaction id is already recorded."""
+        ...
+
+    def record_dlt_trace(self, trace: DltTrace) -> bool:
+        """Record one dlt pipeline run, its steps and its jobs. ``False``, writing nothing, when it is already recorded."""
+        ...
 
     def dbt_node_standings(
         self,

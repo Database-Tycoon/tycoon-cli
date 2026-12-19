@@ -3,15 +3,15 @@
 The store holds two groups of tables. ``EVENTS_DDL`` creates ``events`` and
 ``snapshots``, which a writable backend creates when it opens.
 ``OBSERVABILITY_DDL`` creates the ten run-history tables, which
-``tycoon.observability.ensure_schema`` creates before capture writes to them.
-The two entry points stay separate so that opening a backend never adds the
+``tycoon.observability.ensure_schema`` and every capture write create before
+writing. The two stay separate so that opening a backend never adds the
 run-history tables to a file that doesn't have them yet.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Self
@@ -19,15 +19,30 @@ from typing import Self
 import duckdb
 from pydantic import TypeAdapter, ValidationError
 
+from tycoon.core.destination import Destination
 from tycoon.core.errors import MetadataUnavailable
 from tycoon.core.events import BaseEvent, Event
-from tycoon.core.ledger import DbtInvocationSummary, DbtNodeResult, MetadataCounts, NodeStanding
+from tycoon.core.ledger import (
+    DbtInvocation,
+    DbtInvocationSummary,
+    DbtNodeResult,
+    DltTrace,
+    ManifestSnapshot,
+    MetadataCounts,
+    NodeStanding,
+    SchemaChange,
+)
 from tycoon.core.metadata import EventFilter
 from tycoon.core.motherduck import redact_secrets
 
 EVENT_ADAPTER: TypeAdapter[Event] = TypeAdapter(Event)
 
 _SUCCESS_STATUSES = ["success", "pass"]
+
+_DLT_INTERNAL_TABLES = {"_dlt_loads", "_dlt_pipeline_state", "_dlt_version"}
+
+# The name the raw database is attached under while its loads are mirrored.
+_RAW_ALIAS = "_tycoon_raw_capture"
 
 
 def instant(column: str) -> str:
@@ -211,14 +226,48 @@ CREATE TABLE IF NOT EXISTS fivetran_connectors (
 """
 
 
+def _identifier(name: str) -> str:
+    """A quoted SQL identifier, for the schema and table names dlt chose."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _readable_fingerprint(fingerprint_json: str | None) -> dict[str, dict] | None:
+    """The stored fingerprint, or ``None`` when it isn't one tycoon wrote.
+
+    A hand-edited row can hold valid JSON of the wrong shape. Returning it would
+    crash the next manifest diff after dbt has already run, so anything but
+    ``{unique_id: {checksum, resource_type, columns: {name: type}}}`` reads as
+    ``None`` and the next manifest is diffed against nothing.
+    """
+    if not fingerprint_json:
+        return None
+    try:
+        fingerprint = json.loads(fingerprint_json)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(fingerprint, dict):
+        return None
+    for node in fingerprint.values():
+        if not isinstance(node, dict):
+            return None
+        if not all(isinstance(node.get(key), str | None) for key in ("checksum", "resource_type")):
+            return None
+        columns = node.get("columns")
+        if columns is not None and not (
+            isinstance(columns, dict) and all(isinstance(kind, str | None) for kind in columns.values())
+        ):
+            return None
+    return fingerprint
+
+
 class DuckDBSqlBackend:
     """Every ``MetadataBackend`` method, written once against a DuckDB connection.
 
     Subclasses say where the database is by implementing ``_connect``.
 
     Opening and every read raise ``MetadataUnavailable`` when DuckDB fails.
-    Writes (``append_event``, ``upsert_snapshot``) still raise DuckDB's own
-    ``duckdb.Error``.
+    Writes (``append_event``, ``upsert_snapshot``, ``mirror_dlt_loads`` and the
+    ``record_*`` methods) still raise DuckDB's own ``duckdb.Error``.
     """
 
     def __init__(self, *, read_only: bool = False) -> None:
@@ -318,6 +367,291 @@ class DuckDBSqlBackend:
         rows = self._read("SELECT blob FROM snapshots WHERE kind = ? AND key = ?", [kind, key])
         return json.loads(rows[0][0]) if rows else None
 
+    def record_dbt_invocation(self, invocation: DbtInvocation) -> bool:
+        con = self.connection
+        con.execute(OBSERVABILITY_DDL)
+        if con.execute("SELECT 1 FROM dbt_runs WHERE invocation_id = ?", [invocation.invocation_id]).fetchone():
+            return False
+
+        con.execute(
+            """
+            INSERT INTO dbt_runs
+              (invocation_id, command, started_at, elapsed_s, success,
+               models_ok, models_error, tests_passed, tests_failed,
+               dbt_version, target_name, captured_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                invocation.invocation_id,
+                invocation.command,
+                invocation.started_at,
+                invocation.elapsed_s,
+                invocation.success,
+                invocation.models_ok,
+                invocation.models_errored,
+                invocation.tests_passed,
+                invocation.tests_failed,
+                invocation.dbt_version,
+                invocation.target,
+                datetime.now(tz=UTC),
+            ],
+        )
+        for node in invocation.nodes:
+            con.execute(
+                """
+                INSERT INTO dbt_nodes
+                  (invocation_id, node_name, resource_type, status,
+                   execution_time_s, rows_affected, compile_time_s, message)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                """,
+                [
+                    invocation.invocation_id,
+                    node.unique_id,
+                    node.resource_type,
+                    node.status,
+                    node.execution_time_s,
+                    node.rows_affected,
+                    node.compile_time_s,
+                    node.message,
+                ],
+            )
+        return True
+
+    def latest_manifest_snapshot(self, *, excluding: str) -> ManifestSnapshot | None:
+        if not self._has_tables("dbt_manifest_snapshots"):
+            return None
+        rows = self._read(
+            "SELECT invocation_id, "
+            # a hand-edited 'infinity' would overflow Python's datetime: read it as unknown
+            f"CASE WHEN isfinite(generated_at) THEN {instant('generated_at')} END, "
+            "dbt_schema_version, fingerprint_json "
+            "FROM dbt_manifest_snapshots WHERE invocation_id <> ? "
+            "ORDER BY COALESCE(generated_at, captured_at) DESC LIMIT 1",
+            [excluding],
+        )
+        if not rows:
+            return None
+        invocation_id, generated_at, dbt_schema_version, fingerprint_json = rows[0]
+        fingerprint = _readable_fingerprint(fingerprint_json)
+        return ManifestSnapshot(
+            invocation_id=invocation_id,
+            generated_at=_utc(generated_at),
+            dbt_schema_version=dbt_schema_version,
+            fingerprint=fingerprint,
+        )
+
+    def record_manifest_snapshot(
+        self, snapshot: ManifestSnapshot, changes: Sequence[SchemaChange], *, previous: str | None
+    ) -> bool:
+        con = self.connection
+        con.execute(OBSERVABILITY_DDL)
+        exists = con.execute(
+            "SELECT 1 FROM dbt_manifest_snapshots WHERE invocation_id = ?", [snapshot.invocation_id]
+        ).fetchone()
+        if exists:
+            return False
+
+        captured_at = datetime.now(tz=UTC)
+        con.execute(
+            """
+            INSERT INTO dbt_manifest_snapshots
+              (invocation_id, generated_at, dbt_schema_version,
+               fingerprint_json, captured_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [
+                snapshot.invocation_id,
+                snapshot.generated_at,
+                snapshot.dbt_schema_version,
+                json.dumps(snapshot.fingerprint, sort_keys=True),
+                captured_at,
+            ],
+        )
+        for change in changes:
+            con.execute(
+                """
+                INSERT INTO dbt_schema_changes
+                  (invocation_id, prev_invocation_id, change_type, unique_id,
+                   column_name, old_value, new_value, captured_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                """,
+                [
+                    snapshot.invocation_id,
+                    previous,
+                    change.change_type,
+                    change.unique_id,
+                    change.column_name,
+                    change.old_value,
+                    change.new_value,
+                    captured_at,
+                ],
+            )
+        return True
+
+    def mirror_dlt_loads(self, raw: Destination) -> int:
+        if raw.kind != "duckdb" or not raw.ping():
+            return 0
+        con = self.connection
+        con.execute(OBSERVABILITY_DDL)
+        # ATTACH, not a second connection: dlt may still hold the raw file open
+        # with its own config, and DuckDB refuses a second open of the same file
+        # with a different one in one process (#24). An attached file coexists.
+        path = raw.target.replace("'", "''")
+        con.execute(f"ATTACH '{path}' AS {_identifier(_RAW_ALIAS)} (READ_ONLY)")
+        try:
+            return self._mirror_attached_loads(con)
+        finally:
+            con.execute(f"DETACH {_identifier(_RAW_ALIAS)}")
+
+    def _mirror_attached_loads(self, con: duckdb.DuckDBPyConnection) -> int:
+        captured_at = datetime.now(tz=UTC)
+        raw = _identifier(_RAW_ALIAS)
+        loads_seen = 0
+        schemas = con.execute(
+            """
+            SELECT DISTINCT table_schema
+            FROM information_schema.tables
+            WHERE table_catalog = ? AND table_name = '_dlt_loads'
+            ORDER BY table_schema
+            """,
+            [_RAW_ALIAS],
+        ).fetchall()
+        for (schema,) in schemas:
+            columns = con.execute(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_catalog = ?
+                  AND table_schema = ?
+                  AND table_name = '_dlt_loads'
+                """,
+                [_RAW_ALIAS, schema],
+            ).fetchall()
+            # dlt releases before schema_version_hash existed left it out.
+            svh = '"schema_version_hash"' if ("schema_version_hash",) in columns else "NULL"
+            loads = con.execute(
+                f"""
+                SELECT load_id, status, inserted_at, {svh} AS schema_version_hash
+                FROM {raw}.{_identifier(schema)}.{_identifier("_dlt_loads")}
+                """
+            ).fetchall()
+            for load_id, status, inserted_at, schema_version_hash in loads:
+                con.execute(
+                    """
+                    INSERT INTO dlt_runs
+                      (source_schema, load_id, status, inserted_at,
+                       schema_version_hash, captured_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    [schema, load_id, status, inserted_at, schema_version_hash, captured_at],
+                )
+                loads_seen += 1
+
+            tables = con.execute(
+                """
+                SELECT DISTINCT table_name
+                FROM information_schema.columns
+                WHERE table_catalog = ?
+                  AND table_schema = ?
+                  AND column_name = '_dlt_load_id'
+                ORDER BY table_name
+                """,
+                [_RAW_ALIAS, schema],
+            ).fetchall()
+            # Row counts for the tables a user named: not dlt's own, not nested child tables.
+            for (table,) in tables:
+                if table in _DLT_INTERNAL_TABLES or "__" in table or table.startswith("_"):
+                    continue
+                per_load = con.execute(
+                    f"""
+                    SELECT _dlt_load_id, COUNT(*) AS rows_loaded
+                    FROM {raw}.{_identifier(schema)}.{_identifier(table)}
+                    WHERE _dlt_load_id IS NOT NULL
+                    GROUP BY _dlt_load_id
+                    """
+                ).fetchall()
+                for load_id, rows_loaded in per_load:
+                    con.execute(
+                        """
+                        INSERT INTO dlt_rows_by_table
+                          (source_schema, table_name, load_id,
+                           rows_loaded, captured_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT DO NOTHING
+                        """,
+                        [schema, table, load_id, rows_loaded, captured_at],
+                    )
+        return loads_seen
+
+    def has_dlt_trace(self, transaction_id: str | int) -> bool:
+        if not self._has_tables("dlt_trace_runs"):
+            return False
+        return bool(self._read("SELECT 1 FROM dlt_trace_runs WHERE transaction_id = ?", [transaction_id]))
+
+    def record_dlt_trace(self, trace: DltTrace) -> bool:
+        con = self.connection
+        con.execute(OBSERVABILITY_DDL)
+        if con.execute("SELECT 1 FROM dlt_trace_runs WHERE transaction_id = ?", [trace.transaction_id]).fetchone():
+            return False
+
+        con.execute(
+            """
+            INSERT INTO dlt_trace_runs
+              (transaction_id, pipeline_name, started_at, finished_at,
+               duration_s, engine_version, success, exception, captured_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                trace.transaction_id,
+                trace.pipeline_name,
+                trace.started_at,
+                trace.finished_at,
+                trace.duration_s,
+                trace.engine_version,
+                trace.success,
+                trace.exception,
+                datetime.now(tz=UTC),
+            ],
+        )
+        for step in trace.steps:
+            con.execute(
+                """
+                INSERT INTO dlt_trace_steps
+                  (transaction_id, step, started_at, finished_at,
+                   duration_s, step_exception)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                """,
+                [trace.transaction_id, step.step, step.started_at, step.finished_at, step.duration_s, step.exception],
+            )
+            for job in step.jobs:
+                con.execute(
+                    """
+                    INSERT INTO dlt_trace_jobs
+                      (transaction_id, load_id, job_id, table_name,
+                       file_format, state, file_size_bytes, elapsed_s,
+                       failed_message, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    [
+                        trace.transaction_id,
+                        job.load_id,
+                        job.job_id,
+                        job.table_name,
+                        job.file_format,
+                        job.state,
+                        job.file_size_bytes,
+                        job.elapsed_s,
+                        job.failed_message,
+                        job.created_at,
+                    ],
+                )
+        return True
+
     def _read(self, sql: str, params: list[object] | None = None) -> list[tuple]:
         with _store_errors_as_unavailable():
             return self.connection.execute(sql, params or []).fetchall()
@@ -400,7 +734,7 @@ class DuckDBSqlBackend:
         clause = f"WHERE {' AND '.join(where)}" if where else ""
         rows = self._read(
             "SELECT invocation_id, command, target_name, "
-            f"  {instant('started_at')}, {instant('captured_at')}, "
+            f"  {instant('started_at')}, {instant('captured_at')}, elapsed_s, "
             "  COALESCE(models_ok, 0), COALESCE(models_error, 0), "
             "  COALESCE(tests_passed, 0), COALESCE(tests_failed, 0) "
             f"FROM dbt_runs {clause} "
@@ -414,10 +748,11 @@ class DuckDBSqlBackend:
                 target=row[2],
                 started_at=_utc(row[3]),
                 captured_at=_utc(row[4]),
-                models_ok=row[5],
-                models_errored=row[6],
-                tests_passed=row[7],
-                tests_failed=row[8],
+                elapsed_seconds=row[5],
+                models_ok=row[6],
+                models_errored=row[7],
+                tests_passed=row[8],
+                tests_failed=row[9],
             )
             for row in rows
         ]

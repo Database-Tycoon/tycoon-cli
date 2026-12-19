@@ -24,7 +24,9 @@ from rich.panel import Panel
 from rich.table import Table
 
 from tycoon.config import load_config
-from tycoon.core.errors import MetadataError, failure_summary
+from tycoon.core.errors import MetadataError, MetadataStoreMissing, failure_summary
+from tycoon.core.events import RunCompleted
+from tycoon.core.metadata import EventFilter, MetadataLocation
 from tycoon.deprecation import TycoonWarning
 from tycoon.layers import (
     Layer,
@@ -36,6 +38,7 @@ from tycoon.layers import (
     filter_by_layer,
     load_manifest,
 )
+from tycoon.metadata_backends import open_metadata_backend
 from tycoon.observability import metadata_db_path
 from tycoon.observability.dbt_builds import model_builds
 from tycoon.project import TransformationTool
@@ -47,27 +50,21 @@ from tycoon.utils.timefmt import freshness_label, local_timestamp
 # ---------------------------------------------------------------------------
 
 
-def _sources_from_backend(metadata_db: Path) -> dict[str, dict]:
+def _sources_from_backend(history: MetadataLocation) -> dict[str, dict]:
     """Read per-source last-sync and row counts from the events backend.
 
     Returns ``{source_id: {"last_sync": datetime, "rows": {table: count}}}``.
-    Returns an empty dict when there is no history to read: no file, or a
-    legacy file without an events table. A file that exists but can't be read
-    (corrupt, locked) also yields an empty dict, with a warning that names the
-    cause.
+    Returns an empty dict when there is no history to read: no store, or a
+    legacy store without an events table. A store that exists but can't be
+    read (corrupt, locked) also yields an empty dict, with a warning that
+    names the cause.
     """
-    if not metadata_db.exists():
-        return {}
-    from tycoon.core.events import RunCompleted
-    from tycoon.core.metadata import EventFilter
-    from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
-
     try:
-        with DuckDBFileBackend(metadata_db, read_only=True) as b:
+        with open_metadata_backend(history, read_only=True) as b:
             events = b.query_events(EventFilter(event_type="run_completed"))
-    except duckdb.CatalogException:
+    except MetadataStoreMissing:
         return {}
-    except (duckdb.Error, OSError, MetadataError) as exc:
+    except (MetadataError, OSError) as exc:
         warnings.warn(
             f"Run history could not be read: {failure_summary(exc)}. Showing sources without run history.",
             TycoonWarning,
@@ -135,7 +132,7 @@ def layers() -> None:
             )
             fivetran_sources = []
 
-    _render_sources_panel([*dlt_sources, *fivetran_sources], metadata_db=metadata_db)
+    _render_sources_panel([*dlt_sources, *fivetran_sources], history=MetadataLocation.default(cfg.root))
 
     # ---- dbt-side layers ----
     if project.stack.transformation == TransformationTool.none:
@@ -191,7 +188,7 @@ def layers() -> None:
 def _render_sources_panel(
     sources: list[LayerClassification],
     *,
-    metadata_db: Path,
+    history: MetadataLocation,
 ) -> None:
     """The unified Sources panel: dlt + Fivetran rows side by side."""
     console.print()
@@ -204,7 +201,7 @@ def _render_sources_panel(
         )
         return
 
-    sources_data = _sources_from_backend(metadata_db)
+    sources_data = _sources_from_backend(history)
 
     table = Table(show_lines=False)
     table.add_column("Source", style="bold cyan")

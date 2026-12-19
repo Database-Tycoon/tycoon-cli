@@ -148,6 +148,29 @@ def test_requires_tycoon_yml(no_project, cli_runner, command):
     assert "No tycoon.yml found" in result.output
 
 
+@pytest.mark.parametrize("command", ["fire", "firehouse"])
+def test_a_project_without_schema_version_is_nudged_to_upgrade(tmp_path, monkeypatch, cli_runner, command):
+    """A tycoon.yml from an older release still gets the upgrade nudge."""
+    (tmp_path / "tycoon.yml").write_text("name: test\nversion: 0.1.0\nsources: {}\n")
+    monkeypatch.chdir(tmp_path)
+
+    result = cli_runner.invoke(app, [command])
+
+    assert result.exit_code == 0
+    assert "Run 'tycoon init --upgrade' to migrate." in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("command", ["fire", "firehouse"])
+def test_a_project_from_a_newer_tycoon_is_refused(tmp_path, monkeypatch, cli_runner, command):
+    (tmp_path / "tycoon.yml").write_text("name: test\nversion: 0.1.0\nschema_version: 99\nsources: {}\n")
+    monkeypatch.chdir(tmp_path)
+
+    result = cli_runner.invoke(app, [command])
+
+    assert result.exit_code == 1
+    assert "schema_version 99 is newer than this tycoon supports" in " ".join(result.output.split())
+
+
 def test_commands_are_registered_at_the_top_level(cli_runner):
     result = cli_runner.invoke(app, ["--help"])
     assert result.exit_code == 0
@@ -570,3 +593,41 @@ def _count_for(output: str, label: str) -> int:
             digits = [tok for tok in line.replace("│", " ").split() if tok.isdigit()]
             return int(digits[-1])
     raise AssertionError(f"no row labelled {label!r} in:\n{output}")
+
+
+# ---------------------------------------------------------------------------
+# A metadata file that can't be read
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def unreadable_metadata(project: Path) -> Path:
+    """A project whose metadata file exists but is not a DuckDB database."""
+    meta = metadata_db_path(project)
+    meta.parent.mkdir(parents=True)
+    meta.write_text("not a database")
+    return project
+
+
+class TestUnreadableMetadata:
+    def test_fire_falls_back_to_run_results(self, unreadable_metadata, cli_runner):
+        _write_run_results(
+            unreadable_metadata / "dbt_project",
+            "inv-a",
+            [_result("model.p.orders", "success"), _result("test.p.nn_id", "fail")],
+        )
+        result = cli_runner.invoke(app, ["fire"])
+        assert result.exit_code == 0
+        assert "nn_id" in result.output
+        assert "1 failing test(s)" in result.output
+
+    def test_firehouse_falls_back_to_run_results(self, unreadable_metadata, cli_runner):
+        _write_run_results(unreadable_metadata / "dbt_project", "inv-a", [_result("test.p.nn_id", "fail")])
+        result = cli_runner.invoke(app, ["firehouse"])
+        assert result.exit_code == 0
+        assert _count_for(result.output, "Fire trucks on duty") == 1
+
+    def test_fire_run_finds_no_run(self, unreadable_metadata, cli_runner):
+        result = cli_runner.invoke(app, ["fire", "--run", "inv-a"])
+        assert result.exit_code == 0
+        assert "No run found matching 'inv-a'" in result.output
