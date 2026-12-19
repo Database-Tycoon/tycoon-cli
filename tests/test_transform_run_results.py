@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
+import duckdb
 import pytest
 import yaml
 
+from tests.fixtures.metadata_stores import v0_2_6_store, write_v0_2_6_events, write_v0_2_6_run_rows
 from tests.fixtures.tycoon_factory import make_tycoon_project
 from tycoon.cli import app
 from tycoon.core.events import DbtRunCompleted
@@ -187,6 +190,76 @@ def test_a_dashboard_refresh_that_fails_for_another_cause_still_warns(cli_runner
     assert run.models_run == 1
 
 
+def test_a_store_written_by_v0_2_6_records_the_run_and_keeps_its_history(cli_runner, project):
+    # Replace the factory's store, which has today's schema, with one v0.2.6 wrote.
+    meta = project / ".tycoon" / "metadata.duckdb"
+    meta.unlink()
+    v0_2_6_store(meta)
+    old_event_ids = write_v0_2_6_events(meta)
+    write_v0_2_6_run_rows(meta)
+    _dbt_writes(
+        project,
+        {
+            "metadata": {"invocation_id": "inv-after-upgrade"},
+            "elapsed_time": 1.0,
+            "args": {"target": "dev"},
+            "results": [{"unique_id": "model.fx.a", "status": "success"}],
+        },
+    )
+    manifest = {"metadata": {"invocation_id": "inv-after-upgrade"}, "nodes": {}}
+    (project / "dbt" / "target").mkdir(parents=True, exist_ok=True)
+    (project / "dbt" / "target" / "manifest.json").write_text(json.dumps(manifest))
+
+    result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+    assert result.exit_code == 0, result.output
+    assert "not recorded" not in result.output
+    assert "Could not record" not in result.output
+    [run] = _dbt_runs(project)
+    assert run.models_run == 1
+    assert run.exit_code == 0
+    with duckdb.connect(str(meta), read_only=True) as con:
+        event_ids = {row[0] for row in con.execute("SELECT event_id FROM events").fetchall()}
+        invocations = {row[0] for row in con.execute("SELECT invocation_id FROM dbt_runs").fetchall()}
+        snapshots = con.execute("SELECT invocation_id FROM dbt_manifest_snapshots").fetchall()
+    assert set(old_event_ids) <= event_ids
+    assert invocations == {"v0-2-6-invocation", "inv-after-upgrade"}
+    assert snapshots == [("inv-after-upgrade",)]
+
+
+def test_a_capture_that_fails_on_the_open_store_leaves_the_other_writes_recorded(cli_runner, project):
+    # The store opens, but its dbt_runs table lacks every column but one, so only the run capture fails.
+    meta = project / ".tycoon" / "metadata.duckdb"
+    with duckdb.connect(str(meta)) as con:
+        con.execute("DROP TABLE IF EXISTS dbt_nodes")
+        con.execute("DROP TABLE IF EXISTS dbt_runs")
+        con.execute("CREATE TABLE dbt_runs (invocation_id VARCHAR)")
+    _dbt_writes(
+        project,
+        {
+            "metadata": {"invocation_id": "inv-shared"},
+            "elapsed_time": 1.0,
+            "args": {},
+            "results": [{"unique_id": "model.fx.a", "status": "success"}],
+        },
+    )
+    manifest = {"metadata": {"invocation_id": "inv-shared"}, "nodes": {}}
+    (project / "dbt" / "target").mkdir(parents=True, exist_ok=True)
+    (project / "dbt" / "target" / "manifest.json").write_text(json.dumps(manifest))
+
+    result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+    assert result.exit_code == 0, result.output
+    output = _unwrapped(result.output)
+    assert _unwrapped(f"Could not record the dbt run in run history at {meta} (BinderException:") in output
+    assert output.count("Couldnotrecord") == 1
+    assert "notrecorded" not in output
+    [run] = _dbt_runs(project)
+    assert run.models_run == 1
+    with duckdb.connect(str(meta), read_only=True) as con:
+        assert con.execute("SELECT invocation_id FROM dbt_manifest_snapshots").fetchall() == [("inv-shared",)]
+
+
 def _store_is_read_only(project: Path) -> Path:
     """Give the project a metadata store with tables, a manifest to capture and a Rill directory, then lock the store."""
     meta = project / ".tycoon" / "metadata.duckdb"
@@ -248,6 +321,23 @@ def test_a_read_only_store_is_reported_by_the_manifest_capture_when_there_is_no_
     assert output.count("Couldnotrecord") == 1
     assert "notrecorded" not in output
     assert "CouldnotrefreshtheRillusagedashboards" not in output
+
+
+def test_a_store_directory_that_cannot_be_created_is_reported_on_one_line(cli_runner, project):
+    _dbt_writes(
+        project, {"elapsed_time": 1.0, "args": {}, "results": [{"unique_id": "model.fx.a", "status": "success"}]}
+    )
+    tycoon_dir = project / ".tycoon"
+    shutil.rmtree(tycoon_dir)
+    tycoon_dir.write_text("a file where the metadata directory should be\n")
+
+    result = cli_runner.invoke(app, ["data", "transform", "run"])
+
+    assert result.exit_code == 0, result.output
+    output = _unwrapped(result.output)
+    assert _unwrapped(f"Warning: this run was not recorded in {tycoon_dir / 'metadata.duckdb'}: [Errno 17]") in output
+    assert output.count("notrecorded") == 1
+    assert "Couldnotrecord" not in output
 
 
 def test_run_all_records_a_dbt_build_that_fails_before_writing_run_results(cli_runner, project):
