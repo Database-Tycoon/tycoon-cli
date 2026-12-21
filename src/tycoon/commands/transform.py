@@ -26,6 +26,7 @@ from tycoon.core.events import DBT_ERROR_STATUSES, DbtRunCompleted, SourceFreshn
 from tycoon.core.metadata import MetadataBackend, MetadataLocation
 from tycoon.dbt_profiles import (
     ProfileOverrides,
+    attached_duckdb_files,
     local_duckdb_file,
     motherduck_locations_without_token,
     resolve_profile,
@@ -41,6 +42,7 @@ from tycoon.observability import (
     is_metadata_store_failure,
     read_freshness_artifacts,
 )
+from tycoon.observability.store import create_store_if_missing
 from tycoon.project import BITool, IngestionTool, TycoonProject
 from tycoon.scaffolding.osi_generator import scaffold_osi
 from tycoon.utils.console import console, err_console, error, header, info, next_steps, success, warn
@@ -445,6 +447,29 @@ def _create_warehouse_dir(raw_target: dict[str, Any]) -> None:
         warn(f"Could not create {escape(str(db_file.parent))}: {escape(str(exc))}")
 
 
+def _create_metadata_store(raw_target: dict[str, Any], *, dbt_project_dir: Path, location: MetadataLocation) -> None:
+    """Create tycoon's metadata store when the target attaches it and it is missing.
+
+    Scaffolded projects git-ignore the store, so a fresh clone has none, and a
+    read-only attach of a missing file fails in dbt. Only the store is created:
+    any other attached database keeps dbt's own error until it is loaded. The
+    store is matched by path, not by the attach's alias.
+    """
+    store = location.file
+    if store is None:
+        return
+    attached = {file.resolve() for file in attached_duckdb_files(raw_target, dbt_project_dir)}
+    if store.resolve() not in attached:
+        return
+    try:
+        created = create_store_if_missing(location)
+    except (OSError, duckdb.Error) as exc:
+        warn(f"Could not create the metadata store {escape(location.display())}: {escape(str(exc))}")
+        return
+    if created:
+        info(f"Created the metadata store {escape(location.display())}, which the dbt profile attaches.")
+
+
 def _invoke_dbt(
     subcommand: Sequence[str],
     *,
@@ -455,7 +480,8 @@ def _invoke_dbt(
     full_refresh: bool,
     extra: list[str] | None = None,
 ) -> _DbtInvocation:
-    """Resolve the profile, refuse a MotherDuck target with no token, create the warehouse directory and stream dbt.
+    """Resolve the profile, refuse a MotherDuck target with no token, create the warehouse directory and
+    the metadata store the profile attaches, and stream dbt.
 
     ``subcommand`` is one or more words (``["run"]``, ``["source", "freshness"]``);
     the resolved options follow it, and ``extra`` comes last.
@@ -467,6 +493,11 @@ def _invoke_dbt(
     )
     _refuse_motherduck_without_token(raw_target)
     _create_warehouse_dir(raw_target)
+    _create_metadata_store(
+        raw_target,
+        dbt_project_dir=config.dbt_project_dir,
+        location=MetadataLocation.default(config.root),
+    )
 
     cmd = [dbt, *subcommand, "--target", resolved_target]
     if resolved_dir is not None:
