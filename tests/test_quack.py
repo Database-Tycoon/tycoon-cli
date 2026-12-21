@@ -105,6 +105,12 @@ class TestUnreadableSecrets:
             quack.ensure_token(tmp_path)
         assert path.read_bytes() == content
 
+    def test_unreadable_file_raises_quack_token_error(self, tmp_path):
+        path = quack.secrets_path(tmp_path)
+        path.mkdir(parents=True)
+        with pytest.raises(quack.QuackTokenError, match="Could not read"):
+            quack.load_token(tmp_path)
+
 
 # ---------------------------------------------------------------------------
 # secrets.yml hardening (#66): owner-only perms + token-shape validation
@@ -326,14 +332,14 @@ class TestQueryViaQuack:
         (tmp_path / ".tycoon").mkdir()
         (tmp_path / ".tycoon" / "secrets.yml").write_text(secrets)
 
-        with patch("tycoon.quack.connect") as connect:
-            result = cli_runner.invoke(app, ["data", "query", "SELECT 42 AS answer"])
+        result = cli_runner.invoke(app, ["data", "query", "SELECT 42 AS answer"])
 
         assert result.exit_code == 0, result.output
         assert result.exception is None
-        connect.assert_not_called()
-        assert "42" in result.output
-        assert "Reading the warehouse file directly" in " ".join(result.output.split())
+        assert "42" in result.stdout
+        assert "(Quack)" not in result.stdout
+        assert "Reading the warehouse file directly" in result.stderr
+        assert str(quack.secrets_path(tmp_path)) in result.stderr
 
     def test_raw_query_never_uses_quack(self, cli_runner, tmp_path, monkeypatch):
         """--raw is file-based; the Quack server only holds the warehouse."""

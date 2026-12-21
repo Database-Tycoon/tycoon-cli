@@ -51,7 +51,7 @@ _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class QuackTokenError(RuntimeError):
-    """Raised when ``.tycoon/secrets.yml`` holds a malformed Quack token."""
+    """Raised when ``.tycoon/secrets.yml`` can't be read or holds an invalid Quack token."""
 
 
 def secrets_path(project_root: Path) -> Path:
@@ -74,13 +74,18 @@ def _tighten_permissions(path: Path) -> None:
 def _read_secrets(path: Path) -> dict | None:
     """Parse ``secrets.yml`` into a dict, or None if it isn't valid YAML.
 
-    Raises QuackTokenError when the file isn't UTF-8 text or its top level
-    isn't a mapping, so `tycoon start` reports it instead of a traceback.
+    Raises QuackTokenError when the file can't be read, isn't UTF-8 text, or
+    its top level isn't a mapping, so `tycoon start` reports it instead of a
+    traceback.
     """
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
         raise QuackTokenError(f"{path} is not UTF-8 text. Fix or delete that file and rerun `tycoon start`.") from None
+    except OSError as exc:
+        raise QuackTokenError(
+            f"Could not read {path}: {exc}. Fix permissions or delete that file and rerun `tycoon start`."
+        ) from exc
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError:

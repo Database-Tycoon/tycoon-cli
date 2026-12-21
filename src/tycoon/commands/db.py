@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Annotated
 
 import duckdb
 import typer
-from rich.markup import escape
 
 from tycoon.commands.context import project_config
 from tycoon.commands.schema_listing import SchemaRow, _local_schema_rows, _motherduck_schema_rows
 from tycoon.config import TycoonConfig, display_target, redact_secrets
+from tycoon.deprecation import TycoonWarning
 from tycoon.motherduck import require_motherduck_token
 from tycoon.project import IngestionTool
-from tycoon.utils.console import console, err_console, error, header, info, status_table, success, warn
+from tycoon.utils.console import console, error, header, info, status_table, success, warn
 from tycoon.utils.duckdb_utils import db_file_size_mb
 from tycoon.utils.query_output import OutputFormat, emit_rows, print_table
 from tycoon.utils.sql_guard import refused_statement
@@ -261,8 +262,11 @@ def query(
         try:
             quack_token = quack.load_token(config.root)
         except quack.QuackTokenError as exc:
-            # Stderr, so --format json/csv output on stdout stays clean.
-            err_console.print(f"[yellow bold]WARN[/] {escape(str(exc))} Reading the warehouse file directly.")
+            warnings.warn(
+                f"{exc} Reading the warehouse file directly.",
+                TycoonWarning,
+                stacklevel=2,
+            )
     via_quack = bool(quack_token) and quack.is_server_running()
 
     if db_path is not None and not via_quack and not db_path.exists():
