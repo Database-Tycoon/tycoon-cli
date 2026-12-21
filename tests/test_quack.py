@@ -16,6 +16,7 @@ import yaml
 
 from tycoon import quack
 from tycoon.cli import app
+from tycoon.core.errors import TycoonError
 
 _posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 
@@ -124,8 +125,12 @@ class TestServeAndProbes:
         # A warehouse in a missing directory fails at connect, before Quack loads,
         # so this runs the same with or without the extension.
         log = tmp_path / "run" / "quack.log"
-        with pytest.raises(quack.QuackStartError, match="didn't start: .*full log"):
+        with pytest.raises(quack.QuackStartError, match="didn't start:") as exc_info:
             quack.start_server(tmp_path / "missing" / "wh.duckdb", "SEKRIT", log, timeout=60)
+        assert isinstance(exc_info.value, TycoonError)
+        assert exc_info.value.code == "quack.start_failed"
+        assert exc_info.value.fix is not None
+        assert str(log) in exc_info.value.fix
         assert log.read_text().strip()
 
     @_posix_only
@@ -134,17 +139,22 @@ class TestServeAndProbes:
         log.touch(mode=0o400)
         log.chmod(0o400)
         try:
-            with pytest.raises(quack.QuackStartError, match="didn't start: .*Permission denied"):
+            with pytest.raises(quack.QuackStartError, match="didn't start: .*Permission denied") as exc_info:
                 quack.start_server(tmp_path / "wh.duckdb", "SEKRIT", log)
+            assert isinstance(exc_info.value, TycoonError)
+            assert exc_info.value.code == "quack.start_failed"
+            assert exc_info.value.fix is None
         finally:
             log.chmod(0o600)
 
     def test_start_server_reports_a_process_that_cannot_launch(self, tmp_path):
         with (
             patch("subprocess.Popen", side_effect=OSError("exec format error")),
-            pytest.raises(quack.QuackStartError, match="exec format error"),
+            pytest.raises(quack.QuackStartError, match="exec format error") as exc_info,
         ):
             quack.start_server(tmp_path / "wh.duckdb", "SEKRIT", tmp_path / "quack.log")
+        assert isinstance(exc_info.value, TycoonError)
+        assert exc_info.value.code == "quack.start_failed"
 
     def test_is_server_running_delegates_to_port_check(self):
         with patch("tycoon.quack.is_port_in_use", return_value=True) as p:
@@ -156,22 +166,31 @@ class TestServeAndProbes:
 
         try:
             listener = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             listener.bind(("::1", 0))
         except OSError:
             pytest.skip("no IPv6 loopback")
         with listener:
             listener.listen()
             port = listener.getsockname()[1]
-            with patch("tycoon.quack.is_port_in_use", return_value=False):
-                assert quack.is_server_running(port) is True
+            assert quack.is_server_running(port) is True
 
     def test_is_server_running_is_false_on_a_host_without_ipv6(self):
-        unsupported = OSError(97, "Address family not supported by protocol")
-        with (
-            patch("tycoon.quack.is_port_in_use", return_value=False),
-            patch("tycoon.quack.socket.socket", side_effect=unsupported),
-        ):
-            assert quack.is_server_running() is False
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            unused_port = probe.getsockname()[1]
+
+        real_socket = socket.socket
+
+        def no_ipv6(family=socket.AF_INET, *args, **kwargs):
+            if family == socket.AF_INET6:
+                raise OSError(97, "Address family not supported by protocol")
+            return real_socket(family, *args, **kwargs)
+
+        with patch("socket.socket", side_effect=no_ipv6):
+            assert quack.is_server_running(unused_port) is False
 
     def test_extension_available_probes_tycoons_own_duckdb(self):
         ok = MagicMock(returncode=0)
@@ -205,32 +224,35 @@ class TestServeAndProbes:
 # ---------------------------------------------------------------------------
 
 
+def _bind_start_config(tmp_path, monkeypatch):
+    from tycoon.commands import start as start_mod
+    from tycoon.config import TycoonConfig
+
+    monkeypatch.setattr(start_mod, "config", TycoonConfig(project_root=tmp_path))
+
+
 class TestStartPreflight:
-    def _bind(self, tmp_path, monkeypatch):
-        from tycoon.commands import start as start_mod
-        from tycoon.config import TycoonConfig
-
-        monkeypatch.setattr(start_mod, "config", TycoonConfig(project_root=tmp_path))
-
     def test_quack_dropped_when_extension_unavailable(self, tmp_path, monkeypatch):
-        self._bind(tmp_path, monkeypatch)
+        _bind_start_config(tmp_path, monkeypatch)
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "warehouse.duckdb").touch()
         from tycoon.commands.start import _preflight_checks
 
         targets = ["quack"]
-        with patch("tycoon.quack.extension_available", return_value=False):
+        with patch("subprocess.run", return_value=MagicMock(returncode=1)):
             _preflight_checks(targets)
         assert "quack" not in targets
         # No token written when we bailed.
         assert quack.load_token(tmp_path) is None
 
     def test_quack_kept_and_token_ensured_when_available(self, tmp_path, monkeypatch):
-        self._bind(tmp_path, monkeypatch)
+        _bind_start_config(tmp_path, monkeypatch)
         (tmp_path / "data").mkdir()
         (tmp_path / "data" / "warehouse.duckdb").touch()
         from tycoon.commands.start import _preflight_checks
 
         targets = ["quack"]
-        with patch("tycoon.quack.extension_available", return_value=True):
+        with patch("subprocess.run", return_value=MagicMock(returncode=0)):
             _preflight_checks(targets)
         assert "quack" in targets
         assert quack.load_token(tmp_path) is not None
@@ -239,49 +261,44 @@ class TestStartPreflight:
         (tmp_path / "tycoon.yml").write_text(
             "name: t\nversion: 0.1.0\ndatabase:\n  raw: data/raw.duckdb\n  warehouse: md:wh\nsources: {}\n"
         )
-        self._bind(tmp_path, monkeypatch)
+        _bind_start_config(tmp_path, monkeypatch)
         from tycoon.commands.start import _preflight_checks
 
         targets = ["quack"]
-        with patch("tycoon.quack.extension_available") as probe:
+        with patch("subprocess.run") as run:
             _preflight_checks(targets)
         assert targets == []
-        probe.assert_not_called()
+        run.assert_not_called()
 
     def test_quack_skipped_when_the_warehouse_file_does_not_exist_yet(self, tmp_path, monkeypatch):
-        self._bind(tmp_path, monkeypatch)
+        _bind_start_config(tmp_path, monkeypatch)
         from tycoon.commands.start import _preflight_checks
 
         targets = ["quack"]
-        with patch("tycoon.quack.extension_available") as probe:
+        with patch("subprocess.run") as run:
             _preflight_checks(targets)
         assert targets == []
-        probe.assert_not_called()
+        run.assert_not_called()
 
     def test_a_missing_warehouse_path_with_markup_is_printed_literally(self, tmp_path, monkeypatch):
         root = tmp_path / "data[/red]x"
         root.mkdir(parents=True)
-        self._bind(root, monkeypatch)
+        _bind_start_config(root, monkeypatch)
         from tycoon.commands.start import _preflight_checks
         from tycoon.utils import console as console_mod
 
         targets = ["quack"]
-        with console_mod.console.capture() as captured, patch("tycoon.quack.extension_available") as probe:
+        with console_mod.console.capture() as captured, patch("subprocess.run") as run:
             _preflight_checks(targets)
         assert targets == []
-        probe.assert_not_called()
+        run.assert_not_called()
         assert "data[/red]x" in captured.get().replace("\n", "")
 
 
 class TestStartServerStep:
-    def _bind(self, tmp_path, monkeypatch):
-        from tycoon.commands import start as start_mod
-        from tycoon.config import TycoonConfig
-
-        monkeypatch.setattr(start_mod, "config", TycoonConfig(project_root=tmp_path))
-        quack.ensure_token(tmp_path)
-
     def test_a_server_that_fails_to_start_is_reported_and_skipped(self, tmp_path, monkeypatch):
+        if quack.is_server_running():
+            pytest.skip(f"port {quack.QUACK_PORT} already in use")
         # A warehouse in a missing directory makes the real server exit at
         # connect. The bracketed directory name lands in the reported cause.
         (tmp_path / "tycoon.yml").write_text(
@@ -289,43 +306,109 @@ class TestStartServerStep:
             "database:\n  raw: data/raw.duckdb\n  warehouse: missing[boom]/wh.duckdb\n"
             "sources: {}\n"
         )
-        self._bind(tmp_path, monkeypatch)
+        _bind_start_config(tmp_path, monkeypatch)
+        quack.ensure_token(tmp_path)
         from tycoon.commands.start import _start_server
+        from tycoon.utils import console as console_mod
 
-        with (
-            patch("tycoon.quack.is_server_running", return_value=False),
-            patch("tycoon.commands.start.error") as error,
-        ):
+        with console_mod.err_console.capture() as captured:
             assert _start_server("quack") is None
-        message = error.call_args.args[0]
-        assert "didn't start" in message
-        # Escaped, so Rich prints the brackets instead of reading them as markup.
-        assert "missing\\[boom]" in message
+        output = captured.get().replace("\n", "")
+        assert "didn't start" in output
+        assert "missing[boom]" in output
 
     def test_a_busy_port_is_reported_and_skipped(self, tmp_path, monkeypatch):
-        self._bind(tmp_path, monkeypatch)
+        import contextlib
+        import socket
+
+        _bind_start_config(tmp_path, monkeypatch)
+        quack.ensure_token(tmp_path)
         from tycoon.commands.start import _start_server
 
-        with (
-            patch("tycoon.quack.is_server_running", return_value=True),
-            patch("tycoon.quack.start_server") as start_server,
-        ):
-            assert _start_server("quack") is None
-        start_server.assert_not_called()
+        with contextlib.ExitStack() as stack:
+            if not quack.is_server_running():
+                listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                listener.bind(("127.0.0.1", quack.QUACK_PORT))
+                listener.listen()
+                stack.enter_context(listener)
+            with patch("subprocess.Popen") as popen:
+                assert _start_server("quack") is None
+            popen.assert_not_called()
 
     def test_serves_the_warehouse_file_with_the_project_token(self, tmp_path, monkeypatch):
-        self._bind(tmp_path, monkeypatch)
+        import io
+
+        if quack.is_server_running():
+            pytest.skip(f"port {quack.QUACK_PORT} already in use")
+        _bind_start_config(tmp_path, monkeypatch)
+        token = quack.ensure_token(tmp_path)
         from tycoon.commands.start import _start_server
 
-        with (
-            patch("tycoon.quack.is_server_running", return_value=False),
-            patch("tycoon.quack.start_server", return_value="proc") as start_server,
-        ):
-            assert _start_server("quack") == "proc"
-        db_path, token, log_path = start_server.call_args.args
-        assert db_path == tmp_path / "data" / "warehouse.duckdb"
-        assert token == quack.load_token(tmp_path)
-        assert log_path == tmp_path / ".tycoon" / "run" / "quack.log"
+        fake_proc = MagicMock()
+        fake_proc.stdin = io.StringIO()
+        fake_proc.stdout = io.StringIO("ready\n")
+
+        with patch("subprocess.Popen", return_value=fake_proc) as popen:
+            assert _start_server("quack") is fake_proc
+        cmd = popen.call_args.args[0]
+        assert cmd[0] == sys.executable
+        assert cmd[3] == str(tmp_path / "data" / "warehouse.duckdb")
+        assert fake_proc.stdin.getvalue() == f"{token}\n"
+        assert (tmp_path / ".tycoon" / "run" / "quack.log").exists()
+
+    def test_print_urls_only_lists_started_servers(self):
+        from tycoon.commands.start import _print_urls
+        from tycoon.utils import console as console_mod
+
+        with console_mod.console.capture() as captured:
+            _print_urls(["rill"])
+        output = captured.get()
+        assert "Rill dashboards" in output
+        assert "Quack warehouse" not in output
+
+
+@pytest.mark.subprocess_e2e
+def test_start_exits_1_with_no_pids_file_when_no_servers_start(tmp_path):
+    """When every targeted server fails to start, `tycoon start` exits 1 and writes no PID file."""
+    import os
+    import shutil
+    import subprocess
+
+    binary = shutil.which("tycoon")
+    if not binary:
+        pytest.skip("`tycoon` binary not on PATH. Run via `uv run pytest` so the venv's bin dir is active.")
+    if quack.is_server_running():
+        pytest.skip(f"port {quack.QUACK_PORT} already in use")
+
+    project = tmp_path / "project"
+    (project / "data").mkdir(parents=True)
+    # Exists so preflight keeps Quack, but isn't a valid DuckDB file so the real
+    # server exits at connect before Quack even needs to load.
+    (project / "data" / "warehouse.duckdb").write_text("not a duckdb database")
+    (project / "tycoon.yml").write_text(
+        "name: t\nversion: 0.1.0\ndatabase:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\nsources: {}\n"
+    )
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "sitecustomize.py").write_text("import tycoon.quack\ntycoon.quack.extension_available = lambda: True\n")
+    env = {**os.environ, "PYTHONPATH": str(hooks), "HOME": str(tmp_path / "home"), "COLUMNS": "1000"}
+
+    result = subprocess.run(
+        [binary, "start", "--only", "quack"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert output.count("The Quack server didn't start:") == 1
+    assert output.count("No servers started.") == 1
+    assert "Quack warehouse:" not in output
+    assert not (project / ".tycoon" / "run" / "pids.json").exists()
 
 
 # ---------------------------------------------------------------------------

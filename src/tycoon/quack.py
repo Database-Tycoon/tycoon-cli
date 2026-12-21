@@ -29,6 +29,7 @@ from pathlib import Path
 import yaml
 
 from tycoon.constants import PORTS
+from tycoon.core.errors import TycoonError
 from tycoon.utils.process import is_port_in_use
 
 # The server binds this URI; Quack's default port is 9494.
@@ -55,8 +56,10 @@ class QuackTokenError(RuntimeError):
     """Raised when ``.tycoon/secrets.yml`` holds a malformed Quack token."""
 
 
-class QuackStartError(RuntimeError):
+class QuackStartError(TycoonError):
     """Raised when the Quack server process doesn't report that it is serving."""
+
+    code = "quack.start_failed"
 
 
 def secrets_path(project_root: Path) -> Path:
@@ -227,14 +230,39 @@ import duckdb
 db_path, uri = sys.argv[1], sys.argv[2]
 token = sys.stdin.readline().strip()
 con = duckdb.connect(db_path)
-con.execute("LOAD quack;")
-con.execute(f"CALL quack_serve('{uri}', token => '{token}');")
-print("ready", flush=True)
 try:
-    sys.stdin.read()
-except KeyboardInterrupt:
-    pass
+    con.execute("LOAD quack;")
+    con.execute(f"CALL quack_serve('{uri}', token => '{token}');")
+    print("ready", flush=True)
+    try:
+        sys.stdin.read()
+    except KeyboardInterrupt:
+        pass
+finally:
+    con.close()
 """
+
+
+def _read_ready_line(stream, timeout: float) -> str:
+    """Read one line from *stream* within *timeout* seconds, portable to Windows.
+
+    ``select.select`` rejects pipes on native Windows, so reading on a daemon
+    thread avoids platform-specific pipe handling.
+    """
+    import threading
+
+    lines: list[str] = []
+
+    def _reader() -> None:
+        try:
+            lines.append(stream.readline())
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=_reader, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    return lines[0].strip() if lines else ""
 
 
 def start_server(db_path: Path, token: str, log_path: Path, *, timeout: float = 30.0):
@@ -244,7 +272,6 @@ def start_server(db_path: Path, token: str, log_path: Path, *, timeout: float = 
     if it exits or stays silent for *timeout* seconds, or if the log file or
     the process can't be created; its stderr is kept in *log_path*.
     """
-    import select
     import subprocess
 
     if not _TOKEN_RE.match(token):
@@ -268,10 +295,9 @@ def start_server(db_path: Path, token: str, log_path: Path, *, timeout: float = 
     try:
         proc.stdin.write(token + "\n")
         proc.stdin.flush()
-    except BrokenPipeError:
+    except OSError:
         pass  # The server already exited; its log says why.
-    ready, _, _ = select.select([proc.stdout], [], [], timeout)
-    if ready and proc.stdout.readline().strip() == "ready":
+    if _read_ready_line(proc.stdout, timeout) == "ready":
         return proc
 
     proc.kill()
@@ -281,7 +307,10 @@ def start_server(db_path: Path, token: str, log_path: Path, *, timeout: float = 
     except OSError:
         lines = []
     cause = lines[-1] if lines else f"no response in {timeout:.0f} seconds"
-    raise QuackStartError(f"The Quack server didn't start: {cause} (full log: {log_path})")
+    raise QuackStartError(
+        f"The Quack server didn't start: {cause}",
+        fix=f"Check {log_path} for the full log.",
+    )
 
 
 def connect(token: str, alias: str = "warehouse"):

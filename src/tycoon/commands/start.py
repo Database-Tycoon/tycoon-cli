@@ -85,6 +85,13 @@ def start_cmd(
     info("Shutting down...")
     for proc in procs.values():
         try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=5)
+                    continue
+                except subprocess.TimeoutExpired:
+                    pass
             proc.terminate()
             try:
                 proc.wait(timeout=5)
@@ -153,7 +160,8 @@ def _start_server(name: str) -> subprocess.Popen | None:
         try:
             return quack.start_server(config.local_db, token, config.root / ".tycoon" / "run" / "quack.log")
         except quack.QuackStartError as exc:
-            error(escape(str(exc)))
+            message = f"{exc} {exc.fix}" if exc.fix else str(exc)
+            error(escape(message))
             return None
 
     return None
