@@ -88,7 +88,8 @@ def _stop_via_ports(targets: list[str], *, force: bool) -> bool:
             pids = listening_pids(port)
         except PortLookupError as exc:
             error(f"{name}: could not check what is listening on port {port} ({escape(str(exc))}).")
-            error("Nothing was stopped. Install lsof, or stop the servers by hand.")
+            tail = f" {escape(exc.fix)}" if exc.fix else ""
+            error(f"Nothing was stopped.{tail}")
             return False
         if not pids:
             info(f"{name}: nothing listening on port {port}")
@@ -115,7 +116,12 @@ def _command_of(pid: int) -> str:
     import subprocess
 
     try:
-        result = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+        result = subprocess.run(
+            ["ps", "-o", "command=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
     except OSError:
         return ""
     return result.stdout.strip()
