@@ -314,18 +314,18 @@ def start_server(db_path: Path, token: str, log_path: Path, *, timeout: float = 
 
 
 def connect(token: str, alias: str = "warehouse"):
-    """Open an in-process DuckDB connection attached to the Quack server.
+    """Open an in-process DuckDB connection attached read-only to the Quack server.
 
-    The remote database is attached as ``alias`` and made the default catalog
-    (``USE``) so a caller's unqualified SQL resolves against it — letting
-    ``tycoon data query`` transparently route through Quack when the server is
-    up instead of fighting the file lock.
+    The remote database is attached read-only as ``alias`` and made the default
+    catalog (``USE``) so a caller's unqualified SQL resolves against it —
+    letting ``tycoon data query`` transparently route through Quack when the
+    server is up without allowing writes to the local warehouse.
     """
     import duckdb
 
     con = duckdb.connect()
     con.execute(_LOAD_QUACK)
     con.execute(f"CREATE SECRET (TYPE quack, TOKEN '{token}');")
-    con.execute(f"ATTACH '{QUACK_URI}' AS {alias};")
+    con.execute(f"ATTACH '{QUACK_URI}' AS {alias} (READ_ONLY);")
     con.execute(f"USE {alias};")
     return con

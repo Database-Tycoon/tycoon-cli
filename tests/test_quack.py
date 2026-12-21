@@ -389,6 +389,8 @@ def test_start_exits_1_with_no_pids_file_when_no_servers_start(tmp_path):
     (project / "tycoon.yml").write_text(
         "name: t\nversion: 0.1.0\ndatabase:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\nsources: {}\n"
     )
+    # Preflight skips Quack unless the extension loads, which CI can't
+    # guarantee, so report it available in the child to reach `_start_server`.
     hooks = tmp_path / "hooks"
     hooks.mkdir()
     (hooks / "sitecustomize.py").write_text("import tycoon.quack\ntycoon.quack.extension_available = lambda: True\n")
@@ -503,10 +505,16 @@ class TestRealServer:
         proc = quack.start_server(db, token, tmp_path / "quack.log")
         try:
             con = quack.connect(token)
-            assert con.execute("SELECT id FROM orders;").fetchall() == [(42,)]
-            con.close()
+            try:
+                assert con.execute("SELECT id FROM orders;").fetchall() == [(42,)]
+                with pytest.raises(duckdb.Error, match="read-only"):
+                    con.execute("DROP TABLE orders;")
+            finally:
+                con.close()
             assert quack.is_server_running()
         finally:
             proc.stdin.close()
             proc.wait(timeout=10)
         assert proc.returncode == 0
+        with duckdb.connect(str(db), read_only=True) as con:
+            assert con.execute("SELECT id FROM orders;").fetchall() == [(42,)]
