@@ -18,7 +18,7 @@ By default, `tycoon start` boots both services:
 | Service | Port | Started when |
 |---|---|---|
 | Rill | 9009 | the `rill` binary is on `$PATH` |
-| Quack | 9494 | the DuckDB **Quack** extension is available (`core_nightly`) |
+| Quack | 9494 | the DuckDB **Quack** extension loads (`core_nightly`) and the warehouse is a local file that exists |
 
 Each service runs as a managed subprocess. PIDs are tracked under `.tycoon/run/` so `tycoon stop` finds them.
 
@@ -30,7 +30,9 @@ There's nothing new to learn — it folds into the commands you already run:
 
 - A per-project access token is generated once into `.tycoon/secrets.yml` (gitignored).
 - [`tycoon data query`](data/query.md) attaches over Quack automatically when the server is up, and falls back to opening the file directly when it isn't.
-- It's skipped silently on machines where the extension can't load (it currently ships only in DuckDB's `core_nightly`).
+- It's skipped with a one-line note on machines where the extension can't load (it currently ships only in DuckDB's `core_nightly`).
+- It runs on the same Python and `duckdb` package as tycoon, so it needs no `duckdb` CLI. A Quack client can only talk to a server from the same DuckDB version.
+- It's skipped with a one-line note when the warehouse is on MotherDuck, or when the warehouse file doesn't exist yet. If the server fails to start, `tycoon start` says why, keeps the other services running, and leaves the server's output in `.tycoon/run/quack.log`.
 
 > **Note:** Quack holds the warehouse file while it's serving. Running a separate writer against the same file — e.g. a standalone `tycoon data transform run` (dbt) in another terminal — will conflict. Stop the stack (`tycoon stop`) before bulk dbt writes. Coordinating dbt automatically is a planned follow-up.
 
