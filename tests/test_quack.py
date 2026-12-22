@@ -51,6 +51,66 @@ class TestTokenLifecycle:
         assert data["other"] == {"k": "v"}
         assert data["quack"]["token"]
 
+    @pytest.mark.parametrize("entry", ["quack:\n", "quack: oops\n", "quack: [a, b]\n"])
+    def test_ensure_replaces_a_non_mapping_quack_entry(self, tmp_path, entry):
+        path = quack.secrets_path(tmp_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("other: {k: v}\n" + entry)
+        token = quack.ensure_token(tmp_path)
+        assert quack.load_token(tmp_path) == token
+        assert yaml.safe_load(path.read_text())["other"] == {"k": "v"}
+
+
+# ---------------------------------------------------------------------------
+# Unreadable secrets.yml shapes (#157): a clean QuackTokenError, no traceback
+# ---------------------------------------------------------------------------
+
+
+class TestUnreadableSecrets:
+    def _write(self, tmp_path, content: bytes):
+        path = quack.secrets_path(tmp_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    @pytest.mark.parametrize(
+        ("content", "message"),
+        [
+            (b"- quack\n- token\n", "should hold a YAML mapping"),
+            (b"just a string\n", "should hold a YAML mapping"),
+            (b"quack:\n  token: \xff\xfe\n", "is not UTF-8 text"),
+        ],
+    )
+    def test_load_and_ensure_raise(self, tmp_path, content, message):
+        path = self._write(tmp_path, content)
+        with pytest.raises(quack.QuackTokenError, match=message):
+            quack.load_token(tmp_path)
+        with pytest.raises(quack.QuackTokenError, match=message):
+            quack.ensure_token(tmp_path)
+        assert path.read_bytes() == content  # left for the user to fix
+
+    def test_empty_file_gets_a_token(self, tmp_path):
+        self._write(tmp_path, b"")
+        assert quack.load_token(tmp_path) is None
+        token = quack.ensure_token(tmp_path)
+        assert quack.load_token(tmp_path) == token
+
+    def test_invalid_yaml_is_not_overwritten(self, tmp_path):
+        # Reading treats it as "no token", so `tycoon data query` keeps working
+        # in file mode, but writing a token would discard the file's contents.
+        content = b"other: [unclosed\n"
+        path = self._write(tmp_path, content)
+        assert quack.load_token(tmp_path) is None
+        with pytest.raises(quack.QuackTokenError, match="is not valid YAML"):
+            quack.ensure_token(tmp_path)
+        assert path.read_bytes() == content
+
+    def test_unreadable_file_raises_quack_token_error(self, tmp_path):
+        path = quack.secrets_path(tmp_path)
+        path.mkdir(parents=True)
+        with pytest.raises(quack.QuackTokenError, match="Could not read"):
+            quack.load_token(tmp_path)
+
 
 # ---------------------------------------------------------------------------
 # secrets.yml hardening (#66): owner-only perms + token-shape validation
@@ -177,6 +237,56 @@ class TestStartPreflight:
         assert quack.load_token(tmp_path) is not None
 
 
+@pytest.mark.subprocess_e2e
+@pytest.mark.parametrize(
+    "project_name",
+    [
+        "project",
+        "a[/x]b",  # a closing tag Rich would reject with MarkupError
+        "b[bold]c",  # a style tag Rich would swallow
+    ],
+)
+def test_start_reports_a_malformed_token_without_a_traceback(tmp_path, project_name):
+    """A tampered `.tycoon/secrets.yml` gives a clean error and exit 1 (#157).
+
+    The message names the secrets file, so a project path holding Rich markup
+    must print literally, not crash or vanish.
+    """
+    import os
+    import shutil
+    import subprocess
+
+    binary = shutil.which("tycoon")
+    if not binary:
+        pytest.skip("`tycoon` binary not on PATH. Run via `uv run pytest` so the venv's bin dir is active.")
+    project = tmp_path / project_name
+    (project / ".tycoon").mkdir(parents=True)
+    (project / "data").mkdir()
+    (project / "data" / "warehouse.duckdb").touch()
+    (project / "tycoon.yml").write_text(
+        "name: t\nversion: 0.1.0\ndatabase:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\nsources: {}\n"
+    )
+    (project / ".tycoon" / "secrets.yml").write_text('quack:\n  token: "bad token\'; DROP"\n')
+    # The check runs only once Quack is available, which CI can't guarantee, so
+    # the child process reports it available.
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "sitecustomize.py").write_text("import tycoon.quack\ntycoon.quack.extension_available = lambda: True\n")
+    # A wide terminal keeps the path on one line so it can be matched whole.
+    env = {**os.environ, "PYTHONPATH": str(hooks), "HOME": str(tmp_path / "home"), "COLUMNS": "1000"}
+
+    result = subprocess.run(
+        [binary, "start", "--only", "quack"], cwd=project, env=env, capture_output=True, text=True, timeout=60
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    assert "Malformed Quack token" in output
+    assert "Traceback" not in output
+    assert project_name in output
+    assert "([A-Za-z0-9_-])" in output
+
+
 # ---------------------------------------------------------------------------
 # `tycoon data query` attaches via Quack when the server is up
 # ---------------------------------------------------------------------------
@@ -211,6 +321,25 @@ class TestQueryViaQuack:
         assert result.exit_code == 0, result.output
         connect.assert_called_once_with("tok")
         assert "Quack" in result.output  # label flags the routing
+
+    @pytest.mark.parametrize("secrets", ["[]\n", "false\n", 'quack: {token: "bad token;"}\n'])
+    def test_an_unreadable_token_falls_back_to_the_warehouse_file(self, cli_runner, tmp_path, monkeypatch, secrets):
+        import duckdb
+
+        self._bind(tmp_path, monkeypatch)
+        (tmp_path / "data").mkdir()
+        duckdb.connect(str(tmp_path / "data" / "warehouse.duckdb")).close()
+        (tmp_path / ".tycoon").mkdir()
+        (tmp_path / ".tycoon" / "secrets.yml").write_text(secrets)
+
+        result = cli_runner.invoke(app, ["data", "query", "SELECT 42 AS answer"])
+
+        assert result.exit_code == 0, result.output
+        assert result.exception is None
+        assert "42" in result.stdout
+        assert "(Quack)" not in result.stdout
+        assert "Reading the warehouse file directly" in result.stderr
+        assert str(quack.secrets_path(tmp_path)) in result.stderr
 
     def test_raw_query_never_uses_quack(self, cli_runner, tmp_path, monkeypatch):
         """--raw is file-based; the Quack server only holds the warehouse."""
