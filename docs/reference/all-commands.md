@@ -375,11 +375,15 @@ Starts the Rill dashboards (port 9009) and the Quack warehouse server
 ### [`tycoon stop`](../commands/start.md#tycoon-stop)
 
 ```
-tycoon stop [SERVICES]...
+tycoon stop [OPTIONS] [SERVICES]...
 
 Arguments:
   [SERVICES]...            Specific server(s) to stop. Defaults to all
                            (rill, quack).
+
+Options:
+  --force                  With no PID file, also stop whatever is listening
+                           on the servers' ports.
 ```
 
 ### [`tycoon city`](../commands/city.md)
