@@ -531,17 +531,20 @@ def _run_dbt(
     target: str | None,
     select: str | None,
     full_refresh: bool,
-    extra: list[str] | None = None,
+    subcommand: Sequence[str] = (),
 ) -> int:
-    """Invoke dbt as a subprocess from the configured dbt project directory."""
+    """Invoke dbt as a subprocess from the configured dbt project directory.
+
+    ``subcommand`` is the rest of a command longer than one word (``["generate"]``
+    for ``docs``). It goes before the options, and run history records only ``dbt_cmd``.
+    """
     invocation = _invoke_dbt(
-        [dbt_cmd],
+        [dbt_cmd, *subcommand],
         profile=profile,
         profiles_dir=profiles_dir,
         target=target,
         select=select,
         full_refresh=full_refresh,
-        extra=extra,
     )
     _capture_dbt_and_refresh_safe(
         dbt_cmd,
@@ -776,7 +779,7 @@ def docs(
         target=target,
         select=None,
         full_refresh=False,
-        extra=["generate"],
+        subcommand=["generate"],
     )
     if gen_rc != 0:
         error(f"dbt docs generate failed with code {gen_rc}.")
