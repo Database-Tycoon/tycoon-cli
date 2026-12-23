@@ -44,16 +44,16 @@ def project(tmp_path: Path, monkeypatch) -> Path:
 
 
 @pytest.fixture
-def install_dbt(tmp_path: Path, monkeypatch) -> Callable[[str], None]:
+def install_dbt(tmp_path: Path, monkeypatch) -> Callable[..., None]:
     """Put the wrapper dbt next to the running Python, where transform looks first."""
 
-    def install(generate: str) -> None:
+    def install(generate: str, *, serve_exit: int = 0) -> None:
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         dbt = bin_dir / "dbt"
         dbt.write_text(
             f'#!/bin/sh\necho "$@" >> "{tmp_path / "dbt_calls"}"\n'
-            f'if [ "$1 $2" = "docs serve" ]; then exit 0; fi\n{generate}\n'
+            f'if [ "$1 $2" = "docs serve" ]; then exit {serve_exit}; fi\n{generate}\n'
         )
         dbt.chmod(0o755)
         monkeypatch.setattr(sys, "executable", str(bin_dir / "python"))
@@ -93,7 +93,7 @@ def test_docs_puts_every_option_after_generate(cli_runner, project, install_dbt)
     assert result.exit_code == 0, result.output
     assert _dbt_calls(project) == [
         f"docs generate --target prod --profiles-dir {profiles_dir} --profile fx",
-        f"docs serve --port 8080 --profiles-dir {profiles_dir} --profile fx",
+        f"docs serve --port 8080 --target prod --profiles-dir {profiles_dir} --profile fx",
     ]
 
 
@@ -105,3 +105,12 @@ def test_docs_does_not_serve_when_generate_fails(cli_runner, project, install_db
     assert result.exit_code == 2, result.output
     assert "dbt docs generate failed with code 2." in result.output
     assert [call.split()[:2] for call in _dbt_calls(project)] == [["docs", "generate"]]
+
+
+def test_docs_reports_a_server_that_does_not_start(cli_runner, project, install_dbt):
+    install_dbt("exit 0", serve_exit=1)
+
+    result = cli_runner.invoke(app, ["data", "transform", "docs"])
+
+    assert result.exit_code == 1, result.output
+    assert "dbt docs serve failed with code 1." in result.output

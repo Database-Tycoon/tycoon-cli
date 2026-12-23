@@ -789,8 +789,10 @@ def docs(
 
     dbt = _dbt_executable()
     project_dir = config.dbt_project_dir
-    cmd = [dbt, "docs", "serve", "--port", str(port)]
-    resolved_dir, resolved_profile, _, _ = _resolve_for_run(profile=profile, profiles_dir=profiles_dir, target=target)
+    resolved_dir, resolved_profile, resolved_target, _ = _resolve_for_run(
+        profile=profile, profiles_dir=profiles_dir, target=target
+    )
+    cmd = [dbt, "docs", "serve", "--port", str(port), "--target", resolved_target]
     if resolved_dir is not None:
         cmd += ["--profiles-dir", str(resolved_dir)]
     if resolved_profile:
@@ -801,6 +803,10 @@ def docs(
     console.print("[dim]Press Ctrl+C to stop.[/dim]")
 
     try:
-        subprocess.run(cmd, cwd=project_dir)
+        serve_rc = subprocess.run(cmd, cwd=project_dir).returncode
     except KeyboardInterrupt:
         console.print("\n[dim]dbt docs server stopped.[/dim]")
+        return
+    if serve_rc != 0:
+        error(f"dbt docs serve failed with code {serve_rc}.")
+        raise typer.Exit(serve_rc)
