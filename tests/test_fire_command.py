@@ -10,11 +10,17 @@ changes in Rich don't break them.
 from __future__ import annotations
 
 import json
+import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 
+from tests.fixtures.tycoon_factory import make_tycoon_project
 from tycoon.cli import app
+from tycoon.core.events import DbtRunCompleted
+from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
 from tycoon.observability import capture_dbt, metadata_db_path
 
 _TYCOON_YML = "name: test\nversion: 0.1.0\nschema_version: 2\nsources: {}\n"
@@ -69,6 +75,67 @@ def no_project(tmp_path: Path, monkeypatch) -> Path:
     return tmp_path
 
 
+@pytest.fixture
+def transform_project(tmp_path: Path, monkeypatch) -> Path:
+    """A factory project whose `data transform run` calls a stub dbt.
+
+    The stub copies the test's run_results.json into target/ when there is one,
+    and exits with the code in dbt_exit_code (0 when absent), so the run is
+    recorded by the real transform in the order it writes event and capture.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("MOTHERDUCK_TOKEN", "motherduck_token", "DBT_PROFILES_DIR"):
+        monkeypatch.delenv(name, raising=False)
+
+    root = make_tycoon_project(tmp_path / "project", with_metadata=False)
+    dbt_dir = root / "dbt"
+    (dbt_dir / "dbt_project.yml").write_text(yaml.dump({"name": "fx", "profile": "fx", "version": "1"}))
+    profiles = {"fx": {"target": "dev", "outputs": {"dev": {"type": "duckdb", "path": "../data/fx.duckdb"}}}}
+    (dbt_dir / "profiles.yml").write_text(yaml.dump(profiles))
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    dbt = bin_dir / "dbt"
+    staged, exit_code = tmp_path / "run_results.json", tmp_path / "dbt_exit_code"
+    dbt.write_text(
+        "#!/bin/sh\nmkdir -p target\n"
+        f'if [ -f "{staged}" ]; then cp "{staged}" target/ && rm "{staged}"; fi\n'
+        f'if [ -f "{exit_code}" ]; then exit "$(cat "{exit_code}")"; fi\n'
+        "exit 0\n"
+    )
+    dbt.chmod(0o755)
+    # transform prefers the dbt next to the running Python.
+    monkeypatch.setattr(sys, "executable", str(bin_dir / "python"))
+    monkeypatch.chdir(root)
+    return root
+
+
+def _transform(
+    cli_runner, root: Path, invocation_id: str | None, results: list[dict], elapsed: float = 1.0, exit_code: int = 0
+) -> str:
+    """Run `data transform run` with dbt writing these results; return the history id it recorded."""
+    if invocation_id is not None:
+        payload = {
+            "metadata": {"invocation_id": invocation_id},
+            "args": {"which": "run"},
+            "results": results,
+            "elapsed_time": elapsed,
+        }
+        (root.parent / "run_results.json").write_text(json.dumps(payload))
+    (root.parent / "dbt_exit_code").write_text(str(exit_code))
+    before = {e.event_id for e in _dbt_run_events(root)}
+    cli_runner.invoke(app, ["data", "transform", "run"])
+    [event_id] = {e.event_id for e in _dbt_run_events(root)} - before
+    return event_id
+
+
+def _dbt_run_events(root: Path) -> list[DbtRunCompleted]:
+    with DuckDBFileBackend(metadata_db_path(root)) as backend:
+        return [e for e in backend.query_events() if isinstance(e, DbtRunCompleted)]
+
+
 # ---------------------------------------------------------------------------
 # Shared: every command refuses to run outside a project
 # ---------------------------------------------------------------------------
@@ -79,6 +146,29 @@ def test_requires_tycoon_yml(no_project, cli_runner, command):
     result = cli_runner.invoke(app, [command])
     assert result.exit_code == 1
     assert "No tycoon.yml found" in result.output
+
+
+@pytest.mark.parametrize("command", ["fire", "firehouse"])
+def test_a_project_without_schema_version_is_nudged_to_upgrade(tmp_path, monkeypatch, cli_runner, command):
+    """A tycoon.yml from an older release still gets the upgrade nudge."""
+    (tmp_path / "tycoon.yml").write_text("name: test\nversion: 0.1.0\nsources: {}\n")
+    monkeypatch.chdir(tmp_path)
+
+    result = cli_runner.invoke(app, [command])
+
+    assert result.exit_code == 0
+    assert "Run 'tycoon init --upgrade' to migrate." in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("command", ["fire", "firehouse"])
+def test_a_project_from_a_newer_tycoon_is_refused(tmp_path, monkeypatch, cli_runner, command):
+    (tmp_path / "tycoon.yml").write_text("name: test\nversion: 0.1.0\nschema_version: 99\nsources: {}\n")
+    monkeypatch.chdir(tmp_path)
+
+    result = cli_runner.invoke(app, [command])
+
+    assert result.exit_code == 1
+    assert "schema_version 99 is newer than this tycoon supports" in " ".join(result.output.split())
 
 
 def test_commands_are_registered_at_the_top_level(cli_runner):
@@ -341,6 +431,94 @@ class TestFire:
         result = cli_runner.invoke(app, ["fire", "--run", "480db459"])
         assert "No run found matching '480db459'" in result.output
 
+    def test_history_ids_of_runs_recorded_by_data_transform_find_their_runs(self, transform_project, cli_runner):
+        # #753: data transform writes the event before it captures the run, so
+        # each capture follows its own event and precedes the next run's.
+        first = _transform(cli_runner, transform_project, "6110ef1d-aaaa", [_result("test.fx.nn_id", "fail")], 2.71828)
+        second = _transform(cli_runner, transform_project, "7777ef1d-bbbb", [_result("test.fx.other", "fail")], 3.14159)
+
+        for history_id, invocation, shown, hidden in (
+            (first, "6110ef1d", "nn_id", "other"),
+            (second, "7777ef1d", "other", "nn_id"),
+        ):
+            result = cli_runner.invoke(app, ["fire", "--run", history_id[:8]])
+            assert result.exit_code == 0, result.output
+            assert invocation in result.output
+            assert shown in result.output
+            assert hidden not in result.output
+
+    def test_history_id_of_a_transform_without_a_capture_does_not_borrow_the_previous_run(
+        self, transform_project, cli_runner
+    ):
+        # dbt failed before writing run_results.json, so the transform records
+        # the run with no capture; the previous run's capture sits just before
+        # this event with no other event in between, but it is the previous run's.
+        first = _transform(cli_runner, transform_project, "6110ef1d-aaaa", [_result("test.fx.nn_id", "fail")])
+        failed = _transform(cli_runner, transform_project, None, [], exit_code=2)
+
+        result = cli_runner.invoke(app, ["fire", "--run", failed[:8]])
+        assert f"No run found matching '{failed[:8]}'" in result.output
+        assert "nn_id" not in result.output
+        assert "6110ef1d" in cli_runner.invoke(app, ["fire", "--run", first[:8]]).output
+
+    def test_a_capture_belongs_to_the_event_with_its_elapsed_time_not_the_nearer_one(self, project, cli_runner):
+        # A failed transform recorded an event with no capture; the next run, in
+        # the v0.2.6 order, captured and then wrote its own event after a slow
+        # dashboard refresh. The capture is nearer the failed run's event, but
+        # only its own event carries the run's elapsed time.
+        def build_event(event_id: str, at: datetime, duration: float, exit_code: int) -> DbtRunCompleted:
+            return DbtRunCompleted(
+                event_id=event_id,
+                timestamp=at,
+                source_id="dbt",
+                runtime_id="dbt",
+                command="build",
+                target="dev",
+                duration_seconds=duration,
+                exit_code=exit_code,
+            )
+
+        before = datetime.now(tz=UTC)
+        _capture(project, "7777ef1d-bbbb", [_result("test.p.other", "fail")])  # elapsed_time 1.0
+        after = datetime.now(tz=UTC)
+        with DuckDBFileBackend(metadata_db_path(project)) as backend:
+            backend.append_event(build_event("111aaaaa-failed", before - timedelta(seconds=1), 7.5, 2))
+            backend.append_event(build_event("222bbbbb-slow", after + timedelta(seconds=5), 1.0, 1))
+
+        failed = cli_runner.invoke(app, ["fire", "--run", "111aaaaa"])
+        assert "No run found matching '111aaaaa'" in failed.output
+        assert "other" not in failed.output
+        slow = cli_runner.invoke(app, ["fire", "--run", "222bbbbb"])
+        assert "7777ef1d" in slow.output
+        assert "other" in slow.output
+
+    def test_history_ids_resolve_in_a_store_upgraded_from_v0_2_6(self, transform_project, cli_runner):
+        # Up to v0.2.6, data transform captured the run before writing its event.
+        meta = metadata_db_path(transform_project)
+        _write_run_results(transform_project / "dbt", "6110ef1d-aaaa", [_result("test.fx.nn_id", "fail")])
+        assert capture_dbt(meta, transform_project / "dbt", command="run") == "6110ef1d-aaaa"
+        with DuckDBFileBackend(meta) as backend:
+            backend.append_event(
+                DbtRunCompleted(
+                    event_id="480db459-cccc",
+                    source_id="dbt",
+                    runtime_id="dbt",
+                    command="run",
+                    target="dev",
+                    duration_seconds=1.0,
+                )
+            )
+        upgraded = _transform(cli_runner, transform_project, "7777ef1d-bbbb", [_result("test.fx.other", "fail")])
+
+        old = cli_runner.invoke(app, ["fire", "--run", "480db459"])
+        assert "6110ef1d" in old.output
+        assert "nn_id" in old.output
+        assert "other" not in old.output
+        new = cli_runner.invoke(app, ["fire", "--run", upgraded[:8]])
+        assert "7777ef1d" in new.output
+        assert "other" in new.output
+        assert "nn_id" not in new.output
+
     def test_run_prefix_is_literal_not_a_like_pattern(self, project, cli_runner):
         _capture(project, "aaaa-1111", [_result("test.p.nn_id", "fail")])
         result = cli_runner.invoke(app, ["fire", "--run", "%"])
@@ -415,3 +593,41 @@ def _count_for(output: str, label: str) -> int:
             digits = [tok for tok in line.replace("│", " ").split() if tok.isdigit()]
             return int(digits[-1])
     raise AssertionError(f"no row labelled {label!r} in:\n{output}")
+
+
+# ---------------------------------------------------------------------------
+# A metadata file that can't be read
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def unreadable_metadata(project: Path) -> Path:
+    """A project whose metadata file exists but is not a DuckDB database."""
+    meta = metadata_db_path(project)
+    meta.parent.mkdir(parents=True)
+    meta.write_text("not a database")
+    return project
+
+
+class TestUnreadableMetadata:
+    def test_fire_falls_back_to_run_results(self, unreadable_metadata, cli_runner):
+        _write_run_results(
+            unreadable_metadata / "dbt_project",
+            "inv-a",
+            [_result("model.p.orders", "success"), _result("test.p.nn_id", "fail")],
+        )
+        result = cli_runner.invoke(app, ["fire"])
+        assert result.exit_code == 0
+        assert "nn_id" in result.output
+        assert "1 failing test(s)" in result.output
+
+    def test_firehouse_falls_back_to_run_results(self, unreadable_metadata, cli_runner):
+        _write_run_results(unreadable_metadata / "dbt_project", "inv-a", [_result("test.p.nn_id", "fail")])
+        result = cli_runner.invoke(app, ["firehouse"])
+        assert result.exit_code == 0
+        assert _count_for(result.output, "Fire trucks on duty") == 1
+
+    def test_fire_run_finds_no_run(self, unreadable_metadata, cli_runner):
+        result = cli_runner.invoke(app, ["fire", "--run", "inv-a"])
+        assert result.exit_code == 0
+        assert "No run found matching 'inv-a'" in result.output

@@ -7,13 +7,15 @@ from typing import Annotated
 
 import typer
 import yaml
+from rich.markup import escape
 
+from tycoon.commands.context import project_config
 from tycoon.commands.init import (
     _clone_repo,
     _extract_dbt_warehouse_target,
     _normalize_warehouse_for_compare,
 )
-from tycoon.config import config
+from tycoon.config import default_sibling_dest, resolve_contained_path
 from tycoon.motherduck import has_motherduck_token
 from tycoon.project import (
     PROJECT_FILENAME,
@@ -30,35 +32,51 @@ app = typer.Typer(
 )
 
 
-def _resolve_path_or_url(source: str, default_clone_dest: Path) -> Path | None:
-    """Accept a local path or a git URL. Clone if URL. Return resolved absolute path."""
+_MOVE_EXISTING = "Move the project inside that directory, then register it again."
+_CHOOSE_NEW = "Choose a location inside that directory, then register it again."
+
+
+def _resolve_register_path(path: Path, root: Path, field: str, remedy: str) -> Path | None:
+    """Resolve the CLI path relative to the working directory and check containment."""
+    try:
+        absolute = path.expanduser().absolute()
+        return resolve_contained_path(str(absolute), root, field)
+    except ValueError as exc:
+        error(f"{escape(str(exc))} {remedy}")
+    except (OSError, RuntimeError) as exc:
+        error(escape(f"Could not resolve {field} ({str(path)!r}): {exc}"))
+    return None
+
+
+def _resolve_path_or_url(source: str, default_clone_dest: Path | None, root: Path, component: str) -> Path | None:
+    """Resolve a local path or clone a git URL after validating the destination."""
+    field = f"{component} project path"
     if source.startswith(("http://", "https://", "git@")):
-        clone_here = typer.confirm(
-            f"Clone into {default_clone_dest}?",
-            default=True,
-        )
-        dest = default_clone_dest
-        if not clone_here:
-            dest = (
-                Path(typer.prompt("Where should the project be cloned?", default=str(default_clone_dest)))
-                .expanduser()
-                .resolve()
-            )
-        if not _clone_repo(source, dest):
+        where = f"Where should the {component} project be cloned?"
+        if default_clone_dest is None:
+            destination = Path(typer.prompt(where))
+        elif typer.confirm(f"Clone into {default_clone_dest}?", default=True):
+            destination = default_clone_dest
+        else:
+            destination = Path(typer.prompt(where, default=str(default_clone_dest)))
+
+        dest = _resolve_register_path(destination, root, field, _CHOOSE_NEW)
+        if dest is None or not _clone_repo(source, dest):
             return None
         return dest
 
-    path = Path(source).expanduser().resolve()
-    if not path.exists():
-        error(f"Path does not exist: {path}")
+    path = _resolve_register_path(Path(source), root, field, _MOVE_EXISTING)
+    if path is not None and not path.exists():
+        error(f"Path does not exist: {escape(str(path))}")
         return None
     return path
 
 
 def _create_new_dbt_project(
+    root: Path,
     raw: dict,
     source: str | None,
-    default_target: Path,
+    default_target: Path | None,
 ) -> Path | None:
     """Bootstrap a fresh dbt project wired to the active tycoon warehouse.
 
@@ -74,7 +92,16 @@ def _create_new_dbt_project(
     """
     from tycoon.scaffolding.templates import _scaffold_dbt_project
 
-    target = Path(source).expanduser().resolve() if source else default_target.resolve()
+    destination = Path(source) if source else default_target
+    if destination is None:
+        error(
+            f"{root.resolve()} sits directly under the filesystem root, so there is no default "
+            "location beside it. Pass the location: `tycoon register dbt --create <path>`."
+        )
+        return None
+    target = _resolve_register_path(destination, root, "dbt project path", _CHOOSE_NEW)
+    if target is None:
+        return None
 
     if (target / "dbt_project.yml").exists():
         error(
@@ -102,27 +129,27 @@ def _create_new_dbt_project(
     raw_db_path = db.get("raw", "data/raw.duckdb")
     warehouse_db_path = db.get("warehouse", "data/warehouse.duckdb")
 
-    name = raw.get("name", config.root.name)
+    name = raw.get("name", root.name)
     _scaffold_dbt_project(
         dbt_dir=target,
         name=name,
         warehouse=warehouse_type,
         warehouse_db_path=warehouse_db_path,
         raw_db_path=raw_db_path,
-        target=config.root,
+        target=root,
     )
     return target
 
 
-def _require_tycoon_yml() -> Path:
-    """Resolve the tycoon.yml path, or bail if no project."""
-    if not config.has_project_file:
+def _require_tycoon_yml(root: Path) -> Path:
+    """Return the tycoon.yml path under ``root``, or exit 1 if the file is missing."""
+    if not (root / PROJECT_FILENAME).is_file():
         error(
             "No tycoon.yml found in the current project. "
             "Run `tycoon init` first, or cd into an existing tycoon project."
         )
         raise typer.Exit(1)
-    return config.root / PROJECT_FILENAME
+    return root / PROJECT_FILENAME
 
 
 def _load_raw_tycoon_yml(path: Path) -> dict:
@@ -164,6 +191,7 @@ def _same_scalar(old: object, new: object) -> bool:
 
 @app.command(name="dbt")
 def register_dbt(
+    ctx: typer.Context,
     source: Annotated[
         str | None,
         typer.Argument(
@@ -182,7 +210,8 @@ def register_dbt(
                 "Bootstrap a new dbt project (sibling repo at "
                 "../<project>-dbt by default) wired to the active tycoon "
                 "warehouse, then register it. Pass SOURCE to override the "
-                "location. Refuses if a dbt_project.yml already exists at "
+                "location; SOURCE is required for a project at a top-level "
+                "directory such as /workspace. Refuses if a dbt_project.yml already exists at "
                 "the target — use plain `register dbt <path>` for that case."
             ),
         ),
@@ -232,7 +261,9 @@ def register_dbt(
     """
     header("Register dbt project")
 
-    yml_path = _require_tycoon_yml()
+    root = project_config(ctx).root
+
+    yml_path = _require_tycoon_yml(root)
     raw = _load_raw_tycoon_yml(yml_path)
 
     existing_dbt = raw.get("dbt_project_dir")
@@ -250,15 +281,15 @@ def register_dbt(
         )
         raise typer.Exit(1)
 
-    default_clone = config.root.parent / f"{raw.get('name', config.root.name)}-dbt"
+    default_clone = default_sibling_dest(root, raw.get("name", root.name), "dbt")
 
     if create:
-        resolved = _create_new_dbt_project(raw, source, default_clone)
+        resolved = _create_new_dbt_project(root, raw, source, default_clone)
         if resolved is None:
             raise typer.Exit(1)
     else:
         assert source is not None  # narrowed by the check above
-        resolved = _resolve_path_or_url(source, default_clone)
+        resolved = _resolve_path_or_url(source, default_clone, root, "dbt")
         if resolved is None:
             raise typer.Exit(1)
         if not (resolved / "dbt_project.yml").exists():
@@ -278,7 +309,7 @@ def register_dbt(
 
     def _rel_or_abs(p: Path) -> str:
         try:
-            return os.path.relpath(p, config.root)
+            return os.path.relpath(p, root)
         except ValueError:
             return str(p)
 
@@ -313,7 +344,7 @@ def register_dbt(
     )
     if dbt_target is not None:
         if dbt_target.adapter_type == "duckdb":
-            _align_duckdb_warehouse(raw, stack, dbt_target.identifier)
+            _align_duckdb_warehouse(root, raw, stack, dbt_target.identifier)
         else:
             _align_cloud_warehouse(raw, stack, dbt_target)
 
@@ -338,7 +369,7 @@ def register_dbt(
             profiles_yml = resolved / "profiles.yml"
 
         if profiles_yml.exists():
-            metadata_db = config.root / ".tycoon" / "metadata.duckdb"
+            metadata_db = root / ".tycoon" / "metadata.duckdb"
             try:
                 changed = attach_metadata_to_profiles(profiles_yml, metadata_db)
                 if changed:
@@ -359,7 +390,7 @@ def register_dbt(
             )
 
 
-def _align_duckdb_warehouse(raw: dict, stack: dict, dbt_warehouse: str) -> None:
+def _align_duckdb_warehouse(root: Path, raw: dict, stack: dict, dbt_warehouse: str) -> None:
     """DuckDB / MotherDuck alignment (v0.1.1 + v0.1.2 behavior, unchanged)."""
     current_warehouse = raw.get("database", {}).get("warehouse", "")
     if is_motherduck(current_warehouse):
@@ -367,7 +398,7 @@ def _align_duckdb_warehouse(raw: dict, stack: dict, dbt_warehouse: str) -> None:
     else:
         abs_path = Path(current_warehouse).expanduser() if current_warehouse else Path()
         if not abs_path.is_absolute():
-            abs_path = (config.root / current_warehouse).resolve() if current_warehouse else Path()
+            abs_path = (root / current_warehouse).resolve() if current_warehouse else Path()
         else:
             abs_path = abs_path.resolve()
         current_norm = str(abs_path) if current_warehouse else ""
@@ -445,6 +476,7 @@ _CLOUD_TYPE_ALIASES = {"cloud", "c", "motherduck", "md"}
 
 @app.command(name="warehouse")
 def register_warehouse(
+    ctx: typer.Context,
     warehouse_type: Annotated[
         str | None,
         typer.Option(
@@ -493,7 +525,9 @@ def register_warehouse(
     """
     header("Register warehouse")
 
-    yml_path = _require_tycoon_yml()
+    root = project_config(ctx).root
+
+    yml_path = _require_tycoon_yml(root)
     raw = _load_raw_tycoon_yml(yml_path)
 
     existing = raw.get("database", {}).get("warehouse", "")
@@ -553,7 +587,7 @@ def register_warehouse(
             error("--catalog is required when --no-prompt is set with --type motherduck.")
             raise typer.Exit(1)
         else:
-            default_name = str(raw.get("name", config.root.name)).replace("-", "_")
+            default_name = str(raw.get("name", root.name)).replace("-", "_")
             md_name = typer.prompt("MotherDuck database name", default=default_name).strip()
         if not md_name:
             error("MotherDuck catalog name is required.")
@@ -601,6 +635,7 @@ def register_warehouse(
 
 @app.command(name="rill")
 def register_rill(
+    ctx: typer.Context,
     source: Annotated[
         str,
         typer.Argument(help="Local path or GitHub URL of the Rill project to register."),
@@ -609,7 +644,9 @@ def register_rill(
     """Attach an existing Rill project to the current tycoon.yml."""
     header("Register Rill project")
 
-    yml_path = _require_tycoon_yml()
+    root = project_config(ctx).root
+
+    yml_path = _require_tycoon_yml(root)
     raw = _load_raw_tycoon_yml(yml_path)
 
     existing_rill = raw.get("rill_dir")
@@ -619,8 +656,8 @@ def register_rill(
             info("Aborted; no changes made.")
             raise typer.Exit(0)
 
-    default_clone = config.root.parent / f"{raw.get('name', config.root.name)}-rill"
-    resolved = _resolve_path_or_url(source, default_clone)
+    default_clone = default_sibling_dest(root, raw.get("name", root.name), "rill")
+    resolved = _resolve_path_or_url(source, default_clone, root, "Rill")
     if resolved is None:
         raise typer.Exit(1)
     if not (resolved / "rill.yaml").exists():
@@ -630,7 +667,7 @@ def register_rill(
     import os
 
     try:
-        rel = os.path.relpath(resolved, config.root)
+        rel = os.path.relpath(resolved, root)
         raw["rill_dir"] = rel
     except ValueError:
         raw["rill_dir"] = str(resolved)

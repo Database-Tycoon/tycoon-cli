@@ -1,6 +1,6 @@
 # `tycoon data transform`
 
-Run dbt transformations against the warehouse. Four subcommands wrap the dbt CLI.
+Run dbt transformations against the warehouse. Five subcommands wrap the dbt CLI.
 
 | Command | dbt equivalent |
 |---|---|
@@ -8,8 +8,9 @@ Run dbt transformations against the warehouse. Four subcommands wrap the dbt CLI
 | `tycoon data transform test` | `dbt test` |
 | `tycoon data transform build` | `dbt build` |
 | `tycoon data transform docs` | `dbt docs generate` + `dbt docs serve` |
+| `tycoon data transform freshness` | `dbt source freshness` |
 
-Every invocation is captured into `.tycoon/metadata.duckdb` (the observability DB) and re-exports the auto-generated `_tycoon_dbt_*` Rill dashboards.
+Every `run`, `test`, `build` and `docs` invocation is captured into `.tycoon/metadata.duckdb` (the observability DB) and re-exports the auto-generated `_tycoon_dbt_*` Rill dashboards. `freshness` records one entry in run history instead; see [its section](#freshness-check-how-recently-sources-were-loaded).
 
 ## Why not just use `dbt` directly?
 
@@ -22,7 +23,7 @@ You can — `tycoon run dbt ...` passes through. But `tycoon data transform` add
 
 ## Common flags
 
-All four subcommands share these:
+`run`, `test` and `build` share these. `freshness` takes `--target` and `--select` but not `--full-refresh`:
 
 ```
 -t, --target TEXT        dbt target name (dev / prod / ...). Default: tycoon.yml's
@@ -71,6 +72,52 @@ tycoon data transform docs --port 9090
 
 Wraps `dbt docs generate` followed by `dbt docs serve`. Press Ctrl-C to stop.
 
+## `freshness`: check how recently sources were loaded
+
+```bash
+tycoon data transform freshness                         # every source with a freshness block
+tycoon data transform freshness --select source:raw     # one source
+tycoon data transform freshness --target prod
+```
+
+Runs `dbt source freshness` with the same dbt executable and the same target, profile and profiles-dir resolution as `build`. dbt's output streams as usual, and tycoon exits with dbt's own exit code, so a CI job gates on exactly what dbt decides:
+
+| Result | Exit code |
+|---|---|
+| Every source is `pass` or `warn` | 0 |
+| No source has a freshness block, or `--select` matched none | 0 |
+| Any source is `error` (older than `error_after`) or hit a runtime error | 1 |
+| dbt itself failed, for example an unknown target | 2 |
+
+dbt only checks sources that have both a `loaded_at_field` and a `freshness` block. For a table loaded by dlt, `_dlt_load_id` holds the load time as epoch seconds in a string, so convert it before comparing:
+
+```yaml
+sources:
+  - name: raw
+    tables:
+      - name: orders
+        loaded_at_field: "to_timestamp(_dlt_load_id::double)"
+        freshness:
+          warn_after: {count: 1, period: day}
+          error_after: {count: 2, period: day}
+```
+
+`_dlt_load_id::timestamp` does not work: DuckDB cannot cast that string to a timestamp, and the source fails with a `Conversion Error`. Load-time freshness also measures when tycoon last loaded the table, not when the publisher last updated the data behind it.
+
+### Run history
+
+Each run appends one `source freshness` entry to `tycoon data history`, with dbt's verdict for every source. `tycoon data history show <id>` lists each source with its status, the latest `loaded_at_field` value and its age, and prints dbt's error text for any source that hit a runtime error. See [`tycoon data history`](history.md#source-freshness-runs).
+
+A freshness run does not write `dbt_runs` rows or refresh the Rill dashboards: dbt writes no `run_results.json` for it.
+
+### dbt's log file
+
+dbt 1.12 leaves a source that hit a runtime error out of `target/sources.json`, so tycoon also reads dbt's JSON log to recover that source and its error. For this command, tycoon passes `--log-format-file json --log-path .tycoon/logs/dbt-freshness`, which means:
+
+- dbt's file log for freshness runs is `.tycoon/logs/dbt-freshness/dbt.log`, one JSON object per line.
+- Freshness runs do not appear in `dbt_project/logs/dbt.log`. The other subcommands still write there.
+- Terminal output is unchanged.
+
 ## Profile / target resolution
 
 For each invocation, tycoon resolves the dbt CLI args in this order:
@@ -85,7 +132,7 @@ For each invocation, tycoon resolves the dbt CLI args in this order:
 
 ## MotherDuck targets need a token
 
-When the resolved dbt target opens MotherDuck, through its `path` or any `attach:` entry starting with `md:` or `motherduck:`, every subcommand checks for a token before starting dbt. With none, it exits 1 with one line:
+When the resolved dbt target opens MotherDuck, through its `path` or any `attach:` entry starting with `md:` or `motherduck:`, every subcommand, `freshness` included, checks for a token before starting dbt. With none, it exits 1 with one line:
 
 ```
 ERROR No MotherDuck token for md:analytics: export MOTHERDUCK_TOKEN and run again.

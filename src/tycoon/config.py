@@ -55,6 +55,22 @@ def containment_boundary(root: Path) -> Path:
     return boundary
 
 
+def default_sibling_dest(root: Path, name: str, suffix: str) -> Path | None:
+    """Default location for a component cloned beside the project: `<parent>/<name>-<suffix>`.
+
+    `None` for a project at a top-level directory (`/app`, `/workspace`).
+    The boundary there is the project itself, so any location beside it
+    fails `resolve_contained_path`, and a default inside it would nest the
+    clone's own git repo in the tycoon repo. Callers ask for a location
+    outright instead. Shared by `tycoon init` and `tycoon register` so the
+    two offer the same default.
+    """
+    boundary = containment_boundary(root)
+    if boundary == root.resolve():
+        return None
+    return boundary / f"{name}-{suffix}"
+
+
 def resolve_contained_path(value: str, root: Path, field: str) -> Path:
     """Resolve a path field, rejecting escapes from the project area.
 
@@ -66,19 +82,16 @@ def resolve_contained_path(value: str, root: Path, field: str) -> Path:
     `/etc/cron.d` or traversing out via `../../..` (#65).
 
     Used at runtime by `TycoonConfig` (reading an existing tycoon.yml) and
-    at prompt time by the `tycoon init` wizard, before tycoon.yml exists, so
-    a path outside the boundary is rejected the moment it's entered there
-    rather than only the first time a command tries to use it. `tycoon
-    register`'s own prompt flow doesn't call this yet (gh-259 review), so a
-    path it accepts can still only fail later, the first time something
-    reads tycoon.yml.
+    when a path is entered, by the `tycoon init` wizard and by `tycoon
+    register`, so a path outside the boundary is rejected then rather than
+    only the first time a command tries to use it.
 
     The raised message states only the fact (what is outside, and the
     boundary). `field` names the caller's input; it does not say what the
     fix is, and the fix differs by caller: a tycoon.yml can be edited, a
     wizard answer cannot. Callers append their own remediation (see
-    `TycoonConfig._resolve_contained_path` and the wizard's
-    `_prompt_register_project`).
+    `TycoonConfig._resolve_contained_path`, the wizard's
+    `_prompt_register_project` and `register._resolve_register_path`).
 
     The boundary exists so a shared tycoon.yml cannot be used to reach
     unrelated locations on the machine; that rationale lives here, not in

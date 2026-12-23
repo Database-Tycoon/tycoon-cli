@@ -19,6 +19,10 @@ Public API:
   output target (adapter, identifier, display, details).
 * :func:`motherduck_locations_without_token`: the MotherDuck databases a
   target would open with no token, so callers can refuse before dbt starts.
+* :func:`local_duckdb_file`: the local DuckDB file a target's ``path`` opens,
+  so callers can create its directory before dbt starts.
+* :func:`attached_duckdb_files`: the local DuckDB files a target's ``attach:``
+  entries open, so callers can tell which stores a run depends on.
 * :class:`DbtWarehouseTarget`, :class:`ProfileOverrides`,
   :class:`ResolvedProfile` — data containers.
 """
@@ -516,6 +520,66 @@ def motherduck_locations_without_token(target: dict[str, Any]) -> list[str]:
     else:
         covered = _is_token(at_connect) or _is_token(_token_before_attach(target, plugins, md_attach))
     return [] if covered else locations
+
+
+def local_duckdb_file(target: dict[str, Any], dbt_project_dir: Path) -> Path | None:
+    """The local DuckDB file a dbt-duckdb target's ``path`` opens, or ``None``.
+
+    A relative ``path`` is resolved against ``dbt_project_dir``, where dbt runs.
+    Returns ``None`` for a target that is not DuckDB, has no ``path`` (dbt-duckdb
+    then opens an in-memory database), or whose ``path`` is not a plain local
+    file: MotherDuck, ``:memory:``, a URL scheme such as ``s3://``, or text with
+    an unrendered Jinja expression or statement, or a ``~user`` home that cannot
+    be expanded. ``attach:`` entries are not considered.
+    """
+    if target.get("type") != "duckdb":
+        return None
+    return _plain_local_file(target.get("path"), dbt_project_dir)
+
+
+def attached_duckdb_files(target: dict[str, Any], dbt_project_dir: Path) -> list[Path]:
+    """The local DuckDB files a dbt-duckdb target's ``attach:`` entries open.
+
+    Each entry is a mapping with a ``path`` (a bare string is also accepted,
+    as dbt-duckdb does). An entry whose ``type`` is set and is not ``duckdb``
+    (``sqlite``, ``postgres``, ...) is skipped, as is one that is not a mapping
+    or string or whose ``path`` is not a plain local file, by the same rules as
+    :func:`local_duckdb_file`. A relative ``path`` is resolved against
+    ``dbt_project_dir``. The target's own ``path`` is not included.
+    """
+    entries = target.get("attach")
+    if not isinstance(entries, list):
+        return []
+    files: list[Path] = []
+    for entry in entries:
+        if isinstance(entry, dict):
+            if entry.get("type") not in (None, "duckdb"):
+                continue
+            entry = entry.get("path")
+        file = _plain_local_file(entry, dbt_project_dir)
+        if file is not None:
+            files.append(file)
+    return files
+
+
+def _plain_local_file(path: Any, dbt_project_dir: Path) -> Path | None:
+    """``path`` as a local file path, or ``None`` when it is not a plain local file.
+
+    Not plain: empty, MotherDuck, ``:memory:``, a URL scheme such as ``s3://``,
+    text with an unrendered Jinja expression or statement, or a ``~user`` home
+    that cannot be expanded.
+    """
+    if not isinstance(path, str) or not path.strip():
+        return None
+    if is_motherduck(path) or path.startswith(":memory:") or "://" in path or "{{" in path or "{%" in path:
+        return None
+    try:
+        resolved = Path(path).expanduser()
+    except RuntimeError:
+        return None
+    if not resolved.is_absolute():
+        resolved = dbt_project_dir / resolved
+    return resolved
 
 
 _SECRET_KEYS = {

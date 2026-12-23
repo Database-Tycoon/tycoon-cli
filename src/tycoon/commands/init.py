@@ -9,7 +9,7 @@ from typing import Annotated
 
 import typer
 
-from tycoon.config import containment_boundary, resolve_contained_path
+from tycoon.config import containment_boundary, default_sibling_dest, resolve_contained_path
 from tycoon.project import (
     BITool,
     IngestionTool,
@@ -24,6 +24,7 @@ from tycoon.scaffolding.templates import (
     list_templates,
     scaffold_blank_project,
     scaffold_from_template,
+    template_project_name,
 )
 from tycoon.utils.console import console, error, header, info, next_steps, success, warn
 from tycoon.venv import UV_INSTALL_HINT, create_venv, find_uv
@@ -184,16 +185,12 @@ def _prompt_register_project(component: str, target: Path, project_name: str) ->
     is_url = raw.startswith(("http://", "https://", "git@"))
 
     if is_url:
-        boundary = containment_boundary(target)
-        if boundary == target.resolve():
-            # Top-level project root (/app, /workspace): containment_boundary
-            # falls back to root-scoped there, so any "beside the project"
-            # default is guaranteed outside it. No default to offer; ask
-            # outright instead of proposing one resolve_contained_path will
-            # always reject.
+        clone_default = default_sibling_dest(target, project_name, component.lower())
+        if clone_default is None:
+            # Top-level project root (/app, /workspace): no default to offer,
+            # so ask outright (see default_sibling_dest).
             dest_input = typer.prompt(f"Where should the {component} project be cloned?")
         else:
-            clone_default = target.parent / f"{project_name}-{component.lower()}"
             clone_here = typer.confirm(f"Clone into {clone_default}?", default=True)
             dest_input = (
                 str(clone_default)
@@ -591,7 +588,7 @@ def init_cmd(
         typer.Option(
             "--name",
             "-n",
-            help="Project name (defaults to current directory name).",
+            help="Project name (defaults to the template's name, or the current directory name without a template).",
         ),
     ] = None,
     list_templates_flag: Annotated[
@@ -683,12 +680,21 @@ def init_cmd(
             )
             raise typer.Exit(1)
 
+    if template and not name:
+        # A template keeps its own name unless --name is passed, so report
+        # that name rather than the directory's (#676).
+        try:
+            project_name = template_project_name(template)
+        except FileNotFoundError as exc:
+            error(str(exc))
+            raise typer.Exit(1)
+
     header(f"Initializing tycoon project: {project_name}")
 
     if template:
         parameters = _parse_param_pairs(param or [])
         try:
-            scaffold_from_template(target, template, parameters=parameters)
+            scaffold_from_template(target, template, parameters=parameters, project_name=name)
         except FileNotFoundError as exc:
             error(str(exc))
             raise typer.Exit(1)

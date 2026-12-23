@@ -33,10 +33,12 @@ your warehouse:
 ```yaml
 - name: mart_orders
   source: warehouse.main.mart_orders
+  description: One row per order.   # from the dbt model's description
   primary_key:
     - id
   fields:
     - name: id
+      description: Order identifier.   # from the dbt column's description
       expression:
         dialects:
           - dialect: ANSI_SQL
@@ -62,6 +64,11 @@ your warehouse:
             expression: total_amount
                                 # No `dimension:` → measure-eligible
 ```
+
+Dataset and field `description` values come from the dbt manifest when the
+model or column has one. Regenerating a file that still has the sentinel
+line replaces any descriptions you wrote by hand, so document the model in
+dbt instead, or remove the sentinel line to keep the file as you edited it.
 
 ## What you fill in
 
@@ -145,9 +152,12 @@ transform:
 ```
 
 `tycoon data transform run` and `tycoon data transform build` will
-re-emit the OSI file after a successful dbt run. Failures never
-bubble into the dbt command's success path. Default is off — opt in
-when you're confident the Conservative scaffold matches your project.
+re-emit the OSI file after a successful dbt run. A scaffold that fails
+on a DuckDB, file or value error prints the cause on stderr as
+`WARN OSI auto-scaffold failed: <cause>` and keeps dbt's exit code; any
+other error stops the command. If the warehouse can't be opened or read,
+an existing `osi.yaml` is left as it was. Default is off: opt in when
+you're confident the Conservative scaffold matches your project.
 
 ## Validating before you ship
 

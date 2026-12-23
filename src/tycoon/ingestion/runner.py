@@ -20,6 +20,7 @@ from typing import Any
 import dlt
 
 from tycoon.config import is_motherduck, redact_secrets
+from tycoon.core.errors import IngestionError
 from tycoon.core.events import RunCompleted, RunFailed, RunStarted
 from tycoon.ingestion import pipeline_state
 from tycoon.ingestion.catalog import CATALOG
@@ -57,10 +58,6 @@ def _check_unexpanded_env_vars(source_config: SourceConfig) -> list[tuple[str, s
             if match is not None:
                 out.append((f"resources[{i}].{field}", match.group()))
     return out
-
-
-class IngestionError(RuntimeError):
-    """Raised by the runner with a user-friendly message already set."""
 
 
 def _classify_error(exc: Exception, source_type: str) -> IngestionError:
@@ -607,14 +604,14 @@ def _project_dlt_state(name: str, schema_name: str, raw_target: str) -> Iterator
         return
     root = config.root
     pipeline_name, dataset_name = pipeline_state.pipeline_identity(name, schema_name)
-    if is_motherduck(raw_target):
-        plan = pipeline_state.plan_motherduck_carry_over(
-            pipeline_name,
-            pipeline_state.project_pipelines_dir(root),
-            pipeline_state.shared_pipelines_dir(),
-        )
-    else:
-        try:
+    try:
+        if is_motherduck(raw_target):
+            plan = pipeline_state.plan_motherduck_carry_over(
+                pipeline_name,
+                pipeline_state.project_pipelines_dir(root),
+                pipeline_state.shared_pipelines_dir(),
+            )
+        else:
             plan = pipeline_state.plan_carry_over(
                 pipeline_name,
                 dataset_name,
@@ -622,8 +619,8 @@ def _project_dlt_state(name: str, schema_name: str, raw_target: str) -> Iterator
                 pipeline_state.project_pipelines_dir(root),
                 pipeline_state.shared_pipelines_dir(),
             )
-        except pipeline_state.StateCarryOverError as exc:
-            raise IngestionError(str(exc)) from exc
+    except pipeline_state.StateCarryOverError as exc:
+        raise IngestionError(str(exc)) from exc
     write_error = pipeline_state.project_pipelines_write_error(root)
     if write_error is not None:
         warn(

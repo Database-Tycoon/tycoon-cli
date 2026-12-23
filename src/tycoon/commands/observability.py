@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import typer
 
-from tycoon.config import config
+from tycoon.commands.context import project_config
 from tycoon.utils.console import error, info, next_steps, success, warn
 
 app = typer.Typer(help="Tycoon's observability metadata as first-class data.")
@@ -21,6 +21,7 @@ app = typer.Typer(help="Tycoon's observability metadata as first-class data.")
 
 @app.command(name="scaffold")
 def observability_scaffold(
+    ctx: typer.Context,
     no_attach: bool = typer.Option(
         False,
         "--no-attach",
@@ -57,6 +58,7 @@ def observability_scaffold(
         scaffold_observability_models,
     )
 
+    config = project_config(ctx)
     project = config.project
     if project is None:
         error("No tycoon.yml found. Run [bold]tycoon init[/bold] first.")

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from tycoon import notify
 from tycoon.cli import app
@@ -135,6 +140,78 @@ class TestNotifyCommand:
         with patch("tycoon.notify.send", return_value=False):
             result = cli_runner.invoke(app, ["notify", "error", "broke"])
         assert result.exit_code == 1
+
+
+@pytest.fixture
+def webhook_server():
+    """A real localhost HTTP server that records the JSON bodies POSTed to it."""
+    received: list[dict] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            received.append(json.loads(self.rfile.read(length)))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/hook", received
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+class TestNotifyLabelFromProject:
+    def _project(self, tmp_path, monkeypatch, yml: str):
+        (tmp_path / "tycoon.yml").write_text(yml)
+        monkeypatch.chdir(tmp_path)
+
+    def test_label_falls_back_to_notify_label(self, cli_runner, tmp_path, monkeypatch, webhook_server):
+        url, received = webhook_server
+        self._project(
+            tmp_path, monkeypatch, "name: t\nversion: 0.1.0\nschema_version: 2\nnotify:\n  label: acme-prod\n"
+        )
+        monkeypatch.setenv(notify.WEBHOOK_ENV_VAR, url)
+        result = cli_runner.invoke(app, ["notify", "info", "hello"])
+        assert result.exit_code == 0, result.output
+        assert received[0]["label"] == "acme-prod"
+
+    def test_label_flag_wins_over_project(self, cli_runner, tmp_path, monkeypatch, webhook_server):
+        url, received = webhook_server
+        self._project(tmp_path, monkeypatch, "name: t\nversion: 0.1.0\nnotify:\n  label: acme-prod\n")
+        monkeypatch.setenv(notify.WEBHOOK_ENV_VAR, url)
+        result = cli_runner.invoke(app, ["notify", "info", "hello", "--label", "override"])
+        assert result.exit_code == 0, result.output
+        assert received[0]["label"] == "override"
+
+    def test_older_project_without_schema_version_still_labels(self, cli_runner, tmp_path, monkeypatch, webhook_server):
+        """A tycoon.yml written before schema_version existed keeps working."""
+        url, received = webhook_server
+        self._project(
+            tmp_path,
+            monkeypatch,
+            "name: t\nversion: 0.1.0\ndatabase:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\n"
+            "sources: {}\nnotify:\n  label: legacy\n",
+        )
+        monkeypatch.setenv(notify.WEBHOOK_ENV_VAR, url)
+        result = cli_runner.invoke(app, ["notify", "info", "hello"])
+        assert result.exit_code == 0, result.output
+        assert received[0]["label"] == "legacy"
+
+    def test_no_project_sends_without_label(self, cli_runner, tmp_path, monkeypatch, webhook_server):
+        url, received = webhook_server
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv(notify.WEBHOOK_ENV_VAR, url)
+        result = cli_runner.invoke(app, ["notify", "info", "hello"])
+        assert result.exit_code == 0, result.output
+        assert "label" not in received[0]
 
 
 # ---------------------------------------------------------------------------

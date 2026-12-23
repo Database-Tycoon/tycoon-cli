@@ -110,15 +110,6 @@ def _make_bigquery_dbt_project(
     )
 
 
-def _reload_config(monkeypatch, project_root: Path) -> None:
-    """Rebind the module-level `config` singletons so commands see the new project."""
-    from tycoon.commands import register as register_mod
-    from tycoon.config import TycoonConfig
-
-    cfg = TycoonConfig(project_root=project_root)
-    monkeypatch.setattr(register_mod, "config", cfg)
-
-
 class TestRegisterDbt:
     def test_register_dbt_by_local_path(self, cli_runner, tmp_path, monkeypatch):
         project = tmp_path / "proj"
@@ -127,7 +118,6 @@ class TestRegisterDbt:
         _make_dbt_project(dbt_dir, "proj", str(project / "data" / "warehouse.duckdb"))
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(app, ["register", "dbt", str(dbt_dir)], input="\n")
         assert result.exit_code == 0, result.stdout
 
@@ -140,7 +130,6 @@ class TestRegisterDbt:
         project = tmp_path / "proj"
         _scaffold_tycoon_project(project, "proj")
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(app, ["register", "dbt", "/nowhere/does/not/exist"])
         assert result.exit_code != 0
 
@@ -150,7 +139,6 @@ class TestRegisterDbt:
         empty = tmp_path / "not-a-dbt"
         empty.mkdir()
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(app, ["register", "dbt", str(empty)])
         assert result.exit_code != 0
 
@@ -165,7 +153,6 @@ class TestRegisterDbt:
         _make_dbt_project(dbt_dir, "proj", str(project / "data" / "warehouse.duckdb"))
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
 
         # "n" = don't overwrite
         result = cli_runner.invoke(app, ["register", "dbt", str(dbt_dir)], input="n\n")
@@ -183,7 +170,6 @@ class TestRegisterDbt:
         _make_dbt_project(dbt_dir, "proj", str(divergent))
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
 
         # First prompt: overwrite? (no existing → no prompt). Warehouse prompt: yes.
         result = cli_runner.invoke(app, ["register", "dbt", str(dbt_dir)], input="y\n")
@@ -219,7 +205,6 @@ class TestRegisterDbt:
         )
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(
             app,
             [
@@ -258,7 +243,6 @@ class TestRegisterDbt:
         _make_dbt_project(dbt_dir, "proj", str(project / "data" / "warehouse.duckdb"))
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         # "y" overwrites the existing dbt_project_dir prompt (none here, so just newline)
         result = cli_runner.invoke(app, ["register", "dbt", str(dbt_dir)], input="\n")
         assert result.exit_code == 0, result.stdout
@@ -274,7 +258,6 @@ class TestRegisterDbt:
         _make_dbt_project(dbt_dir, "proj", str(project / "data" / "warehouse.duckdb"))
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(
             app,
             [
@@ -296,7 +279,6 @@ class TestRegisterDbt:
         _make_dbt_project(dbt_dir, "proj", "md:theirs")
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
 
         result = cli_runner.invoke(app, ["register", "dbt", str(dbt_dir)], input="y\n")
         assert result.exit_code == 0, result.stdout
@@ -311,12 +293,29 @@ class TestRegisterDbtCreate:
     in one shot, the recovery path for users who picked Skip on the dbt
     prompt during `tycoon init`."""
 
+    def test_create_reports_dbt_name_and_preserves_tycoon_name(self, cli_runner, tmp_path, monkeypatch):
+        project = tmp_path / "proj"
+        yml = _scaffold_tycoon_project(project, "My Project")
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", "dbt", "--create"])
+
+        assert result.exit_code == 0, result.stdout
+        out = " ".join(result.stdout.split())
+        assert "Using 'My_Project' as the dbt project name" in out
+        assert "Your Tycoon project name stays 'My Project'." in out
+        assert yaml.safe_load(yml.read_text())["name"] == "My Project"
+        dbt_dir = tmp_path / "My Project-dbt"
+        dbt_project = yaml.safe_load((dbt_dir / "dbt_project.yml").read_text())
+        assert dbt_project["name"] == "My_Project"
+        assert dbt_project["profile"] == "My_Project"
+        assert "My_Project" in yaml.safe_load((dbt_dir / "profiles.yml").read_text())
+
     def test_create_bootstraps_at_default_sibling_path(self, cli_runner, tmp_path, monkeypatch):
         project = tmp_path / "proj"
         yml = _scaffold_tycoon_project(project, "proj")
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(app, ["register", "dbt", "--create"])
         assert result.exit_code == 0, result.stdout
 
@@ -337,7 +336,6 @@ class TestRegisterDbtCreate:
         custom = tmp_path / "custom-dbt-location"
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(app, ["register", "dbt", "--create", str(custom)])
         assert result.exit_code == 0, result.stdout
         assert (custom / "dbt_project.yml").exists()
@@ -350,7 +348,6 @@ class TestRegisterDbtCreate:
         _make_dbt_project(existing, "proj", str(project / "data" / "warehouse.duckdb"))
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(app, ["register", "dbt", "--create"])
 
         assert result.exit_code != 0
@@ -368,7 +365,6 @@ class TestRegisterDbtCreate:
         (project / "tycoon.yml").write_text(yaml.dump(yml_data))
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(app, ["register", "dbt", "--create"])
         assert result.exit_code == 0, result.stdout
 
@@ -387,7 +383,6 @@ class TestRegisterDbtCreate:
         (project / "tycoon.yml").write_text(yaml.dump(yml_data))
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(app, ["register", "dbt", "--create"])
         assert result.exit_code != 0
         # No sibling dbt project should have been written
@@ -397,9 +392,56 @@ class TestRegisterDbtCreate:
         project = tmp_path / "proj"
         _scaffold_tycoon_project(project, "proj")
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(app, ["register", "dbt"])
         assert result.exit_code != 0
+
+    def test_register_dbt_in_project_from_older_release(self, cli_runner, tmp_path, monkeypatch):
+        """A tycoon.yml written before schema_version and `stack` existed still registers."""
+        project = tmp_path / "legacy"
+        project.mkdir()
+        (project / "data").mkdir()
+        (project / "pyproject.toml").write_text('[project]\nname = "legacy"\n')
+        yml = project / "tycoon.yml"
+        yml.write_text(
+            "name: legacy\n"
+            "version: 0.1.0\n"
+            "database:\n"
+            "  raw: data/raw.duckdb\n"
+            "  warehouse: data/warehouse.duckdb\n"
+            "sources: {}\n"
+            "custom_note: keep me\n"
+        )
+        dbt_dir = tmp_path / "legacy-dbt"
+        _make_dbt_project(dbt_dir, "legacy", str(project / "data" / "warehouse.duckdb"))
+
+        monkeypatch.chdir(project)
+        result = cli_runner.invoke(app, ["register", "dbt", str(dbt_dir)], input="\n")
+        assert result.exit_code == 0, result.stdout
+
+        data = yaml.safe_load(yml.read_text())
+        assert data["dbt_project_dir"] == os.path.relpath(dbt_dir, project)
+        assert data["stack"]["transformation"] == "dbt"
+        assert data["database"]["warehouse"] == "data/warehouse.duckdb"
+        assert data["custom_note"] == "keep me"
+
+
+class TestRegisterWithoutProject:
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["register", "dbt", "somewhere"],
+            ["register", "warehouse", "--type", "local", "--path", "x.duckdb", "--no-prompt"],
+            ["register", "rill", "somewhere"],
+        ],
+        ids=["dbt", "warehouse", "rill"],
+    )
+    def test_exits_without_creating_tycoon_yml(self, cli_runner, tmp_path, monkeypatch, args):
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "bare"\n')
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, args)
+        assert result.exit_code == 1
+        assert "No tycoon.yml found" in result.output
+        assert not (tmp_path / "tycoon.yml").exists()
 
 
 class TestRegisterDbtExternalE2E:
@@ -458,7 +500,6 @@ class TestRegisterDbtExternalE2E:
         project = tmp_path / "proj"
         _scaffold_tycoon_project(project, "proj")
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
 
         result = cli_runner.invoke(
             app,
@@ -711,7 +752,6 @@ class TestRegisterDbtCloudAlignment:
         _make_snowflake_dbt_project(dbt_dir, "proj", account="acme-us-east-1")
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
 
         result = cli_runner.invoke(app, ["register", "dbt", str(dbt_dir)], input="y\n")
         assert result.exit_code == 0, result.stdout
@@ -729,7 +769,6 @@ class TestRegisterDbtCloudAlignment:
         _make_bigquery_dbt_project(dbt_dir, "proj", gcp_project="my-gcp-proj")
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
 
         result = cli_runner.invoke(app, ["register", "dbt", str(dbt_dir)], input="y\n")
         assert result.exit_code == 0, result.stdout
@@ -751,7 +790,6 @@ class TestRegisterDbtCloudAlignment:
         _make_snowflake_dbt_project(dbt_dir, "proj", account="acme-us-east-1")
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
 
         result = cli_runner.invoke(app, ["register", "dbt", str(dbt_dir)])
         assert result.exit_code == 0, result.stdout
@@ -772,7 +810,6 @@ class TestRegisterDbtCloudAlignment:
         _make_snowflake_dbt_project(dbt_dir, "proj", account="acme-us-east-1")
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
 
         result = cli_runner.invoke(app, ["register", "dbt", str(dbt_dir)], input="y\n")
         assert result.exit_code == 0, result.stdout
@@ -785,7 +822,6 @@ class TestRegisterWarehouse:
         project = tmp_path / "proj"
         yml = _scaffold_tycoon_project(project, "proj")
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
 
         # Inputs: overwrite=y, choice=local, path=data/elsewhere.duckdb
         result = cli_runner.invoke(
@@ -803,7 +839,6 @@ class TestRegisterWarehouse:
         project = tmp_path / "proj"
         yml = _scaffold_tycoon_project(project, "proj")
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
         monkeypatch.delenv("motherduck_token", raising=False)
 
@@ -830,7 +865,6 @@ class TestRegisterWarehouse:
         yml.write_text(yaml.dump(data))
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(
             app,
             [
@@ -856,7 +890,6 @@ class TestRegisterWarehouse:
         yml.write_text(yaml.dump(data))
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(
             app,
             [
@@ -878,7 +911,6 @@ class TestRegisterWarehouse:
         project = tmp_path / "proj"
         _scaffold_tycoon_project(project, "proj")
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(app, ["register", "warehouse", "--no-prompt"])
         assert result.exit_code != 0
 
@@ -889,7 +921,6 @@ class TestRegisterWarehouse:
         data["database"]["warehouse"] = ""
         yml.write_text(yaml.dump(data))
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(
             app,
             ["register", "warehouse", "--type", "motherduck", "--no-prompt"],
@@ -905,7 +936,6 @@ class TestRegisterWarehouse:
         data["database"]["warehouse"] = "data/old.duckdb"
         yml.write_text(yaml.dump(data))
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(
             app,
             [
@@ -927,7 +957,6 @@ class TestRegisterWarehouse:
         project = tmp_path / "proj"
         _scaffold_tycoon_project(project, "proj")
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(
             app,
             ["register", "warehouse", "--type", "snowflake", "--no-prompt"],
@@ -941,7 +970,6 @@ class TestRegisterWarehouse:
         data["database"]["warehouse"] = "data/old.duckdb"
         yml.write_text(yaml.dump(data))
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
 
         # Answer 'n' to overwrite — no change.
         result = cli_runner.invoke(app, ["register", "warehouse"], input="n\n")
@@ -1004,7 +1032,6 @@ class TestRegisterRill:
         (rill_dir / "rill.yaml").write_text("compiler: rillv1\n")
 
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(app, ["register", "rill", str(rill_dir)])
         assert result.exit_code == 0, result.stdout
 
@@ -1019,7 +1046,6 @@ class TestRegisterRill:
         empty = tmp_path / "not-a-rill"
         empty.mkdir()
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         result = cli_runner.invoke(app, ["register", "rill", str(empty)])
         assert result.exit_code != 0
 
@@ -1045,7 +1071,6 @@ class TestRegisterKeepsComments:
         yml = _scaffold_tycoon_project(project, "proj")
         yml.write_text(_COMMENTED_YML)
         monkeypatch.chdir(project)
-        _reload_config(monkeypatch, project)
         return yml
 
     def _assert_comments_kept(self, text: str) -> None:
@@ -1081,3 +1106,138 @@ class TestRegisterKeepsComments:
         data = yaml.safe_load(text)
         assert data["stack"]["transformation"] == "dbt"
         assert "dbt_project_dir" in data
+
+
+class TestRegisterPathContainment:
+    """gh-336: a path outside the project's parent never reaches tycoon.yml."""
+
+    @pytest.mark.parametrize(
+        ("command", "marker"),
+        [("dbt", "dbt_project.yml"), ("rill", "rill.yaml")],
+    )
+    def test_outside_path_is_rejected_and_nothing_written(self, tmp_path, monkeypatch, cli_runner, command, marker):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        outside = tmp_path / "outside[/bold]"
+        outside.mkdir(parents=True)
+        (outside / marker).write_text("name: x\n")
+        before = yml.read_text()
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", command, str(outside)])
+
+        assert result.exit_code == 1
+        output = " ".join(result.output.split())
+        assert "".join(str(outside.resolve()).split()) in "".join(result.output.split())
+        assert "outside the project's parent directory" in output
+        assert "Move the project inside that directory" in output
+        assert yml.read_text() == before
+
+    def test_create_outside_scaffolds_nothing(self, tmp_path, monkeypatch, cli_runner):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        outside = tmp_path / "outside-dbt"
+        before = yml.read_text()
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", "dbt", "--create", str(outside)])
+
+        assert result.exit_code == 1
+        assert not outside.exists()
+        assert "Choose a location inside that directory" in " ".join(result.output.split())
+        assert yml.read_text() == before
+
+    @pytest.mark.parametrize("command", ["dbt", "rill"])
+    def test_outside_clone_destination_is_rejected_before_cloning(self, tmp_path, monkeypatch, cli_runner, command):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        before = yml.read_text()
+        clones: list = []
+        monkeypatch.setattr("tycoon.commands.register._clone_repo", lambda *args: clones.append(args))
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(
+            app,
+            ["register", command, "https://example.com/repo.git"],
+            input=f"n\n{tmp_path / 'outside'}\n",
+        )
+
+        assert result.exit_code == 1
+        assert clones == []
+        assert "Choose a location inside that directory" in " ".join(result.output.split())
+        assert yml.read_text() == before
+
+    @pytest.fixture
+    def top_level_root(self, monkeypatch):
+        """Treat the project as if it sat at /workspace: its boundary is itself."""
+        monkeypatch.setattr("tycoon.config.containment_boundary", lambda root: root.resolve())
+
+    @pytest.mark.parametrize("command", ["dbt", "rill"])
+    def test_top_level_root_asks_for_a_clone_destination(
+        self, tmp_path, monkeypatch, cli_runner, command, top_level_root
+    ):
+        project = tmp_path / "proj"
+        _scaffold_tycoon_project(project)
+        clones: list = []
+        monkeypatch.setattr("tycoon.commands.register._clone_repo", lambda src, dest: clones.append(dest) or False)
+        monkeypatch.chdir(project)
+        chosen = project / "vendor" / command
+
+        result = cli_runner.invoke(app, ["register", command, "https://example.com/repo.git"], input=f"{chosen}\n")
+
+        assert "Clone into" not in result.output
+        assert clones == [chosen.resolve()]
+
+    def test_top_level_root_create_needs_a_location(self, tmp_path, monkeypatch, cli_runner, top_level_root):
+        project = tmp_path / "proj"
+        yml = _scaffold_tycoon_project(project)
+        before = yml.read_text()
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", "dbt", "--create"])
+
+        assert result.exit_code == 1
+        assert "tycoon register dbt --create <path>" in " ".join(result.output.split())
+        assert not (project / "proj-dbt").exists()
+        assert yml.read_text() == before
+
+    @pytest.mark.parametrize(("command", "marker"), [("dbt", "dbt_project.yml"), ("rill", "rill.yaml")])
+    def test_accepted_default_clone_destination_is_registered(self, tmp_path, monkeypatch, cli_runner, command, marker):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        clones: list = []
+
+        def fake_clone(url, dest):
+            clones.append(dest)
+            dest.mkdir(parents=True)
+            (dest / marker).write_text("name: x\n")
+            return True
+
+        monkeypatch.setattr("tycoon.commands.register._clone_repo", fake_clone)
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", command, "https://example.com/repo.git"], input="y\n")
+
+        assert result.exit_code == 0, result.output
+        assert clones == [(tmp_path / "area" / f"proj-{command}").resolve()]
+        assert f"proj-{command}" in yml.read_text()
+
+    @pytest.mark.parametrize(
+        ("command", "field", "marker"),
+        [("dbt", "dbt_project_dir", "dbt_project.yml"), ("rill", "rill_dir", "rill.yaml")],
+    )
+    def test_default_clone_symlink_stores_resolved_destination(
+        self, tmp_path, monkeypatch, cli_runner, command, field, marker
+    ):
+        project = tmp_path / "area" / "proj"
+        yml = _scaffold_tycoon_project(project)
+        destination = project.parent / f"actual-{command}"
+        destination.mkdir()
+        (destination / marker).write_text("name: x\n")
+        (project.parent / f"proj-{command}").symlink_to(destination, target_is_directory=True)
+        monkeypatch.chdir(project)
+
+        result = cli_runner.invoke(app, ["register", command, "https://example.com/repo.git"], input="y\n")
+
+        assert result.exit_code == 0, result.output
+        assert Path(yaml.safe_load(yml.read_text())[field]) == Path("..") / f"actual-{command}"

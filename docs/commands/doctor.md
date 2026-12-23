@@ -84,18 +84,28 @@ For a project that ingests with dlt, reports where each source's dlt state lives
 
 Purely informational: doesn't affect doctor's overall pass/fail.
 
-### 8. Layer coverage (v0.1.7)
+### 8. dbt profile warehouse directory
 
-When `stack.transformation = dbt` and a compiled dbt manifest exists, doctor verifies that every registered source in `tycoon.yml` has at least one staging model:
+When `stack.transformation = dbt` and the active dbt profile target is a local DuckDB file, doctor checks that the file's directory exists. DuckDB doesn't create it, so on a fresh clone where `data/` is git-ignored, dbt can't open the file.
 
-- `OK Layer coverage: every source (N) has at least one staging model.` — every dlt source has a `stg_*<source>*` model in the manifest.
-- `WARN Layer coverage: no staging model found for source(s): X, Y. Scaffold with tycoon data analyze <source>...` — at least one source is uncovered.
+- `WARN Warehouse directory: <dir> does not exist, so dbt can't open <file>. tycoon data transform run creates it; or run mkdir -p <dir>.` A relative `path` is resolved against the dbt project directory, where dbt runs.
+
+No row for MotherDuck (`md:`), in-memory (`:memory:`), URL, unrendered Jinja, or non-DuckDB targets, or a target with no `path`. Doctor never creates the directory.
+
+### 9. Layer coverage (v0.1.7)
+
+When `stack.transformation = dbt` and a compiled dbt manifest exists, doctor checks which registered sources in `tycoon.yml` have a staging model.
+
+Doctor follows each staging model's direct source dependencies in the manifest and matches a registered source by its dbt `source_name` or `schema`, ignoring case. For example, the `csv-import` model `stg_widgets` reads `source('files', 'files')`, so it covers `files`, and a staging model reading a dbt source whose `schema` matches a registered source's `schema` covers that source even when the dbt source has a different name. If a staging model has no resolved dbt source dependencies, doctor falls back to checking whether its name contains the registered source name, ignoring case.
+
+- `OK Layer coverage: every source (N) has at least one staging model.` All registered sources are covered.
+- `WARN Layer coverage: no staging model found for source(s): X, Y. Scaffold with tycoon data analyze <source>...` At least one source is uncovered.
 
 Silently skipped when `transformation: none` or when the manifest hasn't been compiled yet (the dbt-project and observability rows already nudge the user to compile).
 
 See [layered architecture](../recipes/layered-architecture.md) for the underlying classification rules.
 
-### 9. Observability
+### 10. Observability
 
 Reports the state of `.tycoon/metadata.duckdb`:
 

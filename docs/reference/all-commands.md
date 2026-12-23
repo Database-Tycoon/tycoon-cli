@@ -228,6 +228,18 @@ Options:
   --port INTEGER           Port for dbt docs serve (default: 8081)
 ```
 
+### [`tycoon data transform freshness`](../commands/data/transform.md#freshness-check-how-recently-sources-were-loaded)
+
+```
+tycoon data transform freshness [OPTIONS]
+
+Options:
+  -t, --target TEXT
+  --profile TEXT
+  --profiles-dir PATH
+  -s, --select TEXT        dbt source selection (e.g. 'source:raw')
+```
+
 ### [`tycoon data sync`](../commands/data/sync.md)
 
 ```
@@ -363,11 +375,15 @@ Starts the Rill dashboards (port 9009) and the Quack warehouse server
 ### [`tycoon stop`](../commands/start.md#tycoon-stop)
 
 ```
-tycoon stop [SERVICES]...
+tycoon stop [OPTIONS] [SERVICES]...
 
 Arguments:
   [SERVICES]...            Specific server(s) to stop. Defaults to all
                            (rill, quack).
+
+Options:
+  --force                  With no PID file, also stop whatever is listening
+                           on the servers' ports.
 ```
 
 ### [`tycoon city`](../commands/city.md)

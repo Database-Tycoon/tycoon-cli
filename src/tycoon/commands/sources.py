@@ -11,6 +11,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from tycoon.config import TycoonConfig, load_config, redact_secrets
+from tycoon.destinations import build_destination
 from tycoon.ingestion.catalog import CATALOG, CatalogEntry
 from tycoon.project import ResourceConfig, SourceConfig, load_project, save_project
 from tycoon.utils.console import console, error, header, info, next_steps, success, warn
@@ -909,20 +910,16 @@ def _maybe_auto_scaffold(source_name: str, source_config: SourceConfig, *, cfg: 
     if _source_already_referenced(dbt_dir, source_name):
         return  # User already has staging models referencing this source.
 
-    if cfg.raw_is_motherduck:
-        info(
-            f"No staging models exist for {source_name}; skipping the auto-scaffold, which reads a local raw "
-            "file and database.raw is MotherDuck."
-        )
-        return
-
     staging_dir = dbt_dir / "models" / "staging" / source_name
-    info(f"No staging models exist for {source_name} — auto-scaffolding...")
+    info(
+        f"No staging models exist for {source_name}, so tycoon is generating them. "
+        "To skip this, pass `--no-scaffold`, or set `transform.auto_scaffold: false` in tycoon.yml."
+    )
     try:
         from tycoon.scaffolding.dbt_generator import generate_staging_models
 
         result = generate_staging_models(
-            raw_db_path=cfg.raw_db,
+            raw_db_path=build_destination(cfg.raw_target),
             schema_name=source_config.schema_name,
             source_name=source_name,
             output_dir=staging_dir,

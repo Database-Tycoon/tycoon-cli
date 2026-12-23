@@ -18,7 +18,7 @@ By default, `tycoon start` boots both services:
 | Service | Port | Started when |
 |---|---|---|
 | Rill | 9009 | the `rill` binary is on `$PATH` |
-| Quack | 9494 | the DuckDB **Quack** extension is available (`core_nightly`) |
+| Quack | 9494 | the DuckDB **Quack** extension loads (`core_nightly`) and the warehouse is a local file that exists |
 
 Each service runs as a managed subprocess. PIDs are tracked under `.tycoon/run/` so `tycoon stop` finds them.
 
@@ -30,7 +30,9 @@ There's nothing new to learn — it folds into the commands you already run:
 
 - A per-project access token is generated once into `.tycoon/secrets.yml` (gitignored).
 - [`tycoon data query`](data/query.md) attaches over Quack automatically when the server is up, and falls back to opening the file directly when it isn't.
-- It's skipped silently on machines where the extension can't load (it currently ships only in DuckDB's `core_nightly`).
+- It's skipped with a one-line note on machines where the extension can't load (it currently ships only in DuckDB's `core_nightly`).
+- It runs on the same Python and `duckdb` package as tycoon, so it needs no `duckdb` CLI. A Quack client can only talk to a server from the same DuckDB version.
+- It's skipped with a one-line note when the warehouse is on MotherDuck, or when the warehouse file doesn't exist yet. If the server fails to start, `tycoon start` says why, keeps the other services running, and leaves the server's output in `.tycoon/run/quack.log`.
 
 > **Note:** Quack holds the warehouse file while it's serving. Running a separate writer against the same file — e.g. a standalone `tycoon data transform run` (dbt) in another terminal — will conflict. Stop the stack (`tycoon stop`) before bulk dbt writes. Coordinating dbt automatically is a planned follow-up.
 
@@ -51,13 +53,19 @@ tycoon stop [SERVICES]...
 
 Arguments:
   SERVICES...       Specific server(s) to stop. Defaults to all (rill, quack).
+
+Options:
+  --force           With no PID file, also stop whatever is listening on the servers' ports.
 ```
 
-Sends SIGTERM to every tracked PID and waits for clean shutdown. If the PID file is missing, it falls back to finding the processes by port.
+Sends SIGTERM to every PID that `tycoon start` recorded in `.tycoon/run/pids.json` and waits for clean shutdown. Naming a service stops only that one; the other entries stay in the file, so a later `tycoon stop` still finds them.
+
+Without that file, tycoon can't tell its own servers from another project's Rill or an unrelated program on port 9009 or 9494. It lists what is listening on those ports, stops nothing, and exits 1. Rerun with `--force` to stop them. If tycoon can't check the ports at all, for example because `lsof` is not installed, it stops nothing and exits 1, with or without `--force`.
 
 ```bash
 tycoon stop                  # all services
 tycoon stop rill             # one service
+tycoon stop --force          # no PID file: stop whatever listens on 9009 and 9494
 ```
 
 ## Service detection

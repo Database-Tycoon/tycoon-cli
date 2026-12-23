@@ -14,6 +14,7 @@ from rich.panel import Panel
 from tycoon.config import config
 from tycoon.constants import MAX_PYTHON_EXCLUSIVE as _MAX_PYTHON_EXCLUSIVE
 from tycoon.constants import MIN_PYTHON as _MIN_PYTHON
+from tycoon.dbt_profiles import local_duckdb_file, resolve_profile
 from tycoon.motherduck import TOKEN_ENV, has_motherduck_token
 from tycoon.project import BITool, IngestionTool, TransformationTool, WarehouseType
 from tycoon.utils.console import error, header, info, success, warn
@@ -450,6 +451,40 @@ def _check_dbt_profile() -> None:
     except Exception as exc:  # defensive: bad YAML shouldn't kill doctor
         warn(f"dbt profile check raised unexpectedly: {exc}")
 
+    try:
+        _check_warehouse_directory(project)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        RuntimeError,
+    ) as exc:  # unreadable or oddly shaped profiles.yml, unknown ~user
+        warn(f"Warehouse directory check could not run: {escape(str(exc))}")
+
+
+def _check_warehouse_directory(project) -> None:
+    """Warn when the directory of the profile target's local DuckDB file is missing.
+
+    DuckDB does not create it, so dbt fails to open the file on a fresh clone.
+    """
+    resolved = resolve_profile(
+        project_root=config.root,
+        dbt_project_dir=config.dbt_project_dir,
+        project_dbt_profiles_dir=project.dbt_profiles_dir,
+        project_dbt_profile=project.dbt_profile,
+        project_dbt_target=project.dbt_target,
+    )
+    if resolved is None:
+        return
+    db_file = local_duckdb_file(resolved.raw_target, config.dbt_project_dir)
+    if db_file is None or db_file.parent.exists():
+        return
+    directory = escape(os.path.normpath(db_file.parent))
+    warn(
+        f"Warehouse directory: {directory} does not exist, so dbt can't open "
+        f"{escape(db_file.name)}. `tycoon data transform run` creates it; or run mkdir -p {directory}."
+    )
+
 
 def _check_osi() -> None:
     """Validate generated OSI YAML if present. Skips silently when absent."""
@@ -470,7 +505,7 @@ def _check_osi() -> None:
 def _check_layer_coverage() -> None:
     """Every registered source should have at least one staging model.
 
-    Non-fatal: emits ``info`` for healthy projects and ``warn`` listing
+    Non-fatal: emits ``success`` for healthy projects and ``warn`` listing
     any uncovered sources. Skips silently when ``transformation: none``
     or when the dbt manifest hasn't been compiled yet (the user gets a
     clearer signal from the dbt-project / observability checks).
@@ -483,13 +518,7 @@ def _check_layer_coverage() -> None:
     if not project.sources:
         return
 
-    from tycoon.layers import (
-        Layer,
-        classify_dbt_models,
-        classify_dlt_sources,
-        filter_by_layer,
-        load_manifest,
-    )
+    from tycoon.layers import load_manifest, sources_without_staging
 
     manifest = load_manifest(config.dbt_project_dir)
     if manifest is None:
@@ -497,20 +526,9 @@ def _check_layer_coverage() -> None:
         # already nudge the user toward `tycoon data transform run`.
         return
 
-    sources = classify_dlt_sources(project.sources)
-    staging_models = filter_by_layer(classify_dbt_models(manifest), Layer.STAGING)
-    staging_names = {m.name.lower() for m in staging_models}
-
-    uncovered: list[str] = []
-    for src in sources:
-        # The convention is one or more `stg_<source>__<table>` models per
-        # registered source. Treat any `stg_*<source>*` match as coverage.
-        token = src.name.lower()
-        if not any(token in name for name in staging_names):
-            uncovered.append(src.name)
-
+    uncovered = sources_without_staging(project.sources, manifest)
     if not uncovered:
-        success(f"Layer coverage: every source ({len(sources)}) has at least one staging model.")
+        success(f"Layer coverage: every source ({len(project.sources)}) has at least one staging model.")
         return
 
     warn(
@@ -578,8 +596,8 @@ def _check_schedules() -> None:
 
     try:
         names = sched.list_schedules()
-    except Exception:
-        info("Schedules: could not enumerate (unsupported platform).")
+    except OSError as exc:
+        warn(f"Schedules: could not enumerate ({type(exc).__name__}: {escape(str(exc))}).")
         return
     if not names:
         info("Schedules: none installed.")

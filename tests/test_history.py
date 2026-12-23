@@ -36,8 +36,7 @@ def _seed_metadata(
 ) -> Path:
     """Seed .tycoon/metadata.duckdb with rows in the OLD observability schema.
 
-    Used only by TestStatusRunsColumn, which still reads ``dlt_runs`` via
-    ``_query_run_counts()``. All history tests use ``_seed_events()`` instead.
+    Used only by TestStatusRunsColumn. All history tests use ``_seed_events()`` instead.
     """
     from tycoon.observability import ensure_schema, metadata_db_path
 
@@ -142,6 +141,54 @@ class TestHistoryList:
         assert "dbt" in result.stdout
         assert "build" in result.stdout
         assert "inv-abcd" in result.stdout
+        assert "12 nodes" in result.stdout
+        assert "models" not in result.stdout
+
+    def test_dbt_row_uses_singular_node_for_one(self, history_project, cli_runner):
+        _seed_events(
+            history_project,
+            [
+                DbtRunCompleted(
+                    event_id="inv-onenode1",
+                    source_id="dbt",
+                    runtime_id="dbt",
+                    command="build",
+                    target="dev",
+                    models_run=1,
+                    models_passed=1,
+                    models_errored=0,
+                    duration_seconds=1.0,
+                    timestamp=datetime(2026, 4, 19, 16, 0, tzinfo=UTC),
+                ),
+            ],
+        )
+        result = cli_runner.invoke(app, ["data", "history"])
+        assert result.exit_code == 0
+        assert "1 node" in result.stdout
+        assert "1 nodes" not in result.stdout
+
+    def test_freshness_row_uses_singular_source_for_one(self, history_project, cli_runner):
+        _seed_events(
+            history_project,
+            [
+                DbtRunCompleted(
+                    event_id="inv-fresh001",
+                    source_id="dbt",
+                    runtime_id="dbt",
+                    command="source freshness",
+                    target="dev",
+                    models_run=1,
+                    models_passed=1,
+                    models_errored=0,
+                    duration_seconds=1.0,
+                    timestamp=datetime(2026, 4, 19, 16, 0, tzinfo=UTC),
+                ),
+            ],
+        )
+        result = cli_runner.invoke(app, ["data", "history"])
+        assert result.exit_code == 0
+        assert "1 source" in result.stdout
+        assert "1 sources" not in result.stdout
 
     def test_filters_by_tool_dlt(self, history_project, cli_runner):
         _seed_events(
@@ -192,6 +239,31 @@ class TestHistoryList:
         assert "eagle" in result.stdout
         assert "dolphin" in result.stdout
         assert "aardvark" not in result.stdout
+
+
+class TestHistoryOnAStoreWithoutEvents:
+    """A store only dbt has written to (``ensure_schema`` alone) has no events table: no runs yet, not an error."""
+
+    @pytest.fixture
+    def dbt_only_store(self, history_project):
+        from tycoon.observability import ensure_schema, metadata_db_path
+
+        ensure_schema(metadata_db_path(history_project))
+        return history_project
+
+    def test_list_says_no_runs_without_a_warning(self, dbt_only_store, cli_runner):
+        result = cli_runner.invoke(app, ["data", "history"])
+
+        assert result.exit_code == 0, result.output
+        assert "No runs captured yet" in result.output
+        assert "could not read run history" not in result.output
+
+    def test_show_says_no_run_found_without_a_warning(self, dbt_only_store, cli_runner):
+        result = cli_runner.invoke(app, ["data", "history", "show", "abc"])
+
+        assert result.exit_code == 1, result.output
+        assert "No run found matching prefix 'abc'" in result.output
+        assert "could not read run detail" not in result.output
 
 
 class TestHistorySourceFilter:
@@ -923,3 +995,67 @@ class TestLocalTimestamp:
         from tycoon.utils.timefmt import local_timestamp
 
         assert local_timestamp(datetime(2026, 12, 3, 19, 5)) == "2026-12-03 14:05 -0500"
+
+
+# ---------------------------------------------------------------------------
+# Upgrading from a v0.2.6 store
+# ---------------------------------------------------------------------------
+
+
+class TestHistoryOnAV0_2_6Store:
+    """A project whose run history was written by v0.2.6 reads the same through the backend."""
+
+    @pytest.fixture
+    def v0_2_6_project(self, history_project):
+        from tests.fixtures.metadata_stores import v0_2_6_store, write_v0_2_6_events, write_v0_2_6_run_rows
+
+        store = v0_2_6_store(history_project / ".tycoon" / "metadata.duckdb")
+        write_v0_2_6_events(store)
+        write_v0_2_6_run_rows(store)
+        return history_project
+
+    def test_lists_the_run(self, v0_2_6_project, cli_runner):
+        result = cli_runner.invoke(app, ["data", "history"])
+        assert result.exit_code == 0, result.stdout
+        assert "chess/" in result.stdout
+        assert "12 rows" in result.stdout
+
+    def test_shows_the_run(self, v0_2_6_project, cli_runner):
+        result = cli_runner.invoke(app, ["data", "history", "show", "00000000"])
+        assert result.exit_code == 0, result.stdout
+        assert "dlt load" in result.stdout
+        assert "chess" in result.stdout
+        assert "games" in result.stdout
+
+    def test_missing_store_names_the_same_path_for_list_and_show(self, history_project, cli_runner):
+        """Adds to the missing-store test above: `show` too, the path printed, and that nothing is created."""
+        for args in (["data", "history"], ["data", "history", "show", "abc"]):
+            result = cli_runner.invoke(app, args)
+            assert result.exit_code == 0, result.stdout
+            assert "No run history yet" in result.stdout
+            assert Path(".tycoon", "metadata.duckdb").as_posix() in result.stdout.replace("\n", "").replace("\\", "/")
+        assert not (history_project / ".tycoon" / "metadata.duckdb").exists()
+
+    def test_flag_typo_fails_even_with_no_store_yet(self, history_project, cli_runner):
+        """A bad flag is reported as such, not hidden behind the "No run history yet" exit 0."""
+        result = cli_runner.invoke(app, ["data", "history", "--layer", "nonsense"])
+        assert result.exit_code == 1
+        assert "Invalid --layer" in result.output
+        assert "No run history yet" not in result.output
+
+    @pytest.mark.parametrize(
+        ("args", "warning", "exit_code"),
+        [
+            (["data", "history"], "could not read run history", 0),
+            (["data", "history", "show", "abc"], "could not read run detail", 1),
+        ],
+    )
+    def test_unreadable_store_warns_instead_of_crashing(self, history_project, cli_runner, args, warning, exit_code):
+        """A store that exists but isn't a database is reported as a warning, not a traceback."""
+        store = history_project / ".tycoon" / "metadata.duckdb"
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_bytes(b"this is not a duckdb file" * 100)
+        result = cli_runner.invoke(app, args)
+        assert result.exit_code == exit_code, result.output
+        assert warning in result.output
+        assert "No run history yet" not in result.output

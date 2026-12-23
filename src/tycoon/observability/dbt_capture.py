@@ -1,15 +1,34 @@
-"""Record dbt invocations and manifest fingerprints in the metadata DuckDB."""
+"""Read dbt's run results and manifest, and record them in the metadata store."""
 
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+import os
+import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 import duckdb
 
+from tycoon.core.errors import MetadataError, MetadataUnavailable, failure_summary
 from tycoon.core.events import DBT_ERROR_STATUSES
-from tycoon.observability.store import ensure_schema
+from tycoon.core.ledger import DbtInvocation, DbtNodeExecution, ManifestSnapshot, SchemaChange
+from tycoon.core.metadata import MetadataBackend
+from tycoon.deprecation import TycoonWarning
+from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
+
+
+@contextmanager
+def _opened(metadata_db: Path | MetadataBackend) -> Iterator[MetadataBackend]:
+    """The backend to record into: a file path is opened (and closed) here, an open backend is used as given."""
+    if isinstance(metadata_db, (str, os.PathLike)):
+        with DuckDBFileBackend(Path(metadata_db)) as backend:
+            yield backend
+    else:
+        yield metadata_db
+
 
 # ---------------------------------------------------------------------------
 # dbt capture
@@ -57,52 +76,39 @@ def _timing_duration(result: dict, name: str) -> float | None:
     return None
 
 
-def capture_dbt(
-    metadata_db: Path,
-    dbt_project_dir: Path,
-    command: str | None = None,
-    exit_code: int | None = None,
-) -> str | None:
-    """Parse run_results.json and insert one invocation + one row per node.
+def _parse_run_results(data: object, command: str | None, exit_code: int | None) -> DbtInvocation | None:
+    """Turn run_results.json into the invocation to record.
 
-    ``success`` comes from dbt's ``exit_code`` when the caller has it, and
-    otherwise from the node statuses, since run_results.json carries no
-    top-level success flag.
-
-    Returns the invocation_id on successful capture, or None if
-    run_results.json is missing / malformed / duplicate.
+    Returns None when the top level is not shaped like dbt's or there is no invocation_id.
+    Entries that are not node results (not an object, or no string ``status``) are skipped.
+    A field of the wrong type deeper in the file raises ``AttributeError``, ``KeyError``
+    or ``TypeError``.
     """
-    results_path = dbt_project_dir / "target" / "run_results.json"
-    if not results_path.exists():
+    if not isinstance(data, dict):
         return None
-
-    try:
-        data = json.loads(results_path.read_text())
-    except (OSError, json.JSONDecodeError):
+    metadata = data.get("metadata") or {}
+    args = data.get("args") or {}
+    results = data.get("results") or []
+    if not (isinstance(metadata, dict) and isinstance(args, dict) and isinstance(results, list)):
         return None
-
-    metadata = data.get("metadata", {}) or {}
-    args = data.get("args", {}) or {}
-    results = data.get("results", []) or []
+    results = [r for r in results if isinstance(r, dict) and isinstance(r.get("status"), str)]
 
     invocation_id = metadata.get("invocation_id")
     if not invocation_id:
         return None
 
-    dbt_version = metadata.get("dbt_version")
-    target_name = args.get("target")
-    cmd = command or args.get("which") or args.get("rpc_method") or "unknown"
     if exit_code is not None:
         success = exit_code == 0
     else:
-        success = not any((res.get("status") or "").lower() in DBT_ERROR_STATUSES for res in results)
-    elapsed = data.get("elapsed_time")
+        success = not any(res["status"].lower() in DBT_ERROR_STATUSES for res in results)
     started_at = _earliest_started_at(results) or _parse_run_results_timestamp(metadata.get("generated_at"))
 
     models_ok = models_error = tests_passed = tests_failed = 0
+    nodes: list[DbtNodeExecution] = []
     for res in results:
-        status = (res.get("status") or "").lower()
-        resource_type = _resource_type_from_unique_id(res.get("unique_id", ""))
+        status = res["status"].lower()
+        unique_id = res.get("unique_id", "")
+        resource_type = _resource_type_from_unique_id(unique_id)
         if resource_type == "model":
             if status == "success":
                 models_ok += 1
@@ -113,67 +119,75 @@ def capture_dbt(
                 tests_passed += 1
             elif status in ("fail", "error", "warn"):
                 tests_failed += 1
-
-    ensure_schema(metadata_db)
-    captured_at = datetime.now(tz=UTC)
-
-    con = duckdb.connect(str(metadata_db))
-    try:
-        pre = con.execute("SELECT 1 FROM dbt_runs WHERE invocation_id = ?", [invocation_id]).fetchone()
-        if pre is not None:
-            return None  # already captured
-
-        con.execute(
-            """
-            INSERT INTO dbt_runs
-              (invocation_id, command, started_at, elapsed_s, success,
-               models_ok, models_error, tests_passed, tests_failed,
-               dbt_version, target_name, captured_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                invocation_id,
-                cmd,
-                started_at,
-                elapsed,
-                success,
-                models_ok,
-                models_error,
-                tests_passed,
-                tests_failed,
-                dbt_version,
-                target_name,
-                captured_at,
-            ],
+        adapter = res.get("adapter_response") or {}
+        nodes.append(
+            DbtNodeExecution(
+                unique_id=unique_id,
+                resource_type=resource_type,
+                status=res["status"],
+                execution_time_s=res.get("execution_time"),
+                rows_affected=adapter.get("rows_affected"),
+                compile_time_s=_timing_duration(res, "compile"),
+                message=res.get("message"),
+            )
         )
 
-        for res in results:
-            unique_id = res.get("unique_id", "")
-            adapter = res.get("adapter_response") or {}
-            rows_affected = adapter.get("rows_affected")
-            con.execute(
-                """
-                INSERT INTO dbt_nodes
-                  (invocation_id, node_name, resource_type, status,
-                   execution_time_s, rows_affected, compile_time_s, message)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT DO NOTHING
-                """,
-                [
-                    invocation_id,
-                    unique_id,
-                    _resource_type_from_unique_id(unique_id),
-                    res.get("status"),
-                    res.get("execution_time"),
-                    rows_affected,
-                    _timing_duration(res, "compile"),
-                    res.get("message"),
-                ],
-            )
+    return DbtInvocation(
+        invocation_id=invocation_id,
+        command=command or args.get("which") or args.get("rpc_method") or "unknown",
+        started_at=started_at,
+        elapsed_s=data.get("elapsed_time"),
+        success=success,
+        models_ok=models_ok,
+        models_errored=models_error,
+        tests_passed=tests_passed,
+        tests_failed=tests_failed,
+        dbt_version=metadata.get("dbt_version"),
+        target=args.get("target"),
+        nodes=tuple(nodes),
+    )
 
-        return invocation_id
-    finally:
-        con.close()
+
+def capture_dbt(
+    metadata_db: Path | MetadataBackend,
+    dbt_project_dir: Path,
+    command: str | None = None,
+    exit_code: int | None = None,
+) -> str | None:
+    """Parse run_results.json and record one invocation and one row per node.
+
+    ``metadata_db`` is an open backend, or the path of a DuckDB file to open
+    for this one capture.
+
+    ``success`` comes from dbt's ``exit_code`` when the caller has it, and
+    otherwise from the node statuses, since run_results.json carries no
+    top-level success flag.
+
+    Returns the invocation_id on successful capture, or None if
+    run_results.json is missing / malformed / duplicate. Entries that are not
+    node results (not an object, or no string ``status``) are skipped.
+    Only the store can raise: ``MetadataUnavailable`` when a file path can't
+    be opened, and DuckDB's own error when a write fails.
+    """
+    results_path = dbt_project_dir / "target" / "run_results.json"
+    if not results_path.exists():
+        return None
+
+    try:
+        data = json.loads(results_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+
+    try:
+        invocation = _parse_run_results(data, command, exit_code)
+    except (AttributeError, KeyError, TypeError):
+        return None  # a field not shaped like dbt's, as in a hand-edited file
+    if invocation is None:
+        return None
+
+    with _opened(metadata_db) as backend:
+        recorded = backend.record_dbt_invocation(invocation)
+    return invocation.invocation_id if recorded else None
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +200,13 @@ _FINGERPRINTED_RESOURCE_TYPES = {"model", "seed", "snapshot"}
 # sentinel for change rows whose natural column_name is N/A (model-level
 # changes like model_added / model_removed / sql_changed).
 _NO_COLUMN_SENTINEL = ""
+
+
+def _as_text(value: object) -> str:
+    """A manifest value as the string the stored fingerprint holds; ``""`` when empty."""
+    if not value:
+        return ""
+    return value if isinstance(value, str) else str(value)
 
 
 def _extract_manifest_fingerprint(manifest: dict) -> dict[str, dict]:
@@ -205,13 +226,13 @@ def _extract_manifest_fingerprint(manifest: dict) -> dict[str, dict]:
         checksum_val = ""
         checksum_obj = node.get("checksum") or {}
         if isinstance(checksum_obj, dict):
-            checksum_val = checksum_obj.get("checksum") or ""
+            checksum_val = _as_text(checksum_obj.get("checksum"))
         columns_raw = node.get("columns") or {}
         columns: dict[str, str] = {}
         if isinstance(columns_raw, dict):
             for col_name, col in columns_raw.items():
                 if isinstance(col, dict):
-                    columns[col_name] = col.get("data_type") or ""
+                    columns[col_name] = _as_text(col.get("data_type"))
                 else:
                     columns[col_name] = ""
         out[unique_id] = {
@@ -316,41 +337,17 @@ def _diff_fingerprints(
     return changes
 
 
-def _load_previous_fingerprint(
-    con: duckdb.DuckDBPyConnection,
-    exclude_invocation_id: str,
-) -> tuple[str | None, dict[str, dict] | None]:
-    """Return (prev_invocation_id, fingerprint) of the most recent snapshot."""
-    row = con.execute(
-        """
-        SELECT invocation_id, fingerprint_json
-        FROM dbt_manifest_snapshots
-        WHERE invocation_id <> ?
-        ORDER BY COALESCE(generated_at, captured_at) DESC
-        LIMIT 1
-        """,
-        [exclude_invocation_id],
-    ).fetchone()
-    if row is None:
-        return None, None
-    prev_id, fp_json = row
-    if not fp_json:
-        return prev_id, None
-    try:
-        return prev_id, json.loads(fp_json)
-    except (json.JSONDecodeError, TypeError):
-        return prev_id, None
-
-
 def capture_dbt_manifest(
-    metadata_db: Path,
+    metadata_db: Path | MetadataBackend,
     dbt_project_dir: Path,
 ) -> tuple[str, int] | None:
-    """Snapshot ``target/manifest.json`` and write its diff vs. the previous
+    """Snapshot ``target/manifest.json`` and record its diff vs. the previous
     snapshot into ``dbt_schema_changes``.
 
-    Returns ``(invocation_id, changes_recorded)`` on capture, or None when
-    the manifest is missing / malformed / already snapshotted.
+    ``metadata_db`` is an open backend, or the path of a DuckDB file to open
+    for this one capture. Returns ``(invocation_id, changes_recorded)`` on
+    capture, or None when the manifest is missing / malformed / already
+    snapshotted. Only the store can raise, as for :func:`capture_dbt`.
     """
     manifest_path = dbt_project_dir / "target" / "manifest.json"
     if not manifest_path.exists():
@@ -360,74 +357,60 @@ def capture_dbt_manifest(
     except (OSError, json.JSONDecodeError):
         return None
 
-    metadata = manifest.get("metadata") or {}
-    invocation_id = metadata.get("invocation_id")
+    metadata = manifest.get("metadata") if isinstance(manifest, dict) else None
+    invocation_id = metadata.get("invocation_id") if isinstance(metadata, dict) else None
     if not invocation_id:
         return None
 
-    fingerprint = _extract_manifest_fingerprint(manifest)
-    ensure_schema(metadata_db)
-    captured_at = datetime.now(tz=UTC)
-    generated_at = _parse_run_results_timestamp(metadata.get("generated_at"))
-    dbt_schema_version = metadata.get("dbt_schema_version")
-
-    con = duckdb.connect(str(metadata_db))
     try:
-        pre = con.execute(
-            "SELECT 1 FROM dbt_manifest_snapshots WHERE invocation_id = ?",
-            [invocation_id],
-        ).fetchone()
-        if pre is not None:
-            return None
+        fingerprint = _extract_manifest_fingerprint(manifest)
+        generated_at = _parse_run_results_timestamp(metadata.get("generated_at"))
+    except (AttributeError, KeyError, TypeError):
+        return None  # a field not shaped like dbt's, as in a hand-edited file
+    snapshot = ManifestSnapshot(
+        invocation_id=invocation_id,
+        generated_at=generated_at,
+        dbt_schema_version=metadata.get("dbt_schema_version"),
+        fingerprint=fingerprint,
+    )
 
-        prev_invocation_id, prev_fingerprint = _load_previous_fingerprint(con, exclude_invocation_id=invocation_id)
-        changes = _diff_fingerprints(prev_fingerprint, fingerprint)
-
-        con.execute(
-            """
-            INSERT INTO dbt_manifest_snapshots
-              (invocation_id, generated_at, dbt_schema_version,
-               fingerprint_json, captured_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            [
-                invocation_id,
-                generated_at,
-                dbt_schema_version,
-                json.dumps(fingerprint, sort_keys=True),
-                captured_at,
-            ],
+    with _opened(metadata_db) as backend:
+        previous = backend.latest_manifest_snapshot(excluding=invocation_id)
+        changes = [
+            SchemaChange(**change)
+            for change in _diff_fingerprints(previous.fingerprint if previous else None, fingerprint)
+        ]
+        recorded = backend.record_manifest_snapshot(
+            snapshot, changes, previous=previous.invocation_id if previous else None
         )
-
-        for change in changes:
-            con.execute(
-                """
-                INSERT INTO dbt_schema_changes
-                  (invocation_id, prev_invocation_id, change_type, unique_id,
-                   column_name, old_value, new_value, captured_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT DO NOTHING
-                """,
-                [
-                    invocation_id,
-                    prev_invocation_id,
-                    change["change_type"],
-                    change["unique_id"],
-                    change["column_name"],
-                    change["old_value"],
-                    change["new_value"],
-                    captured_at,
-                ],
-            )
-
-        return invocation_id, len(changes)
-    finally:
-        con.close()
+    return (invocation_id, len(changes)) if recorded else None
 
 
 # ---------------------------------------------------------------------------
-# Best-effort wrappers for call sites that must never raise
+# Wrappers that warn about the failures a capture can expect after dbt
 # ---------------------------------------------------------------------------
+
+
+_CAPTURE_ERRORS = (duckdb.Error, OSError, ValueError, MetadataError)
+"""Failures a capture can expect after dbt has finished; anything else propagates.
+
+``MetadataError`` is a store the backend could not open, such as a locked or
+corrupt file (``MetadataUnavailable``).
+"""
+
+
+def is_metadata_store_failure(exc: BaseException | None) -> bool:
+    """True when ``exc`` means the metadata file could not be opened or written.
+
+    A read-only, locked or corrupt DuckDB file raises ``duckdb.IOException``, or
+    ``MetadataUnavailable`` when it comes through a metadata backend. Other DuckDB
+    errors, such as a conversion error from one odd value or a read the backend
+    wraps in ``MetadataUnavailable`` because a table lacks a column, are not store
+    failures.
+    """
+    if isinstance(exc, MetadataUnavailable):
+        return exc.__cause__ is None or isinstance(exc.__cause__, (duckdb.IOException, OSError))
+    return isinstance(exc, (duckdb.IOException, OSError))
 
 
 def capture_dbt_safe(
@@ -435,20 +418,53 @@ def capture_dbt_safe(
     dbt_project_dir: Path,
     command: str | None = None,
     exit_code: int | None = None,
-) -> None:
-    """Best-effort wrapper around capture_dbt; swallows all exceptions."""
+    *,
+    store_failure_reported: bool = False,
+    backend: MetadataBackend | None = None,
+) -> duckdb.Error | OSError | ValueError | MetadataError | None:
+    """Run :func:`capture_dbt`, catching only DuckDB, file, value and run-history store errors.
+
+    A caught error is printed as a ``TycoonWarning`` that names the cause, and returned;
+    ``None`` means the capture ran or had nothing to capture. Any other exception
+    propagates. ``store_failure_reported`` means the caller has already told the user
+    that ``metadata_db`` could not be opened or written: a store failure (see
+    :func:`is_metadata_store_failure`) is then returned without a second warning.
+    ``backend`` is the store at ``metadata_db`` already open: the capture records into
+    it and leaves it open, and ``metadata_db`` only names the store in the warning.
+    """
     try:
-        capture_dbt(metadata_db, dbt_project_dir, command, exit_code)
-    except Exception:
-        pass
+        capture_dbt(metadata_db if backend is None else backend, dbt_project_dir, command, exit_code)
+    except _CAPTURE_ERRORS as exc:
+        _warn_unless_reported(exc, f"the dbt run in run history at {metadata_db}", store_failure_reported)
+        return exc
+    return None
 
 
 def capture_dbt_manifest_safe(
     metadata_db: Path,
     dbt_project_dir: Path,
-) -> None:
-    """Best-effort wrapper around capture_dbt_manifest; swallows all exceptions."""
+    *,
+    store_failure_reported: bool = False,
+    backend: MetadataBackend | None = None,
+) -> duckdb.Error | OSError | ValueError | MetadataError | None:
+    """Run :func:`capture_dbt_manifest`, catching only DuckDB, file, value and run-history store errors.
+
+    Warns, returns and propagates as :func:`capture_dbt_safe` does, including
+    ``store_failure_reported`` and ``backend``.
+    """
     try:
-        capture_dbt_manifest(metadata_db, dbt_project_dir)
-    except Exception:
-        pass
+        capture_dbt_manifest(metadata_db if backend is None else backend, dbt_project_dir)
+    except _CAPTURE_ERRORS as exc:
+        _warn_unless_reported(exc, f"dbt schema changes in run history at {metadata_db}", store_failure_reported)
+        return exc
+    return None
+
+
+def _warn_unless_reported(exc: Exception, what: str, store_failure_reported: bool) -> None:
+    if store_failure_reported and is_metadata_store_failure(exc):
+        return
+    warnings.warn(
+        f"Could not record {what} ({failure_summary(exc)}); the dbt command itself was not affected.",
+        TycoonWarning,
+        stacklevel=3,
+    )
