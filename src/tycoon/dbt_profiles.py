@@ -167,13 +167,13 @@ def _first_existing_profiles_yml(
 # --------------------------------------------------------------------------
 
 
-def _load_profiles_yml(path: Path) -> dict[str, Any] | None:
-    """Parse ``profiles.yml``. Returns ``None`` when the file is empty.
+def _load_dbt_yaml(path: Path) -> Any:
+    """Parse one of dbt's YAML files as UTF-8, as dbt does whatever the system's encoding.
 
-    Raises ``DbtProfileInvalid`` when it can't be read or doesn't hold a YAML mapping.
+    Raises ``DbtProfileInvalid`` when it can't be read or isn't valid YAML.
     """
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise DbtProfileInvalid(f"Could not read {path}: {exc.strerror or exc}.") from exc
     except UnicodeDecodeError as exc:
@@ -181,6 +181,14 @@ def _load_profiles_yml(path: Path) -> dict[str, Any] | None:
     except (yaml.YAMLError, ValueError) as exc:
         # PyYAML raises a plain ValueError for a value it can't build, such as the date 2026-02-30.
         raise DbtProfileInvalid(f"{path} is not valid YAML: {_yaml_problem(exc)}.") from exc
+
+
+def _load_profiles_yml(path: Path) -> dict[str, Any] | None:
+    """Parse ``profiles.yml``. Returns ``None`` when the file is empty.
+
+    Raises ``DbtProfileInvalid`` when it can't be read or doesn't hold a YAML mapping.
+    """
+    data = _load_dbt_yaml(path)
     if data is None:
         return None
     if not isinstance(data, dict):
@@ -197,14 +205,14 @@ def _yaml_problem(exc: Exception) -> str:
 
 
 def _read_dbt_project_profile_name(dbt_project_dir: Path) -> str | None:
-    """Read the ``profile:`` field from ``dbt_project.yml``."""
+    """Read the ``profile:`` field from ``dbt_project.yml``.
+
+    Raises ``DbtProfileInvalid`` when the file can't be read or isn't valid YAML.
+    """
     f = dbt_project_dir / "dbt_project.yml"
     if not f.exists():
         return None
-    try:
-        data = yaml.safe_load(f.read_text())
-    except (OSError, yaml.YAMLError):
-        return None
+    data = _load_dbt_yaml(f)
     if not isinstance(data, dict):
         return None
     val = data.get("profile")
@@ -298,6 +306,8 @@ def resolve_profile(
 
     Raises ``DbtProfileInvalid`` when the first ``profiles.yml`` found is
     unreadable or malformed. Like dbt, it doesn't move on to the next location.
+    Raises it too when the profile name has to come from ``dbt_project.yml``
+    and that file can't be read or parsed.
     """
     overrides = overrides or ProfileOverrides()
     dbt_project_dir = dbt_project_dir.expanduser().resolve()

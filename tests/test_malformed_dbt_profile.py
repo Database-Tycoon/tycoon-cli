@@ -1,12 +1,14 @@
-"""A malformed dbt profiles.yml gets a one-line error, not a traceback (#771).
+"""A malformed dbt profiles.yml (#771) or dbt_project.yml (#790) gets a one-line error, not a traceback.
 
-Each test runs the real command in-process on a factory project with a broken
-profiles.yml. dbt is a stub that records each call, so a test can tell whether
-it was started.
+Each test runs the real command on a factory project with one of those files
+broken. dbt is a stub that records each call, so a test can tell whether it
+was started.
 """
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,6 +19,7 @@ from tests.fixtures.tycoon_factory import make_tycoon_project
 from tycoon.cli import app
 
 LOCAL = "../data/fx.duckdb"
+PYTHON = sys.executable  # the project fixture replaces sys.executable
 
 
 def _profile(target: str = "dev", path: str = LOCAL, extra: str = "") -> bytes:
@@ -36,6 +39,17 @@ BROKEN = {
         "is not valid YAML: expected ',' or ']', but got '<stream end>' (line 3).",
     ),
     "not a mapping": (b"- fx\n", "must be a YAML mapping of profile names to profiles."),
+}
+
+
+DBT_PROJECT = b"name: fx\nprofile: fx\nversion: 1.0.0\n"
+BROKEN_DBT_PROJECT = {
+    "not utf-8": (b"# caf\xe9\n" + DBT_PROJECT, "is not UTF-8 text. Save it as UTF-8 and run again."),
+    "impossible date": (
+        DBT_PROJECT + b"vars: {since: 2026-02-30}\n",
+        "is not valid YAML: day is out of range for month.",
+    ),
+    "yaml syntax": (DBT_PROJECT + b"vars: [\n", "is not valid YAML: expected the node content"),
 }
 
 
@@ -197,3 +211,68 @@ def test_register_dbt_still_registers_a_project_with_a_broken_profile(cli_runner
 
     assert code == 0, output
     assert "other_dbt" in (project / "tycoon.yml").read_text()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["data", "transform", "run"],
+        ["data", "transform", "freshness"],
+        ["data", "run-all", "--skip-ingest"],
+        ["profiles", "list"],
+        ["profiles", "show"],
+        ["profiles", "doctor"],
+    ],
+    ids=" ".join,
+)
+@pytest.mark.parametrize("content, problem", BROKEN_DBT_PROJECT.values(), ids=BROKEN_DBT_PROJECT.keys())
+def test_a_broken_dbt_project_yml_is_reported(cli_runner, project, command, content, problem):
+    _write_profiles(project, _profile())
+    path = project / "dbt" / "dbt_project.yml"
+    path.write_bytes(content)
+
+    code, output = _run(cli_runner, *command)
+
+    assert code == 1, output
+    assert _squash(f"ERROR {path}") in output
+    assert _squash(problem) in output
+    assert _dbt_calls(project) == []
+
+
+def test_doctor_reports_a_broken_dbt_project_yml_once(cli_runner, project):
+    _write_profiles(project, _profile())
+    (project / "dbt" / "dbt_project.yml").write_bytes(BROKEN_DBT_PROJECT["not utf-8"][0])
+
+    code, output = _run(cli_runner, "doctor")
+
+    assert code == 0, output
+    assert output.count(_squash("is not UTF-8 text")) == 1
+    assert "Allcheckscomplete." in output
+
+
+def test_register_dbt_still_registers_a_project_with_a_broken_dbt_project_yml(cli_runner, project):
+    other = project.parent / "other_dbt"
+    other.mkdir()
+    (other / "dbt_project.yml").write_bytes(BROKEN_DBT_PROJECT["not utf-8"][0])
+    (other / "profiles.yml").write_bytes(_profile())
+
+    code, output = _run(cli_runner, "register", "dbt", str(other), answer="y\n")
+
+    assert code == 0, output
+    assert "other_dbt" in (project / "tycoon.yml").read_text()
+
+
+def test_dbt_files_are_read_as_utf8_whatever_the_system_encoding(project):
+    """On Windows, Python's default is a legacy encoding that can't decode a closing curly quote."""
+    quote = "# the “core” models\n".encode()
+    path = _write_profiles(project, quote + _profile())
+    (project / "dbt" / "dbt_project.yml").write_bytes(quote + DBT_PROJECT)
+    # The C locale with Python's UTF-8 fallbacks off makes the default ASCII, on any Unix.
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "PYTHONIOENCODING": "utf-8"}
+
+    result = subprocess.run(
+        [PYTHON, "-m", "tycoon", "profiles", "list"], cwd=project, env=env, capture_output=True, encoding="utf-8"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _squash(str(path)) in _squash(result.stdout)

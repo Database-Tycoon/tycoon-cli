@@ -63,7 +63,7 @@ class MissingExtra(DestinationError):
 
 
 class DbtProfileInvalid(TycoonError):
-    """The ``profiles.yml`` tycoon picked can't be read, or the active profile in it is malformed."""
+    """The active dbt profile can't be worked out: ``profiles.yml`` or ``dbt_project.yml`` is unreadable or malformed."""
 
     code = "dbt_profile.invalid"
 
