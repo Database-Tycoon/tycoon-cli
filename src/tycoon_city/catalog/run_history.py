@@ -1,6 +1,7 @@
 """Read `.tycoon/metadata.duckdb` — run history for the city's temporal signals.
 
-Three rules, each verified against the real database (dogfood, 2026-08-04):
+The rules, verified against the real database (dogfood, 2026-08-04) unless they
+name an issue:
 
 - **Read-only connect, never `ensure_schema`.** Two processes cannot both hold
   a DuckDB write handle, and a `tycoon` command may be running right now. A
@@ -8,6 +9,9 @@ Three rules, each verified against the real database (dogfood, 2026-08-04):
 - **Never read `dbt_runs.success`.** It is NULL on every real row (dbt 1.11's
   run_results.json has no such key); a run is ok when
   `models_error == 0 and tests_failed == 0`.
+- **Skip runs that only compiled.** `dbt docs generate` writes a row per node
+  too, every one `success`: counting it would date a build that never happened
+  and put out the fire on a failing test (gh-513).
 - **Tolerate NULL `rows_affected`** (NULL on all 244 real node rows — the
   duckdb adapter does not report it).
 - **Read every timestamp through `_utc`.** The CLI hands DuckDB UTC-aware
@@ -43,6 +47,10 @@ logger = logging.getLogger(__name__)
 # replay is a thing you do to a recent run, so the window is small and the
 # documents say out loud that it is a window (see `docs/run-json-v1.md`).
 MAX_REPLAY_RUNS = 20
+
+# The dbt commands that run nodes. A copy of `DBT_EXECUTING_COMMANDS` in
+# `tycoon.core.events`, which this package does not import.
+EXECUTING_COMMANDS = frozenset({"build", "retry", "run", "seed", "snapshot", "test"})
 
 
 @dataclass(frozen=True)
@@ -223,6 +231,7 @@ def read_run_history(path: Path | str, prefer_target: str | None = None) -> RunH
             elapsed_s=r[6] or 0.0,
         )
         for r in run_rows
+        if r[1] in EXECUTING_COMMANDS
     ]
 
     # A note may only describe what actually happened. The earlier shape said

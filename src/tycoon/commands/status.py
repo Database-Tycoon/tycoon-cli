@@ -30,7 +30,7 @@ from rich.table import Table
 
 from tycoon.commands.context import project_config
 from tycoon.core.errors import MetadataError, MetadataStoreMissing, failure_summary
-from tycoon.core.events import RunCompleted
+from tycoon.core.events import DBT_EXECUTING_COMMANDS, RunCompleted
 from tycoon.core.metadata import EventFilter, MetadataBackend, MetadataLocation
 from tycoon.deprecation import TycoonWarning
 from tycoon.layers import (
@@ -112,7 +112,9 @@ def _sources_from_backend(history: MetadataLocation) -> dict[str, dict]:
 
 def _layer_last_build(history: MetadataLocation, unique_ids: list[str]) -> datetime.datetime | None:
     """Start of the newest captured dbt invocation that built any of ``unique_ids`` successfully."""
-    standings = _read_run_history(history, lambda b: b.dbt_node_standings(unique_ids)) or {}
+    standings = (
+        _read_run_history(history, lambda b: b.dbt_node_standings(unique_ids, commands=DBT_EXECUTING_COMMANDS)) or {}
+    )
     successes = [s.last_success_at for s in standings.values() if s.last_success_at is not None]
     return max(successes, default=None)
 

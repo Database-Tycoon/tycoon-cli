@@ -7,10 +7,11 @@ fire; it is counted separately so the commands can point at run history.
 The standing state folds every captured run down to each test's newest
 result, as the city's run history does (``node_results`` in
 ``tycoon_city/catalog/run_history.py``): a ``dbt run`` that ran no tests
-leaves the last test results standing. Nodes missing from the compiled
-manifest (renamed or removed) drop out, as they have no building in the city.
-When nothing is captured, or the store can't be read, dbt's own
-``run_results.json`` answers instead.
+leaves the last test results standing. So does ``dbt docs generate``, which
+marks every test it compiles ``success`` without running it. Nodes missing
+from the compiled manifest (renamed or removed) drop out, as they have no
+building in the city. When no build or test run is captured, or the store
+can't be read, dbt's own ``run_results.json`` answers instead.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from pydantic import BaseModel
 
 from tycoon.config import TycoonConfig
 from tycoon.core.errors import MetadataStoreMissing, MetadataUnavailable
-from tycoon.core.events import DbtRunCompleted
+from tycoon.core.events import DBT_EXECUTING_COMMANDS, DbtRunCompleted
 from tycoon.core.metadata import EventFilter, MetadataBackend, MetadataLocation
 from tycoon.layers import load_manifest
 from tycoon.metadata_backends import open_metadata_backend
@@ -128,12 +129,12 @@ def _current_node_ids(dbt_dir: Path) -> set[str] | None:
 
 
 def _standing_findings_from_metadata(cfg: TycoonConfig) -> Findings | None:
-    """Each node's newest captured result, or None when no run is captured."""
+    """Each node's newest captured result, or None when no captured run built a model or ran a test."""
     with _open_store(cfg) as store:
-        if store.counts().dbt_invocations == 0:
-            return None
-        tests = store.dbt_node_standings(resource_type="test")
-        models = store.dbt_node_standings(resource_type="model")
+        tests = store.dbt_node_standings(resource_type="test", commands=DBT_EXECUTING_COMMANDS)
+        models = store.dbt_node_standings(resource_type="model", commands=DBT_EXECUTING_COMMANDS)
+    if not tests and not models:
+        return None
 
     current = _current_node_ids(cfg.dbt_project_dir)
 
@@ -152,7 +153,7 @@ def _standing_findings_from_metadata(cfg: TycoonConfig) -> Findings | None:
 
 
 def _findings_from_run_results(dbt_dir: Path) -> Findings | None:
-    """Failing tests from dbt's own ``run_results.json``, or None when there is no run.
+    """Failing tests from dbt's own ``run_results.json``, or None when no build or test run wrote it.
 
     Statuses live in ``run_results.json``; ``manifest.json`` describes the
     project and never carries them (the same distinction the city's loader
@@ -165,6 +166,10 @@ def _findings_from_run_results(dbt_dir: Path) -> Findings | None:
         data = json.loads(results_path.read_text())
     except (OSError, json.JSONDecodeError):
         return None
+
+    command = (data.get("args") or {}).get("which")
+    if command is not None and command not in DBT_EXECUTING_COMMANDS:
+        return None  # `docs generate` writes this file too, with every node `success`
 
     fires: list[Finding] = []
     models_errored = 0
