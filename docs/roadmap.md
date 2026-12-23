@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last updated 2026-11-18, at the end of the v0.2.5 cycle. This page is the north
+_Last updated 2026-12-23, at the end of the v0.2.7 cycle. This page is the north
 star for tycoon: the direction we are building toward, reviewed at each sprint
 retro. The [wish list](#wish-list) at the end collects ideas we like but have
 not committed to. Items move from the wish list onto the roadmap, never
@@ -35,18 +35,15 @@ Two supported ways in:
 - A hosted product. tycoon is local-first. The one cloud target we are
   building is MotherDuck, because it is DuckDB.
 
-## Now: v0.2.7
+## Now: v0.2.8
 
-The cycle after v0.2.6, shortened for the holidays. This section names the
-themes; the
-[v0.2.7 milestone](https://github.com/Database-Tycoon/tycoon-cli/milestone/20)
+The cycle after v0.2.7. This section names the themes; the
+[v0.2.8 milestone](https://github.com/Database-Tycoon/tycoon-cli/milestone/21)
 is the current list of issues.
 
-- MotherDuck step 1 ([#429]). The Destination protocol ([#110]), so the
-  commands that read a warehouse stop assuming a local file, and the first
-  part of the MotherDuck destination ([#118]). Both were planned for v0.2.6,
-  which shipped MotherDuck token checks and fixes instead; the rest of
-  [#118] follows in v0.2.8.
+- MotherDuck step 2 ([#429]). The rest of the MotherDuck destination ([#118])
+  and the MotherDuck metadata backend ([#120]). Step 1, the Destination
+  protocol ([#110]) and the first part of [#118], shipped in v0.2.7.
 
 ## Next: v0.3.0 to v0.3.2
 
@@ -55,7 +52,7 @@ exact dates. Until v0.3.0, releases continue on the two-week v0.2.x cycle,
 and each one carries one step of the MotherDuck work, in this order:
 
 1. The Destination protocol ([#110]) and the first part of the MotherDuck
-   destination ([#118]), in v0.2.7.
+   destination ([#118]), shipped in v0.2.7.
 2. The rest of the MotherDuck destination ([#118]) and the MotherDuck
    metadata backend ([#120]), in v0.2.8.
 3. Run history in MotherDuck: status and history work across backends
@@ -66,8 +63,7 @@ and each one carries one step of the MotherDuck work, in this order:
 
 A step ships in its release even if bug fixes have to wait for the next
 one. The steps moved back one release when the Destination protocol missed
-v0.2.6, so no release is left as a buffer before v0.3.0. There is no
-release over the last two weeks of 2026.
+v0.2.6, so no release is left as a buffer before v0.3.0.
 
 - v0.3.0: full support for running tycoon on MotherDuck. This is where the
   MotherDuck work in the v0.2.x releases comes together: raw loads and
@@ -157,6 +153,14 @@ Reviewed at retros; not scheduled, not promised.
 
 The last three releases, with their release notes.
 
+- [v0.2.7](releases/v0.2.7.md), 2026-12-23: source freshness and staging
+  models from MotherDuck. `data transform freshness` runs dbt's source
+  freshness check and records it ([#571]). `data analyze` and the post-ingest
+  scaffold work on a MotherDuck raw database ([#618]), on top of the
+  Destination protocol ([#110], [#616]). Commands say why run history
+  couldn't be read or written ([#692], [#693], [#695]), `start` serves the
+  warehouse over Quack again ([#516]), and `stop` leaves other programs alone
+  ([#517]).
 - [v0.2.6](releases/v0.2.6.md), 2026-12-11: MotherDuck token checks and
   Apache Ossie semantics. Every command that opens MotherDuck checks for a
   token the same way and exits instead of opening a browser sign-in ([#490],
@@ -176,14 +180,6 @@ The last three releases, with their release notes.
   sharing dlt state, so same-named sources no longer load duplicates
   ([#394]). Secret files can't be committed by accident ([#410]), and the
   publish workflow refuses a tag that isn't on `main` ([#473]).
-- [v0.2.4](releases/v0.2.4.md), 2026-11-07: safer MotherDuck queries and
-  reliable dbt run history. `data query` refuses writes on MotherDuck unless
-  you pass `--allow-writes` ([#309]), `data schema` estimates MotherDuck row
-  counts ([#310]), and tycoon recognises both `md:` and `motherduck:` ([#308]).
-  Run history stops marking no-op builds failed, records failed runs and
-  `run-all` builds, and `data status` finds each layer's last build ([#341],
-  [#377], [#326], [#390]). City labels stop overlapping ([#385]), and staging
-  models name the dbt sources that live outside the warehouse ([#387]).
 
 [#14]: https://github.com/Database-Tycoon/tycoon-cli/issues/14
 [#43]: https://github.com/Database-Tycoon/tycoon-cli/issues/43
@@ -282,9 +278,17 @@ The last three releases, with their release notes.
 [#492]: https://github.com/Database-Tycoon/tycoon-cli/issues/492
 [#494]: https://github.com/Database-Tycoon/tycoon-cli/issues/494
 [#511]: https://github.com/Database-Tycoon/tycoon-cli/issues/511
+[#516]: https://github.com/Database-Tycoon/tycoon-cli/issues/516
+[#517]: https://github.com/Database-Tycoon/tycoon-cli/issues/517
 [#523]: https://github.com/Database-Tycoon/tycoon-cli/issues/523
 [#524]: https://github.com/Database-Tycoon/tycoon-cli/issues/524
 [#535]: https://github.com/Database-Tycoon/tycoon-cli/issues/535
 [#553]: https://github.com/Database-Tycoon/tycoon-cli/issues/553
 [#554]: https://github.com/Database-Tycoon/tycoon-cli/issues/554
 [#563]: https://github.com/Database-Tycoon/tycoon-cli/issues/563
+[#571]: https://github.com/Database-Tycoon/tycoon-cli/issues/571
+[#616]: https://github.com/Database-Tycoon/tycoon-cli/issues/616
+[#618]: https://github.com/Database-Tycoon/tycoon-cli/issues/618
+[#692]: https://github.com/Database-Tycoon/tycoon-cli/issues/692
+[#693]: https://github.com/Database-Tycoon/tycoon-cli/issues/693
+[#695]: https://github.com/Database-Tycoon/tycoon-cli/issues/695
