@@ -59,48 +59,6 @@ def test_runs_come_newest_first_and_node_results_take_the_latest(tmp_path):
     assert result.execution_time_s == 2.0
 
 
-@pytest.mark.parametrize("command", ["docs", "generate", "compile"])
-def test_a_run_that_only_compiled_is_not_history(tmp_path, command):
-    """`dbt docs generate` marks every node it compiles `success` (gh-513), so
-    counting it would refresh the building and put out the fire on its test."""
-    built = datetime(2026, 7, 1)
-    path = _metadata(
-        tmp_path,
-        runs=(
-            RunSpec(
-                "build-1",
-                "build",
-                built,
-                target="dev",
-                nodes=(("model.fx_dbt.m", "success", 2.0), ("test.fx_dbt.t", "fail", 0.1)),
-            ),
-            RunSpec(
-                "docs-1",
-                command,
-                datetime(2026, 8, 1),
-                target="docs-only",
-                nodes=(("model.fx_dbt.m", "success", 0.1), ("test.fx_dbt.t", "success", 0.1)),
-            ),
-        ),
-    )
-
-    history = read_run_history(path)
-
-    assert [run.invocation_id for run in history.runs] == ["build-1"]
-    assert history.node_results["model.fx_dbt.m"].started_at == built
-    assert history.node_results["test.fx_dbt.t"].status == "fail"
-    assert history.build_history["model.fx_dbt.m"] == ((built, 2.0),)
-    assert set(history.run_nodes) == {"build-1"}
-    assert history.notes == ("run history from target 'dev'",)
-
-
-@pytest.mark.parametrize("command", ["build", "retry", "run", "seed", "snapshot", "test"])
-def test_every_command_that_runs_nodes_is_history(tmp_path, command):
-    path = _metadata(tmp_path, runs=(RunSpec("inv-1", command, datetime(2026, 8, 1)),))
-
-    assert [run.command for run in read_run_history(path).runs] == [command]
-
-
 def test_prefer_target_filters_and_the_fallback_is_named(tmp_path):
     runs = (
         RunSpec("dev-1", "run", datetime(2026, 8, 1), target="dev"),

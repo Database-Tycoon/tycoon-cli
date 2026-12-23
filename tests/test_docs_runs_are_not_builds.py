@@ -14,10 +14,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.tycoon_factory import RunSpec, make_tycoon_project
 from tycoon.cli import app
 from tycoon.core.events import DBT_EXECUTING_COMMANDS
 from tycoon.observability import capture_dbt, metadata_db_path
-from tycoon_city.catalog.run_history import EXECUTING_COMMANDS
+from tycoon_city.catalog.run_history import EXECUTING_COMMANDS, read_run_history
 
 MODEL = "model.p.stg_orders"
 TEST = "test.p.not_null_stg_orders_id.abc123"
@@ -142,3 +143,49 @@ def test_commands_that_build_models_count(cli_runner, project, command):
 
 def test_the_city_counts_the_same_commands():
     assert EXECUTING_COMMANDS == DBT_EXECUTING_COMMANDS
+
+
+def _city_metadata(tmp_path: Path, runs: tuple[RunSpec, ...]) -> Path:
+    return make_tycoon_project(tmp_path / "fx", runs=runs) / ".tycoon" / "metadata.duckdb"
+
+
+@pytest.mark.parametrize("command", ["docs", "generate", "compile"])
+def test_the_city_skips_a_run_that_only_compiled(tmp_path, command):
+    """`dbt docs generate` marks every node it compiles `success` (gh-513), so
+    counting it would refresh the building and put out the fire on its test."""
+    built = datetime(2026, 7, 1)
+    path = _city_metadata(
+        tmp_path,
+        runs=(
+            RunSpec(
+                "build-1",
+                "build",
+                built,
+                target="dev",
+                nodes=(("model.fx_dbt.m", "success", 2.0), ("test.fx_dbt.t", "fail", 0.1)),
+            ),
+            RunSpec(
+                "docs-1",
+                command,
+                datetime(2026, 8, 1),
+                target="docs-only",
+                nodes=(("model.fx_dbt.m", "success", 0.1), ("test.fx_dbt.t", "success", 0.1)),
+            ),
+        ),
+    )
+
+    history = read_run_history(path)
+
+    assert [run.invocation_id for run in history.runs] == ["build-1"]
+    assert history.node_results["model.fx_dbt.m"].started_at == built
+    assert history.node_results["test.fx_dbt.t"].status == "fail"
+    assert history.build_history["model.fx_dbt.m"] == ((built, 2.0),)
+    assert set(history.run_nodes) == {"build-1"}
+    assert history.notes == ("run history from target 'dev'",)
+
+
+@pytest.mark.parametrize("command", ["build", "retry", "run", "seed", "snapshot", "test"])
+def test_the_city_keeps_every_command_that_runs_nodes(tmp_path, command):
+    path = _city_metadata(tmp_path, runs=(RunSpec("inv-1", command, datetime(2026, 8, 1)),))
+
+    assert [run.command for run in read_run_history(path).runs] == [command]
