@@ -16,12 +16,15 @@ from pathlib import Path
 
 import typer
 import yaml
+from rich.markup import escape
 from rich.table import Table
 
 from tycoon.commands.context import project_config
 from tycoon.config import TycoonConfig, config
+from tycoon.core.errors import DbtProfileInvalid
 from tycoon.dbt_profiles import (
     ProfileOverrides,
+    ResolvedProfile,
     discover_profiles,
     redact_secrets,
     resolve_profile,
@@ -64,8 +67,8 @@ def _resolve_for_cli(
     profile: str | None,
     profiles_dir: Path | None,
     target: str | None,
-):
-    """Centralized resolve_profile call; returns ResolvedProfile | None."""
+) -> ResolvedProfile | None:
+    """Centralized resolve_profile call; raises ``DbtProfileInvalid`` as it does."""
     project = cfg.project
     return resolve_profile(
         project_root=cfg.root,
@@ -81,6 +84,10 @@ def _resolve_for_cli(
     )
 
 
+def _report_invalid(exc: DbtProfileInvalid) -> None:
+    error(escape(f"{exc} {exc.fix}" if exc.fix else str(exc)))
+
+
 @app.command(name="list")
 def list_cmd(
     ctx: typer.Context,
@@ -91,7 +98,11 @@ def list_cmd(
     _require_project(cfg)
     header("Available dbt profiles")
 
-    resolved = _resolve_for_cli(cfg, profile=None, profiles_dir=profiles_dir, target=None)
+    try:
+        resolved = _resolve_for_cli(cfg, profile=None, profiles_dir=profiles_dir, target=None)
+    except DbtProfileInvalid as exc:
+        _report_invalid(exc)
+        raise typer.Exit(1) from None
     if resolved is None:
         warn(
             "No profiles.yml found in any of: --profiles-dir, tycoon.yml's "
@@ -149,7 +160,11 @@ def show(
     cfg = project_config(ctx)
     _require_project(cfg)
 
-    resolved = _resolve_for_cli(cfg, profile=name, profiles_dir=profiles_dir, target=None)
+    try:
+        resolved = _resolve_for_cli(cfg, profile=name, profiles_dir=profiles_dir, target=None)
+    except DbtProfileInvalid as exc:
+        _report_invalid(exc)
+        raise typer.Exit(1) from None
     if resolved is None:
         error(
             "No profiles.yml found, or the requested profile doesn't exist. "
@@ -160,7 +175,7 @@ def show(
     header(f"Profile: {resolved.profile}")
     info(f"From [bold]{resolved.profiles_yml}[/bold] (via {resolved.source})")
 
-    raw = yaml.safe_load(resolved.profiles_yml.read_text()) or {}
+    raw = yaml.safe_load(resolved.profiles_yml.read_text(encoding="utf-8")) or {}
     body = raw.get(resolved.profile, {})
     if not isinstance(body, dict):
         error("Profile is not a YAML mapping.")
@@ -203,7 +218,11 @@ def run_profile_checks(
         # `tycoon doctor` still calls this without a config; #592 passes it and removes this fallback.
         cfg = config
     project = cfg.project
-    resolved = _resolve_for_cli(cfg, profile=profile, profiles_dir=profiles_dir, target=target)
+    try:
+        resolved = _resolve_for_cli(cfg, profile=profile, profiles_dir=profiles_dir, target=target)
+    except DbtProfileInvalid as exc:
+        _report_invalid(exc)
+        return 1
 
     if resolved is None:
         error(
