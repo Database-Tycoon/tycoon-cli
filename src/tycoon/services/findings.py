@@ -153,7 +153,7 @@ def _standing_findings_from_metadata(cfg: TycoonConfig) -> Findings | None:
 
 
 def _findings_from_run_results(dbt_dir: Path) -> Findings | None:
-    """Failing tests from dbt's own ``run_results.json``, or None when there is no run.
+    """Failing tests from dbt's own ``run_results.json``, or None when no build or test run wrote it.
 
     Statuses live in ``run_results.json``; ``manifest.json`` describes the
     project and never carries them (the same distinction the city's loader
@@ -166,6 +166,10 @@ def _findings_from_run_results(dbt_dir: Path) -> Findings | None:
         data = json.loads(results_path.read_text())
     except (OSError, json.JSONDecodeError):
         return None
+
+    command = (data.get("args") or {}).get("which")
+    if command is not None and command not in DBT_EXECUTING_COMMANDS:
+        return None  # `docs generate` writes this file too, with every node `success`
 
     fires: list[Finding] = []
     models_errored = 0

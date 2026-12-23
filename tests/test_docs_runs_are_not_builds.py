@@ -134,6 +134,12 @@ def test_fire_reads_dbts_own_results_when_only_docs_was_captured(cli_runner, pro
     assert "1 failing test(s)." in _output(cli_runner, "fire")
 
 
+def test_firehouse_has_no_data_when_only_docs_ran(cli_runner, project):
+    _write_run_results(project, "generate", {MODEL: "success", TEST: "success"}, days_ago=0)
+
+    assert "No data available." in _output(cli_runner, "firehouse")
+
+
 @pytest.mark.parametrize("command", ["build", "retry", "run"])
 def test_commands_that_build_models_count(cli_runner, project, command):
     _capture(project, command, {MODEL: "success"}, days_ago=3)
