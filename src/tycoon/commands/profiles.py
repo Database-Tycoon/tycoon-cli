@@ -26,6 +26,7 @@ from tycoon.dbt_profiles import (
     ProfileOverrides,
     ResolvedProfile,
     discover_profiles,
+    load_dbt_yaml,
     redact_secrets,
     resolve_profile,
 )
@@ -175,7 +176,7 @@ def show(
     header(f"Profile: {resolved.profile}")
     info(f"From [bold]{resolved.profiles_yml}[/bold] (via {resolved.source})")
 
-    raw = yaml.safe_load(resolved.profiles_yml.read_text(encoding="utf-8")) or {}
+    raw = load_dbt_yaml(resolved.profiles_yml) or {}
     body = raw.get(resolved.profile, {})
     if not isinstance(body, dict):
         error("Profile is not a YAML mapping.")

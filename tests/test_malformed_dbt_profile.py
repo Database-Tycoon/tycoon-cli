@@ -31,10 +31,7 @@ BROKEN = {
     "absolute path with a NUL": (_profile(path='"/a\\0b/c.duckdb"'), "`path` contains a NUL character."),
     "path is a list": (_profile(path="[a]"), "target 'dev', `path` must be text."),
     "impossible date": (_profile() + b"since: 2026-02-30\n", "is not valid YAML: day is out of range for month."),
-    "yaml syntax": (
-        b"fx:\n  target: [dev\n",
-        "is not valid YAML: expected ',' or ']', but got '<stream end>' (line 3).",
-    ),
+    "yaml syntax": (b"fx:\n  target: [dev\n", "is not valid YAML: did not find expected ',' or ']' (line 3)."),
     "not a mapping": (b"- fx\n", "must be a YAML mapping of profile names to profiles."),
 }
 
@@ -128,6 +125,40 @@ def test_doctor_reports_it_once_and_finishes(cli_runner, project):
     assert code == 0, output
     assert output.count(_squash("is not UTF-8 text")) == 1
     assert "Allcheckscomplete." in output
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["  target:\tdev\n", "  target: dev\t# the default\n"],
+    ids=["tab after a colon", "tab before a comment"],
+)
+def test_a_tab_dbt_accepts_is_not_an_error(cli_runner, project, line):
+    """dbt's YAML parser takes these tabs, but PyYAML's own parser doesn't."""
+    path = _write_profiles(project, _profile().replace(b"  target: dev\n", line.encode()))
+
+    code, output = _run(cli_runner, "data", "transform", "run")
+
+    assert code == 0, output
+    (call,) = _dbt_calls(project)
+    assert call.split() == ["run", "--target", "dev", "--profiles-dir", str(path.parent), "--profile", "fx"]
+    for command in ("list", "show"):
+        code, output = _run(cli_runner, "profiles", command)
+        assert code == 0, output
+        assert _squash(str(path)) in output
+
+
+@pytest.mark.parametrize("value", ["!hunter2", "!hunter2's", "*hunter2", "!!int hunter2"])
+@pytest.mark.parametrize(
+    "command", [["data", "transform", "run"], ["data", "run-all", "--skip-ingest"], ["profiles", "list"], ["doctor"]]
+)
+def test_the_error_never_shows_a_password(cli_runner, project, command, value):
+    """YAML reads an unquoted password that starts with ! or * as a tag or an alias."""
+    _write_profiles(project, _profile().replace(b"}\n", f"}}\n    prod:\n      password: {value}\n".encode()))
+
+    _, output = _run(cli_runner, *command)
+
+    assert "isnotvalidYAML" in output
+    assert "hunter2" not in output
 
 
 def test_a_target_option_works_around_a_malformed_default(cli_runner, project):
