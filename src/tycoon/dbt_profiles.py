@@ -30,6 +30,7 @@ Public API:
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -167,13 +168,18 @@ def _first_existing_profiles_yml(
 # --------------------------------------------------------------------------
 
 
-def _load_dbt_yaml(path: Path) -> Any:
-    """Parse one of dbt's YAML files as UTF-8, as dbt does whatever the system's encoding.
+# dbt parses with libyaml when PyYAML has it. PyYAML's own parser rejects some files
+# that libyaml reads, such as one with a tab before a comment.
+_DbtYamlLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def load_dbt_yaml(path: Path) -> Any:
+    """Parse one of dbt's YAML files the way dbt does: as UTF-8, with libyaml.
 
     Raises ``DbtProfileInvalid`` when it can't be read or isn't valid YAML.
     """
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8"))
+        return yaml.load(path.read_text(encoding="utf-8"), Loader=_DbtYamlLoader)  # nosec B506 - a safe loader
     except OSError as exc:
         raise DbtProfileInvalid(f"Could not read {path}: {exc.strerror or exc}.") from exc
     except UnicodeDecodeError as exc:
@@ -188,7 +194,7 @@ def _load_profiles_yml(path: Path) -> dict[str, Any] | None:
 
     Raises ``DbtProfileInvalid`` when it can't be read or doesn't hold a YAML mapping.
     """
-    data = _load_dbt_yaml(path)
+    data = load_dbt_yaml(path)
     if data is None:
         return None
     if not isinstance(data, dict):
@@ -197,11 +203,22 @@ def _load_profiles_yml(path: Path) -> dict[str, Any] | None:
 
 
 def _yaml_problem(exc: Exception) -> str:
-    """PyYAML's complaint on one line, without the snippet of the file it quotes."""
-    if isinstance(exc, yaml.MarkedYAMLError) and exc.problem:
-        mark = exc.problem_mark
-        return f"{exc.problem} (line {mark.line + 1})" if mark is not None else exc.problem
-    return " ".join(str(exc).split())
+    """PyYAML's complaint on one line, without any text it quotes from the file.
+
+    An unquoted password that starts with ``!`` or ``*`` is read as a YAML tag or
+    alias, and PyYAML names it in the message.
+    """
+    if not isinstance(exc, yaml.MarkedYAMLError) or not exc.problem:
+        return _before_quote(" ".join(str(exc).split()))
+    from_file = isinstance(exc, (yaml.constructor.ConstructorError, yaml.composer.ComposerError))
+    problem = _before_quote(exc.problem) if from_file else exc.problem
+    mark = exc.problem_mark
+    return f"{problem} (line {mark.line + 1})" if mark is not None else problem
+
+
+def _before_quote(text: str) -> str:
+    # Python quotes a value with " when it holds a '.
+    return re.split(r"\s['\"]", text, maxsplit=1)[0].rstrip(":")
 
 
 def _read_dbt_project_profile_name(dbt_project_dir: Path) -> str | None:
@@ -212,7 +229,7 @@ def _read_dbt_project_profile_name(dbt_project_dir: Path) -> str | None:
     f = dbt_project_dir / "dbt_project.yml"
     if not f.exists():
         return None
-    data = _load_dbt_yaml(f)
+    data = load_dbt_yaml(f)
     if not isinstance(data, dict):
         return None
     val = data.get("profile")
