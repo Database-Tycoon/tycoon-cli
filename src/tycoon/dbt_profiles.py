@@ -30,6 +30,7 @@ Public API:
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,7 @@ from urllib.parse import parse_qs, urlparse
 
 import yaml
 
+from tycoon.core.errors import DbtProfileInvalid
 from tycoon.core.motherduck import has_motherduck_token, is_token_value
 from tycoon.project import is_motherduck
 
@@ -166,13 +168,57 @@ def _first_existing_profiles_yml(
 # --------------------------------------------------------------------------
 
 
-def _load_profiles_yml(path: Path) -> dict[str, Any] | None:
-    """Best-effort load. Returns ``None`` on missing / malformed files."""
+# dbt parses with libyaml when PyYAML has it. PyYAML's own parser rejects some files
+# that libyaml reads, such as one with a tab before a comment.
+_DbtYamlLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def load_dbt_yaml(path: Path) -> Any:
+    """Parse one of dbt's YAML files the way dbt does: as UTF-8, with libyaml.
+
+    Raises ``DbtProfileInvalid`` when it can't be read or isn't valid YAML.
+    """
     try:
-        data = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError):
+        return yaml.load(path.read_text(encoding="utf-8"), Loader=_DbtYamlLoader)  # nosec B506 - a safe loader
+    except OSError as exc:
+        raise DbtProfileInvalid(f"Could not read {path}: {exc.strerror or exc}.") from exc
+    except UnicodeDecodeError as exc:
+        raise DbtProfileInvalid(f"{path} is not UTF-8 text.", fix="Save it as UTF-8 and run again.") from exc
+    except (yaml.YAMLError, ValueError) as exc:
+        # PyYAML raises a plain ValueError for a value it can't build, such as the date 2026-02-30.
+        raise DbtProfileInvalid(f"{path} is not valid YAML: {_yaml_problem(exc)}.") from exc
+
+
+def _load_profiles_yml(path: Path) -> dict[str, Any] | None:
+    """Parse ``profiles.yml``. Returns ``None`` when the file is empty.
+
+    Raises ``DbtProfileInvalid`` when it can't be read or doesn't hold a YAML mapping.
+    """
+    data = load_dbt_yaml(path)
+    if data is None:
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        raise DbtProfileInvalid(f"{path} must be a YAML mapping of profile names to profiles.")
+    return data
+
+
+def _yaml_problem(exc: Exception) -> str:
+    """PyYAML's complaint on one line, without any text it quotes from the file.
+
+    An unquoted password that starts with ``!`` or ``*`` is read as a YAML tag or
+    alias, and PyYAML names it in the message.
+    """
+    if not isinstance(exc, yaml.MarkedYAMLError) or not exc.problem:
+        return _before_quote(" ".join(str(exc).split()))
+    from_file = isinstance(exc, (yaml.constructor.ConstructorError, yaml.composer.ComposerError))
+    problem = _before_quote(exc.problem) if from_file else exc.problem
+    mark = exc.problem_mark
+    return f"{problem} (line {mark.line + 1})" if mark is not None else problem
+
+
+def _before_quote(text: str) -> str:
+    # Python quotes a value with " when it holds a '.
+    return re.split(r"\s['\"]", text, maxsplit=1)[0].rstrip(":")
 
 
 def _read_dbt_project_profile_name(dbt_project_dir: Path) -> str | None:
@@ -191,13 +237,20 @@ def _read_dbt_project_profile_name(dbt_project_dir: Path) -> str | None:
 
 
 def _adapter_view(target: dict[str, Any], dbt_project_dir: Path) -> DbtWarehouseTarget:
-    """Build a :class:`DbtWarehouseTarget` from a raw dbt target dict."""
+    """Build a :class:`DbtWarehouseTarget` from a raw dbt target dict.
+
+    Raises ``ValueError`` when a DuckDB target's ``path`` can't name a file.
+    """
     adapter_type = str(target.get("type") or "")
 
     if adapter_type == "duckdb":
         path = target.get("path")
         if not path:
             return DbtWarehouseTarget("duckdb", "", "duckdb", {})
+        if not isinstance(path, str):
+            raise ValueError("`path` must be text")
+        if "\0" in path:
+            raise ValueError("`path` contains a NUL character")
         if is_motherduck(str(path)):
             return DbtWarehouseTarget("duckdb", str(path), str(path), {})
         abs_path = Path(path)
@@ -268,8 +321,8 @@ def resolve_profile(
     Returns ``None`` if no ``profiles.yml`` can be found in any of the
     standard locations, or if the named profile is missing.
 
-    The function never raises on malformed YAML — it walks past broken
-    files and tries the next candidate, matching dbt's behavior.
+    Raises ``DbtProfileInvalid`` when the first ``profiles.yml`` found is
+    unreadable or malformed. Like dbt, it doesn't move on to the next location.
     """
     overrides = overrides or ProfileOverrides()
     dbt_project_dir = dbt_project_dir.expanduser().resolve()
@@ -298,6 +351,10 @@ def resolve_profile(
         return None
 
     target_name = overrides.target or project_dbt_target or profile.get("target") or "dev"
+    if isinstance(target_name, (list, dict, set)):
+        raise DbtProfileInvalid(
+            f"{profiles_yml}: `target` in profile '{profile_name}' must be a single name, such as dev."
+        )
     outputs = profile.get("outputs") or {}
     raw_target = outputs.get(target_name) if isinstance(outputs, dict) else None
     if not isinstance(raw_target, dict):
@@ -312,11 +369,16 @@ def resolve_profile(
             raw_target={},
         )
 
+    try:
+        warehouse = _adapter_view(raw_target, dbt_project_dir)
+    except ValueError as exc:
+        raise DbtProfileInvalid(f"{profiles_yml}: in profile '{profile_name}', target '{target_name}', {exc}.") from exc
+
     return ResolvedProfile(
         profiles_yml=profiles_yml,
         profile=profile_name,
         target=str(target_name),
-        warehouse=_adapter_view(raw_target, dbt_project_dir),
+        warehouse=warehouse,
         source=source,
         raw_target=raw_target,
     )
@@ -339,7 +401,10 @@ def discover_profiles(profiles_yml: Path) -> list[DiscoveredProfile]:
     malformed files (the caller already knows the file existed because
     it came from :func:`resolve_profile`).
     """
-    data = _load_profiles_yml(profiles_yml)
+    try:
+        data = _load_profiles_yml(profiles_yml)
+    except DbtProfileInvalid:
+        return []
     if data is None:
         return []
     out: list[DiscoveredProfile] = []
@@ -379,11 +444,14 @@ def extract_dbt_warehouse_target(
         profile=profile_name,
         target=target_name,
     )
-    resolved = resolve_profile(
-        project_root=dbt_project_dir,
-        dbt_project_dir=dbt_project_dir,
-        overrides=overrides,
-    )
+    try:
+        resolved = resolve_profile(
+            project_root=dbt_project_dir,
+            dbt_project_dir=dbt_project_dir,
+            overrides=overrides,
+        )
+    except DbtProfileInvalid:
+        return None
     if resolved is None:
         return None
     return resolved.warehouse
@@ -566,10 +634,10 @@ def _plain_local_file(path: Any, dbt_project_dir: Path) -> Path | None:
     """``path`` as a local file path, or ``None`` when it is not a plain local file.
 
     Not plain: empty, MotherDuck, ``:memory:``, a URL scheme such as ``s3://``,
-    text with an unrendered Jinja expression or statement, or a ``~user`` home
-    that cannot be expanded.
+    text with an unrendered Jinja expression or statement, a NUL character, or
+    a ``~user`` home that cannot be expanded.
     """
-    if not isinstance(path, str) or not path.strip():
+    if not isinstance(path, str) or not path.strip() or "\0" in path:
         return None
     if is_motherduck(path) or path.startswith(":memory:") or "://" in path or "{{" in path or "{%" in path:
         return None

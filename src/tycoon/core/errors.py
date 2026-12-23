@@ -62,6 +62,12 @@ class MissingExtra(DestinationError):
         return (type(self), self.args, self.__dict__)
 
 
+class DbtProfileInvalid(TycoonError):
+    """The ``profiles.yml`` tycoon picked can't be read, or the active profile in it is malformed."""
+
+    code = "dbt_profile.invalid"
+
+
 class MetadataError(TycoonError):
     """tycoon's run-history store could not answer."""
 
