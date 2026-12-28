@@ -22,6 +22,7 @@ from tycoon.commands.context import project_config
 from tycoon.config import TycoonConfig, config
 from tycoon.dbt_profiles import (
     ProfileOverrides,
+    attached_motherduck_locations,
     discover_profiles,
     redact_secrets,
     resolve_profile,
@@ -236,6 +237,15 @@ def run_profile_checks(
 
     declared = project.stack.warehouse.value if project.stack.warehouse else None
     actual = resolved.warehouse.tycoon_warehouse_type
+    md_attach = attached_motherduck_locations(resolved.raw_target)
+    if declared == "motherduck" and actual == "duckdb" and md_attach:
+        # A local dev file that reads MotherDuck through attach: is how a MotherDuck project develops (#514).
+        count = f"{len(md_attach)} attachment{'s' if len(md_attach) != 1 else ''}"
+        success(
+            f"Target [bold]{resolved.target}[/bold] writes a local DuckDB file and reads "
+            f"MotherDuck ({count}); compatible with stack.warehouse = motherduck."
+        )
+        return 0
     if declared and actual and declared != actual:
         error(
             f"Adapter mismatch: tycoon.yml stack.warehouse = "

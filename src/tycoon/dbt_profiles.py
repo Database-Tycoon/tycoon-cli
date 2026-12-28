@@ -17,6 +17,9 @@ Public API:
   ``profiles.yml`` (used by ``tycoon profiles list``).
 * :func:`extract_dbt_warehouse_target` — typed view of the active
   output target (adapter, identifier, display, details).
+* :func:`attached_motherduck_locations`: the MotherDuck databases a target's
+  ``attach:`` entries open, so callers can tell a local target that reads
+  MotherDuck from a purely local one.
 * :func:`motherduck_locations_without_token`: the MotherDuck databases a
   target would open with no token, so callers can refuse before dbt starts.
 * :func:`local_duckdb_file`: the local DuckDB file a target's ``path`` opens,
@@ -486,6 +489,18 @@ def _token_before_attach(target: dict[str, Any], plugins: list[dict[str, Any]], 
     return token
 
 
+def attached_motherduck_locations(target: dict[str, Any]) -> list[str]:
+    """The ``md:`` or ``motherduck:`` databases a dbt-duckdb target's ``attach:`` entries open.
+
+    An entry is either a mapping with a ``path`` or a bare path string. The
+    target's own ``path`` is not included.
+    """
+    attach = target.get("attach")
+    entries = attach if isinstance(attach, list) else []
+    attach_paths = [e.get("path") if isinstance(e, dict) else e for e in entries]
+    return [p for p in attach_paths if isinstance(p, str) and is_motherduck(p)]
+
+
 def motherduck_locations_without_token(target: dict[str, Any]) -> list[str]:
     """The ``md:`` or ``motherduck:`` databases a dbt-duckdb target would open with no token.
 
@@ -503,10 +518,7 @@ def motherduck_locations_without_token(target: dict[str, Any]) -> list[str]:
     as does one in ``config_options``.
     """
     path = target.get("path")
-    attach = target.get("attach")
-    entries = attach if isinstance(attach, list) else []
-    attach_paths = [e.get("path") if isinstance(e, dict) else e for e in entries]
-    md_attach = [p for p in attach_paths if isinstance(p, str) and is_motherduck(p)]
+    md_attach = attached_motherduck_locations(target)
     md_path = path if isinstance(path, str) and is_motherduck(path) else None
     locations = ([md_path] if md_path else []) + md_attach
     # An empty target has no query, so this asks about the environment alone.
