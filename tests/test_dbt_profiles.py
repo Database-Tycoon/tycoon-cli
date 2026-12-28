@@ -9,6 +9,7 @@ import yaml
 
 from tycoon.dbt_profiles import (
     ProfileOverrides,
+    attached_motherduck_locations,
     discover_profiles,
     extract_dbt_warehouse_target,
     motherduck_locations_without_token,
@@ -454,3 +455,23 @@ class TestMotherDuckLocationsWithoutToken:
 
     def test_malformed_attach_is_ignored(self):
         assert motherduck_locations_without_token({"path": "local.duckdb", "attach": "md:raw"}) == []
+
+
+class TestAttachedMotherDuckLocations:
+    def test_lists_only_motherduck_attachments(self):
+        target = {
+            "path": "../data/marketing_dev.duckdb",
+            "attach": [
+                {"path": "md:marketing_dlt_prod", "alias": "dlt_source"},
+                {"path": "local_raw.duckdb", "alias": "raw"},
+                "md:_share/raw_estuary/abc",
+            ],
+        }
+        assert attached_motherduck_locations(target) == ["md:marketing_dlt_prod", "md:_share/raw_estuary/abc"]
+
+    @pytest.mark.parametrize("attach", [None, "md:raw", [{"alias": "no_path"}], [42]])
+    def test_missing_or_malformed_attach_is_empty(self, attach):
+        assert attached_motherduck_locations({"path": "local.duckdb", "attach": attach}) == []
+
+    def test_the_target_path_is_not_an_attachment(self):
+        assert attached_motherduck_locations({"path": "md:warehouse"}) == []

@@ -9,15 +9,11 @@ import yaml
 from tycoon.cli import app
 
 
-def _profiles(name: str = "demo", adapter: str = "duckdb") -> dict:
-    return {
-        name: {
-            "target": "dev",
-            "outputs": {
-                "dev": {"type": adapter, "path": "../data/warehouse.duckdb", "password": "hunter2"},
-            },
-        }
-    }
+def _profiles(name: str = "demo", adapter: str = "duckdb", attach: list | None = None) -> dict:
+    dev = {"type": adapter, "path": "../data/warehouse.duckdb", "password": "hunter2"}
+    if attach is not None:
+        dev["attach"] = attach
+    return {name: {"target": "dev", "outputs": {"dev": dev}}}
 
 
 def _project(
@@ -27,6 +23,7 @@ def _project(
     schema_version: int | None = 2,
     adapter: str = "duckdb",
     profile: str = "demo",
+    attach: list | None = None,
 ) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     head = f"name: {root.name}\n"
@@ -36,7 +33,7 @@ def _project(
     dbt = root / "dbt_project"
     dbt.mkdir()
     (dbt / "dbt_project.yml").write_text(yaml.dump({"name": profile, "profile": profile, "config-version": 2}))
-    (dbt / "profiles.yml").write_text(yaml.dump(_profiles(profile, adapter)))
+    (dbt / "profiles.yml").write_text(yaml.dump(_profiles(profile, adapter, attach)))
     return root
 
 
@@ -108,6 +105,31 @@ class TestProfilesDoctor:
 
     def test_fails_on_adapter_mismatch(self, cli_runner, tmp_path, monkeypatch):
         monkeypatch.chdir(_project(tmp_path / "proj", adapter="snowflake"))
+
+        result = cli_runner.invoke(app, ["profiles", "doctor"])
+
+        assert result.exit_code == 1
+        assert "Adapter mismatch" in result.output
+
+    def test_local_target_reading_motherduck_matches_motherduck_stack(self, cli_runner, tmp_path, monkeypatch):
+        """A dev target that writes a local file and attaches MotherDuck fits stack.warehouse: motherduck (#514)."""
+        attach = [
+            {"path": "md:marketing_dlt_prod", "alias": "dlt_source"},
+            {"path": "md:_share/raw_estuary/abc", "alias": "raw_estuary"},
+        ]
+        extra = "stack:\n  warehouse: motherduck\n"
+        monkeypatch.chdir(_project(tmp_path / "proj", extra=extra, attach=attach))
+
+        result = cli_runner.invoke(app, ["profiles", "doctor"])
+
+        assert result.exit_code == 0, result.output
+        assert "Adapter mismatch" not in result.output
+        assert "reads MotherDuck (2 attachments)" in _flat(result.output)
+
+    def test_local_target_without_motherduck_fails_motherduck_stack(self, cli_runner, tmp_path, monkeypatch):
+        attach = [{"path": "raw.duckdb", "alias": "raw"}]
+        extra = "stack:\n  warehouse: motherduck\n"
+        monkeypatch.chdir(_project(tmp_path / "proj", extra=extra, attach=attach))
 
         result = cli_runner.invoke(app, ["profiles", "doctor"])
 
