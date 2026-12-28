@@ -14,6 +14,7 @@ from rich.panel import Panel
 from tycoon.config import config
 from tycoon.constants import MAX_PYTHON_EXCLUSIVE as _MAX_PYTHON_EXCLUSIVE
 from tycoon.constants import MIN_PYTHON as _MIN_PYTHON
+from tycoon.core.errors import DbtProfileInvalid
 from tycoon.dbt_profiles import local_duckdb_file, resolve_profile
 from tycoon.motherduck import TOKEN_ENV, has_motherduck_token
 from tycoon.project import BITool, IngestionTool, TransformationTool, WarehouseType
@@ -453,6 +454,8 @@ def _check_dbt_profile() -> None:
 
     try:
         _check_warehouse_directory(project)
+    except DbtProfileInvalid:
+        pass  # run_profile_checks has already reported it
     except (
         OSError,
         ValueError,
