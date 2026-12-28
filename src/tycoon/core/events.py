@@ -49,6 +49,13 @@ class SchemaSnapshot(BaseEvent):
 # because dbt only skips a node downstream of a failure, which is counted.
 DBT_ERROR_STATUSES = frozenset({"error", "fail", "runtime error", "partial success"})
 
+# The dbt commands whose node results say whether a model built or a test passed.
+# ``docs generate`` and ``compile`` write run_results.json too, and mark every
+# node they compile ``success``, failing tests included. The commands are listed
+# so that one dbt adds later doesn't count as a build until it is known to be one.
+# ``tycoon_city/catalog/run_history.py`` keeps its own copy, since it can't import tycoon.
+DBT_EXECUTING_COMMANDS = frozenset({"build", "retry", "run", "seed", "snapshot", "test"})
+
 
 class DbtRunCompleted(BaseEvent):
     event_type: Literal["dbt_run_completed"] = "dbt_run_completed"

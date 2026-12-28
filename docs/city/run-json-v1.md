@@ -89,6 +89,10 @@ you do to a recent one. The index lists exactly those — so an id it lists
 always has a document, and an id it does not is a 404 — and says
 `showing the newest N of M runs` when it has hidden any. Absence stays named.
 
+Invocations that only compiled, such as `dbt docs generate`, are not runs here:
+dbt marks every node they compile `success`, but nothing was built. They are
+left out of the index and of both counts, and their ids are a 404.
+
 ## `runs/<id>.json` — one run
 
 | Key | Type | Meaning |
