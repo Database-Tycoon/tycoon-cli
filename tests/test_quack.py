@@ -67,6 +67,10 @@ class TestTokenLifecycle:
 # ---------------------------------------------------------------------------
 
 
+# A syntax error, and a date that can't exist (#783), which PyYAML reports with a plain ValueError.
+_INVALID_YAML = [b"other: [unclosed\n", b"other: 2026-02-30\n"]
+
+
 class TestUnreadableSecrets:
     def _write(self, tmp_path, content: bytes):
         path = quack.secrets_path(tmp_path)
@@ -96,10 +100,10 @@ class TestUnreadableSecrets:
         token = quack.ensure_token(tmp_path)
         assert quack.load_token(tmp_path) == token
 
-    def test_invalid_yaml_is_not_overwritten(self, tmp_path):
+    @pytest.mark.parametrize("content", _INVALID_YAML)
+    def test_invalid_yaml_is_not_overwritten(self, tmp_path, content):
         # Reading treats it as "no token", so `tycoon data query` keeps working
         # in file mode, but writing a token would discard the file's contents.
-        content = b"other: [unclosed\n"
         path = self._write(tmp_path, content)
         assert quack.load_token(tmp_path) is None
         with pytest.raises(quack.QuackTokenError, match="is not valid YAML"):
@@ -557,6 +561,21 @@ class TestQueryViaQuack:
         assert result.exit_code == 0, result.output
         connect.assert_called_once_with("tok")
         assert "Quack" in result.output  # label flags the routing
+
+    @pytest.mark.parametrize("secrets", _INVALID_YAML)
+    def test_invalid_yaml_is_read_as_no_token(self, cli_runner, tmp_path, monkeypatch, secrets):
+        import duckdb
+
+        self._bind(tmp_path, monkeypatch)
+        (tmp_path / "data").mkdir()
+        duckdb.connect(str(tmp_path / "data" / "warehouse.duckdb")).close()
+        (tmp_path / ".tycoon").mkdir()
+        (tmp_path / ".tycoon" / "secrets.yml").write_bytes(secrets)
+
+        result = cli_runner.invoke(app, ["data", "query", "SELECT 42 AS answer"])
+
+        assert result.exit_code == 0, result.output
+        assert "42" in result.stdout
 
     @pytest.mark.parametrize("secrets", ["[]\n", "false\n", 'quack: {token: "bad token;"}\n'])
     def test_an_unreadable_token_falls_back_to_the_warehouse_file(self, cli_runner, tmp_path, monkeypatch, secrets):

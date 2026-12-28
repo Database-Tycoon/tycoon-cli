@@ -96,7 +96,8 @@ def _read_secrets(path: Path) -> dict | None:
         ) from exc
     try:
         data = yaml.safe_load(text)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
+        # PyYAML raises a plain ValueError for a value it can't build, such as the date 2026-02-30.
         return None
     if data is None:
         return {}
