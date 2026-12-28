@@ -21,7 +21,7 @@ import typer
 from rich.markup import escape
 
 from tycoon.config import config, redact_secrets
-from tycoon.core.errors import MetadataError, MetadataUnavailable, failure_summary
+from tycoon.core.errors import DbtProfileInvalid, MetadataError, MetadataUnavailable, failure_summary
 from tycoon.core.events import DBT_ERROR_STATUSES, DbtRunCompleted, SourceFreshnessChecked
 from tycoon.core.metadata import MetadataBackend, MetadataLocation
 from tycoon.dbt_profiles import (
@@ -381,7 +381,7 @@ def _resolve_for_run(
     three ready to splice into a dbt CLI invocation. Any of the first two may
     be ``None`` if the user is happy with dbt's own discovery; ``target`` is
     always set. ``raw_target`` is the resolved output's own settings, empty
-    when no profile was found.
+    when no profile was found. Exits 1 when the profile is malformed.
     """
     project = config.project
     project_root = config.root
@@ -393,14 +393,18 @@ def _resolve_for_run(
         target=target,
     )
 
-    resolved = resolve_profile(
-        project_root=project_root,
-        dbt_project_dir=dbt_dir,
-        project_dbt_profiles_dir=project.dbt_profiles_dir if project else None,
-        project_dbt_profile=project.dbt_profile if project else None,
-        project_dbt_target=project.dbt_target if project else None,
-        overrides=overrides,
-    )
+    try:
+        resolved = resolve_profile(
+            project_root=project_root,
+            dbt_project_dir=dbt_dir,
+            project_dbt_profiles_dir=project.dbt_profiles_dir if project else None,
+            project_dbt_profile=project.dbt_profile if project else None,
+            project_dbt_target=project.dbt_target if project else None,
+            overrides=overrides,
+        )
+    except DbtProfileInvalid as exc:
+        error(escape(f"{exc} {exc.fix}" if exc.fix else str(exc)))
+        raise typer.Exit(1) from None
 
     if resolved is not None:
         return resolved.profiles_yml.parent, resolved.profile, resolved.target, resolved.raw_target
