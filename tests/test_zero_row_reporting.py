@@ -17,7 +17,6 @@ from tycoon.cli import app
 from tycoon.core.events import RunCompleted, RunStarted
 from tycoon.ingestion.runner import _build_run_completed, run_source
 from tycoon.project import ResourceConfig, SourceConfig
-from tycoon.utils.console import console
 from tests.test_history import _seed_events, _write_tycoon_yml
 from tests.test_templates_e2e import _init_template, _rebind_config, _seed_widgets_csv
 
@@ -284,7 +283,7 @@ needs_tzset = pytest.mark.skipif(
 @pytest.fixture
 def status_project(tmp_path: Path, monkeypatch) -> Iterator[Path]:
     _write_tycoon_yml(tmp_path, with_sources=True)
-    monkeypatch.setattr(console, "width", 200)
+    monkeypatch.setenv("COLUMNS", "200")
     monkeypatch.chdir(tmp_path)
     if hasattr(time, "tzset"):
         # Last Sync prints local time; pin it so the clock times asserted below hold on any machine.
@@ -453,7 +452,7 @@ def test_emptied_input_shows_as_zero_rows_in_status_and_history(cli_runner, tmp_
     input_dir = project / "data" / "input"
     _seed_widgets_csv(input_dir, count=5)
     _rebind_config(monkeypatch, project)
-    monkeypatch.setattr(console, "width", 200)
+    monkeypatch.setenv("COLUMNS", "200")
     try:
         assert cli_runner.invoke(app, ["data", "sources", "run", "files"]).exit_code == 0
         for csv in input_dir.glob("*.csv"):

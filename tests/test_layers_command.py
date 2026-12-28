@@ -271,7 +271,6 @@ class TestLayers:
         from tycoon.config import TycoonConfig
         from tycoon.core.events import RunCompleted
         from tycoon.metadata_backends.duckdb_file import DuckDBFileBackend
-        from tycoon.utils.console import console
 
         _write_manifest(project, _MANIFEST_NODES)
         with DuckDBFileBackend(metadata_db_path(project)) as backend:
@@ -285,7 +284,7 @@ class TestLayers:
             )
         # `data history` reads the module-level config, as in test_history.py.
         monkeypatch.setattr(history_mod, "config", TycoonConfig(project_root=project))
-        monkeypatch.setattr(console, "width", 200)
+        monkeypatch.setenv("COLUMNS", "200")
         with monkeypatch.context() as tz:
             tz.setenv("TZ", "America/New_York")
             time.tzset()

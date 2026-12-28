@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from tests.motherduck_scratch import motherduck_scratch_db  # noqa: F401  (fixture re-export)
+
+# Rich fixes a console's width when it is created if COLUMNS is set by then, and
+# tycoon creates its console on import. An exported COLUMNS would make a test's
+# own `monkeypatch.setenv("COLUMNS", ...)` do nothing.
+os.environ.pop("COLUMNS", None)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
