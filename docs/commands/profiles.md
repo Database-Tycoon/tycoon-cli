@@ -85,7 +85,9 @@ Validates four things:
 2. The named profile is present in that file.
 3. The target is defined under the profile's `outputs:` block.
 4. The adapter (`duckdb` / `snowflake` / `bigquery` / `redshift`) matches
-   `stack.warehouse` in `tycoon.yml`.
+   `stack.warehouse` in `tycoon.yml`. A `duckdb` target that writes a local
+   file counts as a match for `stack.warehouse: motherduck` when its
+   `attach:` entries open at least one MotherDuck database.
 
 Exits 0 on success, 1 on the first hard failure. Adapter mismatch is the
 most common real-world catch:
