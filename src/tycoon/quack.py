@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import shlex
 import socket
 import stat
 import sys
@@ -53,7 +54,7 @@ _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class QuackTokenError(RuntimeError):
-    """Raised when ``.tycoon/secrets.yml`` can't be read or holds an invalid Quack token."""
+    """Raised when ``.tycoon/secrets.yml`` can't be read or written, or holds an invalid Quack token."""
 
 
 class QuackStartError(TycoonError):
@@ -80,7 +81,7 @@ def _tighten_permissions(path: Path) -> None:
 
 
 def _read_secrets(path: Path) -> dict | None:
-    """Parse ``secrets.yml`` into a dict, or None if it isn't valid YAML.
+    """Parse ``secrets.yml`` into a dict, empty if there is no file, or None if it isn't valid YAML.
 
     Raises QuackTokenError when the file can't be read, isn't UTF-8 text, or
     its top level isn't a mapping, so `tycoon start` reports it instead of a
@@ -88,6 +89,8 @@ def _read_secrets(path: Path) -> dict | None:
     """
     try:
         text = path.read_text(encoding="utf-8")
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
     except UnicodeDecodeError:
         raise QuackTokenError(f"{path} is not UTF-8 text. Fix or delete that file and rerun `tycoon start`.") from None
     except OSError as exc:
@@ -113,11 +116,10 @@ def load_token(project_root: Path) -> str | None:
 
     Raises QuackTokenError if a token is present but malformed — it would be
     interpolated into SQL string literals, so it must never be used. Also
-    raises it when the file isn't UTF-8 text or doesn't hold a YAML mapping.
+    raises it when the file can't be read, isn't UTF-8 text or doesn't hold a
+    YAML mapping.
     """
     path = secrets_path(project_root)
-    if not path.exists():
-        return None
     _tighten_permissions(path)
     data = _read_secrets(path)
     if data is None:
@@ -148,6 +150,8 @@ def ensure_token(project_root: Path) -> str:
     Idempotent: an existing token is returned untouched. The first call writes
     ``.tycoon/secrets.yml`` (preserving any other keys already there) and makes
     sure ``.tycoon/`` is gitignored so the token never lands in version control.
+
+    Raises QuackTokenError when the file can't be read or written.
     """
     existing = load_token(project_root)
     if existing:
@@ -155,22 +159,36 @@ def ensure_token(project_root: Path) -> str:
 
     token = generate_token()
     path = secrets_path(project_root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    data: dict = {}
-    if path.exists():
-        parsed = _read_secrets(path)
-        if parsed is None:
-            # Rewriting would drop everything else in the file, so stop here.
-            raise QuackTokenError(
-                f"{path} is not valid YAML, so tycoon can't add a Quack token to it "
-                "without losing its contents. Fix or delete that file and rerun `tycoon start`."
-            )
-        data = parsed
+    data = _read_secrets(path)
+    if data is None:
+        # Rewriting would drop everything else in the file, so stop here.
+        raise QuackTokenError(
+            f"{path} is not valid YAML, so tycoon can't add a Quack token to it "
+            "without losing its contents. Fix or delete that file and rerun `tycoon start`."
+        )
     if not isinstance(data.get("quack"), dict):
         # A bare `quack:` line (None) or any other non-mapping value.
         data["quack"] = {}
     data["quack"]["token"] = token
+    try:
+        _write_secrets(path, data)
+    except PermissionError as exc:
+        folder = path.parent if path.parent.is_dir() else project_root
+        raise QuackTokenError(
+            f"Could not write {path}: {exc.strerror}. Give your user write access, for example with "
+            f'`sudo chown -R "$USER" {shlex.quote(str(folder))}`, and rerun `tycoon start`.'
+        ) from exc
+    except OSError as exc:
+        raise QuackTokenError(
+            f"Could not write {path}: {exc.strerror or exc}. Fix that and rerun `tycoon start`."
+        ) from exc
+
+    _ensure_gitignored(project_root)
+    return token
+
+
+def _write_secrets(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     # Owner-only *before* the token lands on disk: with default modes (0644)
     # any other local user could read it and connect to the served warehouse.
     try:
@@ -181,9 +199,6 @@ def ensure_token(project_root: Path) -> str:
         # semantics as _tighten_permissions rather than failing startup.
         pass
     path.write_text(yaml.safe_dump(data, default_flow_style=False, sort_keys=False))
-
-    _ensure_gitignored(project_root)
-    return token
 
 
 def _ensure_gitignored(project_root: Path) -> None:

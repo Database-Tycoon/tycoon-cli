@@ -7,8 +7,10 @@ available, exercising the actual `quack.connect` SQL.
 
 from __future__ import annotations
 
+import os
 import stat
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -169,6 +171,81 @@ class TestSecretsHardening:
     def test_generated_tokens_pass_validation(self, tmp_path):
         token = quack.ensure_token(tmp_path)
         assert quack.load_token(tmp_path) == token  # no raise
+
+
+# ---------------------------------------------------------------------------
+# A secrets.yml that can't be written (#784): a clean QuackTokenError, no traceback
+# ---------------------------------------------------------------------------
+
+_not_root = pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: 0)() == 0, reason="needs POSIX modes, and root ignores them"
+)
+
+
+@pytest.fixture
+def tycoon_dir(tmp_path):
+    """The project's ``.tycoon/``, made removable again after the test."""
+    folder = tmp_path / "my project" / ".tycoon"
+    folder.mkdir(parents=True)
+    yield folder
+    folder.parent.chmod(0o755)
+    if folder.exists():
+        folder.chmod(0o755)
+
+
+class TestUnwritableSecrets:
+    @_not_root
+    def test_read_only_file_owned_by_another_user(self, tycoon_dir, monkeypatch):
+        path = tycoon_dir / "secrets.yml"
+        path.write_text("other: 1\n")
+        path.chmod(0o444)
+        # Only the owner may chmod a file, so tycoon can't make this one writable itself.
+        monkeypatch.setattr(Path, "chmod", MagicMock(side_effect=PermissionError(1, "Operation not permitted")))
+
+        with pytest.raises(quack.QuackTokenError) as caught:
+            quack.ensure_token(tycoon_dir.parent)
+
+        monkeypatch.undo()
+        assert f"Could not write {path}: Permission denied." in str(caught.value)
+        assert f"sudo chown -R \"$USER\" '{tycoon_dir}'" in str(caught.value)  # quoted: the path has a space
+        assert path.read_text() == "other: 1\n"
+
+    @_not_root
+    def test_read_only_folder(self, tycoon_dir):
+        tycoon_dir.chmod(0o555)
+        with pytest.raises(quack.QuackTokenError, match="Could not write .*secrets.yml: Permission denied"):
+            quack.ensure_token(tycoon_dir.parent)
+
+    @_not_root
+    def test_read_only_project_without_a_tycoon_folder(self, tycoon_dir):
+        project = tycoon_dir.parent
+        tycoon_dir.rmdir()
+        project.chmod(0o555)
+        with pytest.raises(quack.QuackTokenError) as caught:
+            quack.ensure_token(project)
+        # `.tycoon` doesn't exist, so the fix has to name the folder that does.
+        assert f"sudo chown -R \"$USER\" '{project}'`" in str(caught.value)
+
+    @_not_root
+    def test_folder_that_cannot_be_opened(self, tycoon_dir):
+        tycoon_dir.chmod(0o000)
+        with pytest.raises(quack.QuackTokenError, match="Could not read .*secrets.yml"):
+            quack.load_token(tycoon_dir.parent)
+        with pytest.raises(quack.QuackTokenError, match="Could not read .*secrets.yml"):
+            quack.ensure_token(tycoon_dir.parent)
+
+    def test_a_cause_other_than_permissions_does_not_suggest_chown(self, tycoon_dir):
+        (tycoon_dir / "secrets.yml").symlink_to(tycoon_dir / "missing" / "secrets.yml")
+        with pytest.raises(quack.QuackTokenError, match="Could not write .*: No such file or directory") as caught:
+            quack.ensure_token(tycoon_dir.parent)
+        assert "chown" not in str(caught.value)
+
+    def test_a_file_in_place_of_the_folder(self, tycoon_dir):
+        tycoon_dir.rmdir()
+        tycoon_dir.write_text("")
+        assert quack.load_token(tycoon_dir.parent) is None
+        with pytest.raises(quack.QuackTokenError, match="Could not write .*: File exists"):
+            quack.ensure_token(tycoon_dir.parent)
 
 
 # ---------------------------------------------------------------------------
@@ -431,7 +508,6 @@ class TestStartServerStep:
 @pytest.mark.subprocess_e2e
 def test_start_exits_1_with_no_pids_file_when_no_servers_start(tmp_path):
     """When every targeted server fails to start, `tycoon start` exits 1 and writes no PID file."""
-    import os
     import shutil
     import subprocess
 
@@ -488,32 +564,11 @@ def test_start_reports_a_malformed_token_without_a_traceback(tmp_path, project_n
     The message names the secrets file, so a project path holding Rich markup
     must print literally, not crash or vanish.
     """
-    import os
-    import shutil
-    import subprocess
-
-    binary = shutil.which("tycoon")
-    if not binary:
-        pytest.skip("`tycoon` binary not on PATH. Run via `uv run pytest` so the venv's bin dir is active.")
     project = tmp_path / project_name
     (project / ".tycoon").mkdir(parents=True)
-    (project / "data").mkdir()
-    (project / "data" / "warehouse.duckdb").touch()
-    (project / "tycoon.yml").write_text(
-        "name: t\nversion: 0.1.0\ndatabase:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\nsources: {}\n"
-    )
     (project / ".tycoon" / "secrets.yml").write_text('quack:\n  token: "bad token\'; DROP"\n')
-    # The check runs only once Quack is available, which CI can't guarantee, so
-    # the child process reports it available.
-    hooks = tmp_path / "hooks"
-    hooks.mkdir()
-    (hooks / "sitecustomize.py").write_text("import tycoon.quack\ntycoon.quack.extension_available = lambda: True\n")
-    # A wide terminal keeps the path on one line so it can be matched whole.
-    env = {**os.environ, "PYTHONPATH": str(hooks), "HOME": str(tmp_path / "home"), "COLUMNS": "1000"}
 
-    result = subprocess.run(
-        [binary, "start", "--only", "quack"], cwd=project, env=env, capture_output=True, text=True, timeout=60
-    )
+    result = _start_quack(project)
 
     assert result.returncode == 1, result.stdout + result.stderr
     output = result.stdout + result.stderr
@@ -521,6 +576,47 @@ def test_start_reports_a_malformed_token_without_a_traceback(tmp_path, project_n
     assert "Traceback" not in output
     assert project_name in output
     assert "([A-Za-z0-9_-])" in output
+
+
+@_not_root
+@pytest.mark.subprocess_e2e
+def test_start_reports_a_secrets_file_it_cannot_write(tycoon_dir):
+    """A `.tycoon/` another user owns gives one line with the fix, and exit 1 (#784)."""
+    tycoon_dir.chmod(0o555)
+
+    result = _start_quack(tycoon_dir.parent)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "Traceback" not in output
+    (line,) = [line for line in output.splitlines() if "Could not write" in line]
+    assert str(tycoon_dir / "secrets.yml") in line
+    assert "sudo chown" in line
+
+
+def _start_quack(project):
+    """Run the installed `tycoon start --only quack` in ``project``."""
+    import shutil
+    import subprocess
+
+    binary = shutil.which("tycoon")
+    if not binary:
+        pytest.skip("`tycoon` binary not on PATH. Run via `uv run pytest` so the venv's bin dir is active.")
+    (project / "data").mkdir()
+    (project / "data" / "warehouse.duckdb").touch()
+    (project / "tycoon.yml").write_text(
+        "name: t\nversion: 0.1.0\ndatabase:\n  raw: data/raw.duckdb\n  warehouse: data/warehouse.duckdb\nsources: {}\n"
+    )
+    # The check runs only once Quack is available, which CI can't guarantee, so
+    # the child process reports it available.
+    hooks = project.parent / "hooks"
+    hooks.mkdir()
+    (hooks / "sitecustomize.py").write_text("import tycoon.quack\ntycoon.quack.extension_available = lambda: True\n")
+    # A wide terminal keeps the path on one line so it can be matched whole.
+    env = {**os.environ, "PYTHONPATH": str(hooks), "HOME": str(project.parent / "home"), "COLUMNS": "1000"}
+    return subprocess.run(
+        [binary, "start", "--only", "quack"], cwd=project, env=env, capture_output=True, text=True, timeout=60
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -576,6 +672,24 @@ class TestQueryViaQuack:
         assert "(Quack)" not in result.stdout
         assert "Reading the warehouse file directly" in result.stderr
         assert str(quack.secrets_path(tmp_path)) in result.stderr
+
+    @_not_root
+    def test_a_tycoon_folder_that_cannot_be_opened_falls_back_to_the_warehouse_file(
+        self, cli_runner, tycoon_dir, monkeypatch
+    ):
+        import duckdb
+
+        project = tycoon_dir.parent
+        self._bind(project, monkeypatch)
+        (project / "data").mkdir()
+        duckdb.connect(str(project / "data" / "warehouse.duckdb")).close()
+        tycoon_dir.chmod(0o000)
+
+        result = cli_runner.invoke(app, ["data", "query", "SELECT 42 AS answer"])
+
+        assert result.exit_code == 0, result.output
+        assert "42" in result.stdout
+        assert "Reading the warehouse file directly" in result.stderr
 
     def test_raw_query_never_uses_quack(self, cli_runner, tmp_path, monkeypatch):
         """--raw is file-based; the Quack server only holds the warehouse."""
