@@ -934,9 +934,7 @@ class TestLocalTimeAcrossCommands:
 
     @needs_tzset
     def test_status_and_history_show_the_same_local_clock_time(self, history_project, cli_runner, monkeypatch):
-        from tycoon.utils.console import console
-
-        monkeypatch.setattr(console, "width", 200)
+        monkeypatch.setenv("COLUMNS", "200")
         _write_tycoon_yml(history_project, with_sources=True)
         _seed_events(
             history_project,
