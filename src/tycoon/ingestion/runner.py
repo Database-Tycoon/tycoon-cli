@@ -186,8 +186,10 @@ def _local_glob_matches_nothing(bucket_url: str, file_glob: str) -> bool:
 
     import glob as glob_module
 
+    # dlt's local filesystem source uses Python glob, then drops directory matches.
+    # A directory alone must never trigger an empty replace load.
     pattern = str(local_dir / file_glob)
-    return not glob_module.glob(pattern, recursive=True)
+    return not any(Path(match).is_file() for match in glob_module.iglob(pattern, recursive=True))
 
 
 def _local_fs_path(url: str) -> Path | None:

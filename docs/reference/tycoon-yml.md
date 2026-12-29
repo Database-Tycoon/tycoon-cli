@@ -115,6 +115,10 @@ single local file, given as a plain path or a `file://` URL. For a directory, `f
 unset: tycoon reads the file's directory and matches just that file name.
 Setting both a file `path` and a `file_glob` is an error.
 
+If a local pattern matches only directories, tycoon warns and leaves the existing
+table untouched. For example, `**/*.csv` skips a directory named `sales.csv`
+and a hidden file named `.sales.csv`. Use `**/.sales.csv` to select that file.
+
 Source types not in `tycoon data sources catalog` need to be installed
 via `tycoon data sources add <type>` first (it runs `dlt init`
 under the hood and stages the source files under the resolved sources
