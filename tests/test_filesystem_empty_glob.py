@@ -41,6 +41,32 @@ def pipeline_cleanup() -> Iterator[list[str]]:
 
 
 class TestEmptyGlobLeavesTableUntouched:
+    def test_recursive_glob_matching_only_a_directory_keeps_the_table(
+        self, tmp_path: Path, pipeline_cleanup: list[str], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        name = "test_gh318_sales"
+        pipeline_cleanup.append(name)
+        input_dir = tmp_path / "input"
+        nested = input_dir / "nested"
+        nested.mkdir(parents=True)
+        raw_db_path = tmp_path / "raw.duckdb"
+        source = SourceConfig(
+            type="filesystem", schema="raw_files", config={"path": str(input_dir), "file_glob": "**/*.csv"}
+        )
+        _write_csv(nested / ".hidden.csv", rows=4)
+        _write_csv(nested / "sales.csv", rows=3)
+        run_source(name, source, raw_db_path=raw_db_path)
+        assert _row_count(raw_db_path, "raw_files", name) == 3
+
+        # The wildcard skips .hidden.csv and dlt filters out the directory.
+        (nested / "sales.csv").unlink()
+        (nested / "sales.csv").mkdir()
+        _pipeline, load_info = run_source(name, source, raw_db_path=raw_db_path)
+
+        assert _row_count(raw_db_path, "raw_files", name) == 3
+        assert load_info is None
+        assert "no files matched glob '**/*.csv'" in capsys.readouterr().out
+
     def test_empty_glob_rerun_keeps_previously_loaded_rows(self, tmp_path, pipeline_cleanup, capsys):
         name = "test_gh240_sales"
         pipeline_cleanup.append(name)

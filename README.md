@@ -32,6 +32,8 @@ tycoon data analyze files
 tycoon data transform run
 ```
 
+If the local CSV pattern matches only directories, tycoon skips the load and keeps the rows from the last run.
+
 ### Live API (uses the PokéAPI)
 
 A live walkthrough that hits a real public API — no credentials, no signup. Uses the non-interactive `--no-prompt` flag so the whole arc is scriptable; drop the flag and the equivalent `--base-url` / `--resources` flags if you'd rather walk through the interactive prompts.
