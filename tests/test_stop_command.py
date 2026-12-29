@@ -1,4 +1,4 @@
-"""`tycoon stop` without a PID file only stops what it is told to (#517)."""
+"""`tycoon stop` only stops what it recorded or is told to (#517, #782)."""
 
 from __future__ import annotations
 
@@ -173,6 +173,98 @@ def test_stopping_one_server_keeps_the_others_pid(project, killed):
     assert not pid_file.exists()
 
 
+def _write_pid_file(project, pids: dict[str, int]):
+    pid_file = project / ".tycoon" / "run" / "pids.json"
+    pid_file.parent.mkdir(parents=True)
+    pid_file.write_text(json.dumps(pids))
+    return pid_file
+
+
+def _rill_port_in_use(port: int) -> list[int]:
+    return [4242] if port == stop._SERVER_PORTS["rill"] else []
+
+
+def test_force_stops_a_named_server_missing_from_the_pid_file(project, killed, monkeypatch):
+    pid_file = _write_pid_file(project, {"quack": 4343})
+    monkeypatch.setattr(stop, "listening_pids", _rill_port_in_use)
+
+    result = CliRunner().invoke(app, ["stop", "rill", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert killed == [("rill", 4242)]
+    assert "PID 4242 [bold]rill start[/bold]" in result.output
+    assert json.loads(pid_file.read_text()) == {"quack": 4343}
+
+
+def test_named_server_missing_from_the_pid_file_needs_force(project, killed, monkeypatch):
+    pid_file = _write_pid_file(project, {"quack": 4343})
+    monkeypatch.setattr(stop, "listening_pids", _rill_port_in_use)
+
+    result = CliRunner().invoke(app, ["stop", "rill"])
+
+    assert result.exit_code == 1, result.output
+    assert killed == []
+    assert "rill: not in the PID file" in result.output
+    assert "tycoon stop rill --force" in result.output
+    assert "Nothing to stop" not in result.output
+    assert json.loads(pid_file.read_text()) == {"quack": 4343}
+
+
+@pytest.mark.parametrize("args", [[], ["--force"]])
+def test_unnamed_server_missing_from_the_pid_file_is_only_reported(project, killed, monkeypatch, args):
+    pid_file = _write_pid_file(project, {"quack": 4343})
+    monkeypatch.setattr(stop, "listening_pids", _rill_port_in_use)
+
+    result = CliRunner().invoke(app, ["stop", *args])
+
+    assert result.exit_code == 0, result.output
+    assert killed == [("quack", 4343)]
+    assert "PID 4242" in result.output
+    assert "tycoon stop rill --force" in result.output
+    assert not pid_file.exists()
+
+
+def test_unnamed_missing_server_is_not_mentioned_when_its_port_is_free(project, killed, monkeypatch):
+    _write_pid_file(project, {"quack": 4343})
+    monkeypatch.setattr(stop, "listening_pids", lambda port: [])
+
+    result = CliRunner().invoke(app, ["stop"])
+
+    assert result.exit_code == 0, result.output
+    assert killed == [("quack", 4343)]
+    assert "rill" not in result.output
+
+
+def test_recorded_server_stops_when_another_named_one_is_not_running(project, killed, monkeypatch):
+    _write_pid_file(project, {"quack": 4343})
+    monkeypatch.setattr(stop, "listening_pids", lambda port: [])
+
+    result = CliRunner().invoke(app, ["stop", "rill", "quack"])
+
+    assert result.exit_code == 0, result.output
+    assert killed == [("quack", 4343)]
+    assert "rill: nothing listening" in result.output
+    assert "Nothing to stop" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("args", "exit_code", "expected_kills"),
+    [(["rill"], 1, []), (["rill", "--force"], 1, []), ([], 0, [("quack", 4343)])],
+)
+def test_failed_lookup_with_a_partial_pid_file(project, killed, monkeypatch, args, exit_code, expected_kills):
+    def failed_lookup(port: int) -> list[int]:
+        raise process.PortLookupError("lsof failed", fix="Stop the servers by hand.")
+
+    _write_pid_file(project, {"quack": 4343})
+    monkeypatch.setattr(stop, "listening_pids", failed_lookup)
+
+    result = CliRunner().invoke(app, ["stop", *args])
+
+    assert result.exit_code == exit_code, result.output
+    assert killed == expected_kills
+    assert "could not check what is listening" in result.output
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -180,7 +272,8 @@ def _free_port() -> int:
 
 
 @pytest.mark.subprocess_e2e
-def test_real_listener_survives_without_force_and_stops_with_it(tmp_path):
+@pytest.mark.parametrize("recorded", [None, {"quack": 99999999}], ids=["no-pid-file", "partial-pid-file"])
+def test_real_listener_survives_without_force_and_stops_with_it(tmp_path, recorded):
     binary = shutil.which("tycoon")
     if not binary:
         pytest.skip("`tycoon` binary not on PATH. Run via `uv run pytest` so the venv's bin dir is active.")
@@ -203,6 +296,8 @@ def test_real_listener_survives_without_force_and_stops_with_it(tmp_path):
         assert listener.stdout.readline().strip() == "up"
         (tmp_path / "project").mkdir()
         (tmp_path / "project" / "tycoon.yml").write_text(_YML)
+        if recorded is not None:
+            _write_pid_file(tmp_path / "project", recorded)
         # Point `rill` at the test's port, so the real 9009 is never touched.
         hooks = tmp_path / "hooks"
         hooks.mkdir()
