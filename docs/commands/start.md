@@ -55,16 +55,26 @@ Arguments:
   SERVICES...       Specific server(s) to stop. Defaults to all (rill, quack).
 
 Options:
-  --force           With no PID file, also stop whatever is listening on the servers' ports.
+  --force           Also stop whatever is listening on the port of a server you name that isn't in the PID file, or on every server's port when there is no PID file.
 ```
 
 Sends SIGTERM to every PID that `tycoon start` recorded in `.tycoon/run/pids.json` and waits for clean shutdown. Naming a service stops only that one; the other entries stay in the file, so a later `tycoon stop` still finds them.
 
 Without that file, tycoon can't tell its own servers from another project's Rill or an unrelated program on port 9009 or 9494. It lists what is listening on those ports, stops nothing, and exits 1. Rerun with `--force` to stop them. If tycoon can't check the ports at all, for example because `lsof` is not installed, it stops nothing and exits 1, with or without `--force`.
 
+The file can also exist but not list a server that is running. In that case:
+
+- `tycoon stop rill` stops nothing on Rill's port. It shows what is listening there, tells you how to stop it, and exits 1.
+- `tycoon stop rill --force` stops whatever is listening on Rill's port.
+- `tycoon stop`, with or without `--force`, stops only the servers in the file. If something is listening on the port of a server that isn't in the file, it shows the process and leaves it running.
+
+!!! warning "`--force` goes by port number only"
+    When a server isn't in the PID file, `--force` doesn't check which program is on the port. It can stop another project's Rill, or an unrelated program that uses port 9009 or 9494, along with any processes that program started. Run the command without `--force` first to see what is listening.
+
 ```bash
 tycoon stop                  # all services
 tycoon stop rill             # one service
+tycoon stop rill --force     # rill isn't in the PID file: stop whatever listens on 9009
 tycoon stop --force          # no PID file: stop whatever listens on 9009 and 9494
 ```
 
