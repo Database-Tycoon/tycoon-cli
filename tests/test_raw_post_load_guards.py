@@ -335,8 +335,8 @@ class TestLocalRawFromAnOlderTycoon:
         assert result.exit_code == 0, result.output
         staging = _staging(project)
         assert set(staging) == _STAGING_FILES
-        assert "        id,\n        amount\n" in staging["files/stg_files__orders.sql"]
-        assert "        Signed Up as signed_up\n" in staging["files/stg_files__users.sql"]
+        assert '        "id",\n        "amount"\n' in staging["files/stg_files__orders.sql"]
+        assert '        "Signed Up" as "signed_up"\n' in staging["files/stg_files__users.sql"]
         assert "_dlt" not in staging["files/stg_files__orders.sql"].split("cleaned as")[1]
 
     def test_a_missing_raw_file_keeps_its_message_and_is_not_created(self, project, cli_runner):

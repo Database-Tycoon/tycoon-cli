@@ -188,13 +188,13 @@ def _generate_metrics_view_yaml(
             ]
         elif classification == "sum_measure":
             measures_lines += [
-                f"- expression: sum({col_name})",
+                f"- expression: sum({quote_identifier(col_name)})",
                 f"  label: Total {label}",
                 "  format_d3: ','",
             ]
         elif classification == "avg_measure":
             measures_lines += [
-                f"- expression: avg({col_name})",
+                f"- expression: avg({quote_identifier(col_name)})",
                 f"  label: Avg {label}",
                 "  format_d3: ',.2f'",
             ]

@@ -18,6 +18,7 @@ import yaml
 
 from tycoon.core.destination import Destination
 from tycoon.destinations import DuckDBDestination
+from tycoon.utils.duckdb_utils import quote_identifier
 
 
 class GenerateResult(NamedTuple):
@@ -98,9 +99,9 @@ def _generate_sql(
     for col_name, _ in columns:
         clean = _clean_column_name(col_name)
         if clean == col_name:
-            col_lines.append(f"        {col_name}")
+            col_lines.append(f"        {quote_identifier(col_name)}")
         else:
-            col_lines.append(f"        {col_name} as {clean}")
+            col_lines.append(f"        {quote_identifier(col_name)} as {quote_identifier(clean)}")
 
     col_block = ",\n".join(col_lines)
 
