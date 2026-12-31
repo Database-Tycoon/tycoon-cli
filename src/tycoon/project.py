@@ -226,6 +226,29 @@ def _validate_identifier(kind: str, value: str) -> str:
     return value
 
 
+class CsvOptions(BaseModel):
+    """How to read CSV files that aren't plain comma-separated text with a header on the first line.
+
+    Unlike the other tycoon.yml models this one rejects unknown keys: a typo
+    here would silently load the file with the wrong layout.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    delimiter: str | None = Field(default=None, min_length=1, description="Column separator (default: a comma)")
+    skiprows: int | None = Field(default=None, ge=0, description="Lines to skip before the header row")
+    quotechar: str | None = Field(
+        default=None, min_length=1, max_length=1, description="Character that quotes a value (default: a double quote)"
+    )
+    escapechar: str | None = Field(
+        default=None, min_length=1, max_length=1, description="Character that escapes a quote inside a value"
+    )
+    encoding: str | None = Field(default=None, min_length=1, description="Text encoding (default: utf-8)")
+
+    def pandas_kwargs(self) -> dict[str, Any]:
+        return self.model_dump(exclude_none=True)
+
+
 class ResourceConfig(YmlModel):
     """One named resource within a multi-resource filesystem source.
 
@@ -240,6 +263,7 @@ class ResourceConfig(YmlModel):
         default="",
         description="Glob pattern for files to include, relative to path. Leave unset when path is a single file.",
     )
+    csv: CsvOptions | None = Field(default=None, description="How to read this resource's CSV files")
 
     @field_validator("table_name")
     @classmethod
