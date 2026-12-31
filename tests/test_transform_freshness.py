@@ -254,7 +254,7 @@ def test_dbt_usage_error_is_recorded_with_dbt_exit_code(project: Project) -> Non
 def test_motherduck_target_without_token_is_refused_before_dbt(project: Project) -> None:
     project.write_freshness_sources(PASSING)
     (project.root / "dbt_project" / "profiles.yml").write_text(
-        "csv_import:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: md:analytics\n"
+        "demo:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: md:analytics\n"
     )
 
     result = project.tycoon("data", "transform", "freshness")
