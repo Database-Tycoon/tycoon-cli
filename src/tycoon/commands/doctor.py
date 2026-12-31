@@ -17,6 +17,7 @@ from tycoon.constants import MIN_PYTHON as _MIN_PYTHON
 from tycoon.dbt_profiles import local_duckdb_file, resolve_profile
 from tycoon.motherduck import TOKEN_ENV, has_motherduck_token
 from tycoon.project import BITool, IngestionTool, TransformationTool, WarehouseType
+from tycoon.rill_binary import find_rill, rill_missing_message
 from tycoon.utils.console import error, header, info, success, warn
 
 console = Console()
@@ -235,6 +236,12 @@ def _check_rill_project():
         success("Rill project found.")
     else:
         warn("Rill project not found. `tycoon data analyze --rill` will create it.")
+
+    rill = find_rill()
+    if rill:
+        success(f"Rill binary found at {escape(rill)}.")
+    else:
+        warn(escape(rill_missing_message()))
 
 
 def _motherduck_sign_in_files(home: Path) -> list[Path]:

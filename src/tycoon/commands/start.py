@@ -116,10 +116,10 @@ def _resolve_targets(skip: list[str], only: list[str]) -> list[str]:
 def _preflight_checks(targets: list[str]) -> None:
     """Warn if required binaries are missing before starting."""
     if "rill" in targets:
-        import shutil
+        from tycoon.rill_binary import find_rill, rill_missing_message
 
-        if not shutil.which("rill"):
-            warn("rill not found — skipping.")
+        if find_rill() is None:
+            warn(f"Skipping Rill. {escape(rill_missing_message())}")
             targets.remove("rill")
 
     if "quack" in targets:
@@ -148,8 +148,12 @@ def _start_server(name: str) -> subprocess.Popen | None:
     from tycoon.constants import PORTS
 
     if name == "rill":
+        from tycoon.rill_binary import find_rill
+
+        rill = find_rill()
+        assert rill is not None  # checked by _preflight_checks
         return subprocess.Popen(
-            ["rill", "start", str(config.rill_dir)],
+            [rill, "start", str(config.rill_dir)],
             cwd=config.root,
         )
 
