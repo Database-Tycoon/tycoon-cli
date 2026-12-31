@@ -266,7 +266,7 @@ class TestBlankScaffold:
     def test_existing_gitignore_keeps_user_lines_and_gains_missing_rules(self, tmp_path, monkeypatch):
         """gh-494: a repo that already has a .gitignore (for example one
         written by an older tycoon, with `**/profiles.yml` and no exception)
-        keeps its own lines and gets only the missing secret rules. The
+        keeps its own lines and gets only the missing rules. The
         user's blanket `**/profiles.yml` is not undercut by a negation."""
         monkeypatch.chdir(tmp_path)
         original = ".env\n**/profiles.yml\n"
@@ -277,7 +277,8 @@ class TestBlankScaffold:
         content = (tmp_path / ".gitignore").read_text()
         assert (tmp_path / "dbt_project" / "profiles.yml").exists()
         assert content.startswith(original)
-        assert content[len(original) :].splitlines()[-1] == ".dlt/secrets.toml"
+        added = [line for line in content[len(original) :].splitlines() if line and not line.startswith("#")]
+        assert added == [".dlt/secrets.toml", "data/parquet/", "rill/tmp/"]
         assert "!dbt_project/profiles.yml" not in content
 
     def test_scaffolded_yml_loads_with_load_project(self, tmp_path, monkeypatch):
@@ -1328,3 +1329,63 @@ class TestEnsureGitignoreSecretRules:
         assert ignored(".dlt/secrets.toml")
         assert ignored("elsewhere/profiles.yml")
         assert not ignored("dbt_project/profiles.yml")
+
+
+class TestGitignoreCoversUserData:
+    """gh-809: a plain `git add .` doesn't stage raw data or copies of it."""
+
+    DATA_FILES = [
+        "data/input/customers.csv",
+        "data/input/2026/january.csv",
+        "data/parquet/raw_files/customers.parquet",
+        "data/parquet/_tycoon/dbt_runs.parquet",
+        "rill/tmp/default/duckdb/main.db",
+    ]
+
+    @staticmethod
+    def _staged(project) -> str:
+        import shutil
+        import subprocess
+
+        if shutil.which("git") is None:
+            pytest.skip("git not installed")
+        subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+        return subprocess.run(["git", "add", "-n", "."], cwd=project, check=True, capture_output=True, text=True).stdout
+
+    def _write_data_files(self, project) -> None:
+        for name in self.DATA_FILES:
+            path = project / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("private\n")
+
+    def test_new_project_stages_only_the_sample(self, cli_runner, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["init", "--template", "csv-import", "--no-venv"])
+        assert result.exit_code == 0, result.output
+        self._write_data_files(tmp_path)
+
+        staged = self._staged(tmp_path)
+
+        assert [name for name in self.DATA_FILES if name in staged] == []
+        assert "data/input/widgets.csv" in staged
+        assert "rill/rill.yaml" in staged
+
+    def test_upgrade_adds_the_generated_data_rules_but_not_data_input(self, cli_runner, tmp_path, monkeypatch):
+        """A project from an older tycoon may commit data/input on purpose."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "tycoon.yml").write_text("name: demo\n")
+        (tmp_path / ".gitignore").write_text(".env\n.dlt/secrets.toml\n**/profiles.yml\nrill/tmp/\n")
+        self._write_data_files(tmp_path)
+
+        first = cli_runner.invoke(app, ["init", "--upgrade"])
+        after_first = (tmp_path / ".gitignore").read_text()
+        second = cli_runner.invoke(app, ["init", "--upgrade"])
+
+        assert first.exit_code == second.exit_code == 0
+        assert "Added data/parquet/ to .gitignore." in " ".join(first.output.split())
+        assert after_first.count("rill/tmp/") == 1
+        assert (tmp_path / ".gitignore").read_text() == after_first
+        staged = self._staged(tmp_path)
+        assert "data/input/customers.csv" in staged
+        assert "data/parquet" not in staged
+        assert "rill/tmp" not in staged

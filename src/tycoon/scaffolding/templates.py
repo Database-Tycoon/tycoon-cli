@@ -116,6 +116,14 @@ data/*.duckdb
 data/*.duckdb.wal
 *.duckdb.wal
 
+# Your source files. Delete these two lines to commit them.
+data/input/*
+!data/input/widgets.csv
+
+# Copies of your data: Parquet exports and Rill's cache
+data/parquet/
+rill/tmp/
+
 # Python
 __pycache__/
 *.pyc
@@ -155,6 +163,12 @@ _GITIGNORE_DBT_PROFILE_EXCEPTION = """\
 _GITIGNORE_SECRET_RULES = (".env", ".dlt/secrets.toml", "**/profiles.yml")
 _GITIGNORE_DBT_PROFILE_RULE = "!dbt_project/profiles.yml"
 _GITIGNORE_SECRET_MARKER = "# Added by tycoon: keep secrets out of commits"
+
+# The generated-data rules from _GITIGNORE_CONTENT, appended the same way.
+# data/input/ is left out: files there are the user's own, and an existing
+# project may be committing them on purpose.
+_GITIGNORE_DATA_RULES = ("data/parquet/", "rill/tmp/")
+_GITIGNORE_DATA_MARKER = "# Added by tycoon: keep generated copies of your data out of commits"
 
 
 def scaffold_blank_project(
@@ -753,7 +767,7 @@ def scaffold_from_template(
 
 
 def _write_gitignore(target: Path, *, track_dbt_profile: bool = False) -> None:
-    """Write ``.gitignore``, or add tycoon's secret rules to an existing one.
+    """Write ``.gitignore``, or add tycoon's secret and generated-data rules to an existing one.
 
     ``track_dbt_profile`` un-ignores ``dbt_project/profiles.yml``. Pass it
     only when tycoon itself scaffolded that dbt project; any other
@@ -762,10 +776,11 @@ def _write_gitignore(target: Path, *, track_dbt_profile: bool = False) -> None:
     gitignore = target / ".gitignore"
     if gitignore.exists():
         added = ensure_gitignore_secret_rules(target, track_dbt_profile=track_dbt_profile)
+        added += ensure_gitignore_data_rules(target)
         if added:
             info(f"Added {', '.join(added)} to the existing .gitignore")
         else:
-            info(".gitignore already ignores tycoon's secret files")
+            info(".gitignore already ignores tycoon's secret and generated data files")
     else:
         exception = _GITIGNORE_DBT_PROFILE_EXCEPTION if track_dbt_profile else ""
         gitignore.write_text(_GITIGNORE_CONTENT.replace("_DBT_PROFILE_EXCEPTION_SLOT\n", exception))
@@ -792,16 +807,34 @@ def ensure_gitignore_secret_rules(target: Path, *, track_dbt_profile: bool = Fal
         # Only alongside a **/profiles.yml this call adds: a blanket rule the
         # user wrote themselves is never undercut by a negation from tycoon.
         missing.append(_GITIGNORE_DBT_PROFILE_RULE)
-    if not missing:
-        return []
+    _append_gitignore_rules(gitignore, existing, _GITIGNORE_SECRET_MARKER, missing)
+    return missing
 
+
+def ensure_gitignore_data_rules(target: Path) -> list[str]:
+    """Append any of tycoon's generated-data rules missing from ``target/.gitignore``.
+
+    Same contract as :func:`ensure_gitignore_secret_rules`: user lines are
+    left alone, a rule counts as present only as that exact line, and the
+    rules that were added are returned.
+    """
+    gitignore = target / ".gitignore"
+    existing = gitignore.read_text() if gitignore.exists() else ""
+    present = {line.strip() for line in existing.splitlines()}
+    missing = [rule for rule in _GITIGNORE_DATA_RULES if rule not in present]
+    _append_gitignore_rules(gitignore, existing, _GITIGNORE_DATA_MARKER, missing)
+    return missing
+
+
+def _append_gitignore_rules(gitignore: Path, existing: str, marker: str, rules: list[str]) -> None:
+    if not rules:
+        return
     prefix = existing
     if prefix and not prefix.endswith("\n"):
         prefix += "\n"
     if prefix:
         prefix += "\n"
-    gitignore.write_text(prefix + _GITIGNORE_SECRET_MARKER + "\n" + "\n".join(missing) + "\n")
-    return missing
+    gitignore.write_text(prefix + marker + "\n" + "\n".join(rules) + "\n")
 
 
 def scaffold_rill_dir(rill_dir: Path) -> None:

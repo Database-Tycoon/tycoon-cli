@@ -25,7 +25,8 @@ Options:
   --list-templates         List available templates and exit
   -p, --param TEXT         Template parameter in 'name=value' form (repeatable)
   --upgrade                Migrate tycoon.yml to the current schema version,
-                           add missing secret rules to .gitignore, and exit
+                           add missing secret and data rules to .gitignore,
+                           and exit
 ```
 
 ### [`tycoon register dbt`](../commands/register.md#tycoon-register-dbt)
