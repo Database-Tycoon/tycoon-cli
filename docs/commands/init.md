@@ -50,7 +50,7 @@ my-project/
 └── .gitignore
 ```
 
-If the directory already has a `.gitignore`, `init` keeps your lines and appends any of its secret rules (`.env`, `.dlt/secrets.toml`, `**/profiles.yml`) and generated-data rules (`data/parquet/`, `rill/tmp/`) that are missing, under `# Added by tycoon` comments. Running `init --upgrade` in an existing project does the same.
+If the directory already has a `.gitignore`, `init` keeps your lines and appends any of its secret rules (`.env`, `.dlt/secrets.toml`, `**/profiles.yml`) and generated-data rules (`data/parquet/`, `rill/tmp/`) that are missing, under `# Added by tycoon` comments. A generated-data rule is skipped if you have an exception under that folder, such as `!data/parquet/reference.parquet`. Running `init --upgrade` in an existing project does the same.
 
 A `.gitignore` that `init` creates also ignores the files you put in `data/input/`, apart from the sample. To commit your source files, delete the two `data/input` lines. An existing `.gitignore` doesn't get those lines, because the project may already commit files from there.
 

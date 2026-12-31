@@ -1389,3 +1389,20 @@ class TestGitignoreCoversUserData:
         assert "data/input/customers.csv" in staged
         assert "data/parquet" not in staged
         assert "rill/tmp" not in staged
+
+    def test_existing_exceptions_under_a_data_folder_keep_working(self, cli_runner, tmp_path, monkeypatch):
+        """Git can't re-include a file under an ignored folder, so appending
+        `data/parquet/` would undo the user's own exception."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "tycoon.yml").write_text("name: demo\n")
+        (tmp_path / ".gitignore").write_text("data/parquet/*\n!/data/parquet/reference.parquet\n")
+        self._write_data_files(tmp_path)
+        (tmp_path / "data" / "parquet" / "reference.parquet").write_text("public\n")
+
+        result = cli_runner.invoke(app, ["init", "--upgrade"])
+
+        assert result.exit_code == 0, result.output
+        staged = self._staged(tmp_path)
+        assert "data/parquet/reference.parquet" in staged
+        assert "data/parquet/raw_files" not in staged
+        assert "rill/tmp" not in staged

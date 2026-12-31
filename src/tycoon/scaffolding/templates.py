@@ -816,12 +816,19 @@ def ensure_gitignore_data_rules(target: Path) -> list[str]:
 
     Same contract as :func:`ensure_gitignore_secret_rules`: user lines are
     left alone, a rule counts as present only as that exact line, and the
-    rules that were added are returned.
+    rules that were added are returned. A rule is also skipped when the user
+    has an exception under that folder (``!data/parquet/reference.parquet``),
+    because git can't re-include a file whose folder is ignored.
     """
     gitignore = target / ".gitignore"
     existing = gitignore.read_text() if gitignore.exists() else ""
     present = {line.strip() for line in existing.splitlines()}
-    missing = [rule for rule in _GITIGNORE_DATA_RULES if rule not in present]
+    exceptions = tuple(line[1:].lstrip("/") for line in present if line.startswith("!"))
+    missing = [
+        rule
+        for rule in _GITIGNORE_DATA_RULES
+        if rule not in present and not any(path.startswith(rule) for path in exceptions)
+    ]
     _append_gitignore_rules(gitignore, existing, _GITIGNORE_DATA_MARKER, missing)
     return missing
 
