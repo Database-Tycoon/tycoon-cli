@@ -53,7 +53,7 @@ If `stack.transformation = dbt`: confirms `dbt_project_dir` exists and contains 
 
 ### 5. Rill project
 
-If `stack.bi = rill`: confirms `rill_dir` exists. Reports a skip if `bi: none` or a different BI tool is configured.
+If `stack.bi = rill`: confirms `rill_dir` exists, and reports where the Rill binary is. Doctor looks for it on `$PATH`, then at `~/.rill/rill`, the same way `tycoon start` does, and warns with the install command when it's in neither place. Reports a skip if `bi: none` or a different BI tool is configured.
 
 ### 6. Warehouse auth
 

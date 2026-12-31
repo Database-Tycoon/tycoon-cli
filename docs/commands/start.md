@@ -17,7 +17,7 @@ By default, `tycoon start` boots both services:
 
 | Service | Port | Started when |
 |---|---|---|
-| Rill | 9009 | the `rill` binary is on `$PATH` |
+| Rill | 9009 | the `rill` binary is on `$PATH` or at `~/.rill/rill` |
 | Quack | 9494 | the DuckDB **Quack** extension loads (`core_nightly`) and the warehouse is a local file that exists |
 
 Each service runs as a managed subprocess. PIDs are tracked under `.tycoon/run/` so `tycoon stop` finds them.
@@ -72,7 +72,7 @@ tycoon stop --force          # no PID file: stop whatever listens on 9009 and 94
 
 `tycoon start` skips services whose underlying tool isn't available:
 
-- **Rill** — needs the `rill` binary on `$PATH` (`curl https://rill.sh | sh`)
+- **Rill** — needs the `rill` binary on `$PATH` or at `~/.rill/rill` (`curl https://rill.sh | sh`). The one on `$PATH` wins when both exist.
 - **Quack** — needs the DuckDB Quack extension to be loadable (currently `core_nightly` only)
 
 If a service is missing its dependency, `tycoon start` prints a one-line note and continues with the others.
