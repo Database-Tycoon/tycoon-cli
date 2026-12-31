@@ -11,7 +11,12 @@ from dbt.contracts.project import BANNED_PROJECT_NAMES, Project as DbtProject
 
 from tycoon.cli import app
 from tycoon.project import SCHEMA_VERSION, load_project
-from tycoon.scaffolding.templates import _sanitize_dbt_name, list_templates, scaffold_blank_project
+from tycoon.scaffolding.templates import (
+    _sanitize_dbt_name,
+    get_template_path,
+    list_templates,
+    scaffold_blank_project,
+)
 
 # `init` builds the project's own .venv as part of scaffolding (gh-262);
 # fake that out here so these tests don't shell out to real uv.
@@ -491,20 +496,43 @@ class TestTemplateScaffold:
         assert "Using 'NYC_Demo' as the dbt project name" in out
         assert "Your Tycoon project name stays 'NYC Demo'." in out
 
-    def test_template_shipped_dbt_project_keeps_its_name(self, cli_runner, tmp_path, monkeypatch):
-        """A template's own dbt_project.yml is copied as is: --name does not
-        rename it and no dbt name message is printed, as confirmed in #676."""
+    @pytest.mark.parametrize(
+        ("name", "dbt_name"),
+        [("rc-demo", "rc_demo"), ("2026 sales", "_2026_sales"), ("yes", "yes"), ("dbt", "_dbt"), ("shop", "shop")],
+    )
+    def test_name_flag_renames_the_dbt_project_a_template_ships(
+        self, cli_runner, tmp_path, monkeypatch, name, dbt_name
+    ):
+        """--name reaches the template's own dbt project and profile (#814)."""
         monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["init", "--template", "csv-import", "--name", name, "--no-venv"])
+        assert result.exit_code == 0, result.stdout
+        assert yaml.safe_load((tmp_path / "tycoon.yml").read_text())["name"] == name
+        dbt = yaml.safe_load((tmp_path / "dbt_project" / "dbt_project.yml").read_text())
+        assert (dbt["name"], dbt["profile"]) == (dbt_name, dbt_name)
+        profiles_text = (tmp_path / "dbt_project" / "profiles.yml").read_text()
+        assert list(yaml.safe_load(profiles_text)) == [dbt_name]
+        assert "# dbt-duckdb profile for the csv-import template." in profiles_text
+        out = " ".join(result.stdout.split())
+        assert (f"Using '{dbt_name}' as the dbt project name" in out) == (dbt_name != name)
+
+    def test_template_shipped_dbt_project_keeps_its_name_without_the_flag(self, cli_runner, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = cli_runner.invoke(app, ["init", "--template", "csv-import", "--no-venv"])
+        assert result.exit_code == 0, result.stdout
+        shipped = get_template_path("csv-import") / "dbt_project"
+        for filename in ("dbt_project.yml", "profiles.yml"):
+            assert (tmp_path / "dbt_project" / filename).read_text() == (shipped / filename).read_text()
+        assert "as the dbt project name" not in " ".join(result.stdout.split())
+
+    def test_name_flag_leaves_an_existing_dbt_project_alone(self, cli_runner, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        mine = tmp_path / "dbt_project" / "dbt_project.yml"
+        mine.parent.mkdir()
+        mine.write_text("name: csv_import\nprofile: csv_import\n")
         result = cli_runner.invoke(app, ["init", "--template", "csv-import", "--name", "rc-demo", "--no-venv"])
         assert result.exit_code == 0, result.stdout
-        assert yaml.safe_load((tmp_path / "tycoon.yml").read_text())["name"] == "rc-demo"
-        dbt = yaml.safe_load((tmp_path / "dbt_project" / "dbt_project.yml").read_text())
-        assert dbt["name"] == "csv_import"
-        profiles = yaml.safe_load((tmp_path / "dbt_project" / "profiles.yml").read_text())
-        assert dbt["profile"] == "csv_import"
-        assert "csv_import" in profiles
-        out = " ".join(result.stdout.split())
-        assert "as the dbt project name" not in out
+        assert mine.read_text() == "name: csv_import\nprofile: csv_import\n"
 
     def test_valid_dbt_name_is_not_reported(self, cli_runner, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)

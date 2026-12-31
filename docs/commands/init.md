@@ -97,6 +97,7 @@ The name shows up in:
 
 - `tycoon.yml`'s `name:` field
 - dlt pipeline names (`my-analytics-files-pipeline`)
+- The dbt project and profile names, with characters dbt doesn't allow replaced (`my_analytics`). `init` tells you when the two differ.
 
 ## After init
 

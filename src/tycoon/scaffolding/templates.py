@@ -300,6 +300,41 @@ def _sanitize_dbt_name(name: str) -> str:
     return profile_name
 
 
+def _dbt_name_for_project(name: str) -> str:
+    """Return the dbt name for a Tycoon project, telling the user when it differs."""
+    dbt_name = _sanitize_dbt_name(name)
+    if dbt_name != name:
+        # dbt rejects the Tycoon name as written; say so instead of
+        # letting tycoon.yml and dbt_project.yml disagree silently (#676).
+        info(
+            f"Using '{escape(dbt_name)}' as the dbt project name "
+            "(dbt allows only letters, digits and underscores, with no leading digit "
+            f"or reserved name). Your Tycoon project name stays '{escape(name)}'."
+        )
+    return dbt_name
+
+
+def _rename_template_dbt_project(dbt_dir: Path, project_name: str) -> None:
+    """Rename the dbt project and profile a template ships to match ``--name`` (#814).
+
+    Edits the lines that carry the template's name rather than reloading the
+    YAML, so the comments in both files survive. dbt finds the profile by the
+    ``profile:`` value, so the two files have to change together.
+    """
+    dbt_yml = dbt_dir / "dbt_project.yml"
+    profiles_yml = dbt_dir / "profiles.yml"
+    if not dbt_yml.exists():
+        return
+    shipped = re.escape(str((yaml.safe_load(dbt_yml.read_text()) or {}).get("name")))
+    # Quoted when YAML would read the bare name as something else, such as `yes`.
+    scalar = yaml.safe_dump([_dbt_name_for_project(project_name)], default_flow_style=True).strip()[1:-1]
+
+    renamed = re.sub(rf"(?m)^((?:name|profile):[ ]*){shipped}(?=\s|$)", rf"\g<1>{scalar}", dbt_yml.read_text())
+    dbt_yml.write_text(renamed)
+    if profiles_yml.exists():
+        profiles_yml.write_text(re.sub(rf"(?m)^{shipped}(?=:)", scalar, profiles_yml.read_text()))
+
+
 def _scaffold_dbt_project(
     dbt_dir: Path,
     name: str,
@@ -315,15 +350,7 @@ def _scaffold_dbt_project(
     that has already done it and would otherwise repeat its warning.
     """
     dbt_dir.mkdir(parents=True, exist_ok=True)
-    profile_name = _sanitize_dbt_name(name)
-    if profile_name != name:
-        # dbt rejects the Tycoon name as written; say so instead of
-        # letting tycoon.yml and dbt_project.yml disagree silently (#676).
-        info(
-            f"Using '{escape(profile_name)}' as the dbt project name "
-            "(dbt allows only letters, digits and underscores, with no leading digit "
-            f"or reserved name). Your Tycoon project name stays '{escape(name)}'."
-        )
+    profile_name = _dbt_name_for_project(name)
 
     (dbt_dir / "dbt_project.yml").write_text(
         yaml.dump(
@@ -633,7 +660,8 @@ def scaffold_from_template(
     with the resolved values.
 
     ``project_name``, when given, replaces the template's ``name:`` in the
-    copied ``tycoon.yml``. When omitted, the template's own name is kept.
+    copied ``tycoon.yml``, and names the dbt project and profile the template
+    ships. When omitted, the template's own names are kept.
     """
     template_path = get_template_path(template_name)
 
@@ -659,6 +687,7 @@ def scaffold_from_template(
     # Copy any subdirectories from the template (e.g. dbt_project/, rill/)
     # The template.yml metadata file itself is not copied into the target —
     # it's build-time metadata, not runtime config.
+    copied_dbt_project = False
     for item in template_path.iterdir():
         if item.name in ("tycoon.yml", "README", _TEMPLATE_METADATA_FILENAME):
             continue
@@ -668,6 +697,7 @@ def scaffold_from_template(
                 warn(f"{item.name}/ already exists, skipping")
             else:
                 shutil.copytree(item, dst)
+                copied_dbt_project = copied_dbt_project or item.name == "dbt_project"
                 success(f"Created {item.name}/ from template")
         elif item.is_file():
             if dst.exists():
@@ -684,6 +714,8 @@ def scaffold_from_template(
     # name is written literally, never expanded as a {{ placeholder }}.
     if created_yml and project_name:
         set_project_name(target, project_name)
+        if copied_dbt_project:
+            _rename_template_dbt_project(target / "dbt_project", project_name)
 
     # data/
     (target / "data").mkdir(parents=True, exist_ok=True)
