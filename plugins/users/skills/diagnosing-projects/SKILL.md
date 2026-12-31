@@ -71,7 +71,7 @@ wheels). A bad interpreter fails at `data transform run`, far from the cause.
 - "Unique file handle conflict" on dbt runs means the raw and warehouse
   paths point at the same file; they must differ in `tycoon.yml`'s
   `database:` block.
-- Rill reads Parquet exports under `data/parquet/` rather than the DuckDB
+- Rill reads Parquet exports under `rill/tycoon_data/` rather than the DuckDB
   files precisely to avoid these locks; that is by design.
 
 ## "No tycoon.yml found" in the wrong place

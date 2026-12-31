@@ -177,9 +177,8 @@ def test_a_dashboard_refresh_that_fails_for_another_cause_still_warns(cli_runner
     _dbt_writes(
         project, {"elapsed_time": 1.0, "args": {}, "results": [{"unique_id": "model.fx.a", "status": "success"}]}
     )
-    (project / "rill").mkdir()
-    (project / "data" / "parquet").mkdir(parents=True)
-    (project / "data" / "parquet" / "_tycoon").write_text("a file where the Parquet export directory should be\n")
+    (project / "rill" / "tycoon_data").mkdir(parents=True)
+    (project / "rill" / "tycoon_data" / "_tycoon").write_text("a file where the Parquet export directory should be\n")
 
     result = cli_runner.invoke(app, ["data", "transform", "run"])
 

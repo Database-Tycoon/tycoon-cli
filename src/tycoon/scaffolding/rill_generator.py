@@ -1,7 +1,7 @@
 """Auto-generate Rill sources, metrics views, and explore dashboards.
 
 Architecture (Rill 0.86 + local_file connector):
-  1. Export each raw table to a Parquet file under {data_dir}/parquet/{schema_name}/
+  1. Export each raw table to a Parquet file under {rill_dir}/tycoon_data/{schema_name}/
   2. Write a Rill source YAML (type: source, connector: local_file) per table
   3. Write a metrics_view YAML referencing the source name
   4. Write an explore YAML referencing the metrics_view
@@ -14,7 +14,6 @@ The olap_connector in rill.yaml is set to 'duckdb' (Rill's built-in in-memory OL
 
 from __future__ import annotations
 
-import os
 import re
 import warnings
 from pathlib import Path
@@ -41,6 +40,10 @@ _DLT_INTERNAL_TABLES = {
     "_dlt_pipeline_state",
     "_dlt_version",
 }
+
+
+# Holds every Parquet export, inside the Rill project directory.
+_RILL_DATA_DIRNAME = "tycoon_data"
 
 
 # ---------------------------------------------------------------------------
@@ -122,27 +125,30 @@ def _classify_column(col_name: str, data_type: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _source_yaml_path(parquet_path: Path, rill_dir: Path) -> str:
-    """``parquet_path`` expressed relative to the Rill project directory.
+def _rill_data_dir(rill_dir: Path, subdir: str) -> Path:
+    """Create and return the directory inside the Rill project that holds one set of Parquet exports.
 
-    Rill resolves a ``local_file`` ``path:`` against its own project root, so
-    either form loads locally, but an absolute path pins the generated
-    project to one machine. These YAMLs get committed, so an absolute path
-    breaks every other clone and CI, and rewrites itself into the diff each
-    time the project is regenerated. A relative path stays portable and
-    keeps the committed file stable (gh-275).
-
-    ``os.path.abspath`` rather than ``Path.resolve`` so a symlinked ``data/``
-    stays inside the project in the YAML instead of leaking the link target,
-    and ``as_posix`` so a Windows checkout writes the same forward slashes.
+    Rill refuses a ``local_file`` path outside its own project, so the exports
+    have to live under ``rill_dir`` (gh-807). The directory ignores itself in
+    git because the files copy the user's data, and a project scaffolded by an
+    older tycoon has no rule for it.
     """
-    try:
-        rel = os.path.relpath(os.path.abspath(parquet_path), os.path.abspath(rill_dir))
-        return Path(rel).as_posix()
-    except ValueError:
-        # Windows: no relative path exists across drives. An absolute path is
-        # wrong-but-working, which beats emitting nothing.
-        return str(parquet_path)
+    root = rill_dir / _RILL_DATA_DIRNAME
+    target = root / subdir
+    target.mkdir(parents=True, exist_ok=True)
+    gitignore = root / ".gitignore"
+    if not gitignore.exists():
+        gitignore.write_text("# Created by tycoon: Parquet copies of your data, never commit them.\n*\n")
+    return target
+
+
+def _source_yaml_path(parquet_path: Path, rill_dir: Path) -> str:
+    """``parquet_path`` relative to the Rill project, with forward slashes.
+
+    These YAMLs get committed. An absolute path would break every other clone
+    and rewrite itself into the diff on each regeneration (gh-275).
+    """
+    return parquet_path.relative_to(rill_dir).as_posix()
 
 
 def _generate_source_yaml(parquet_path: Path, rill_dir: Path) -> str:
@@ -244,7 +250,7 @@ def generate_rill_config(
     output_dir is the rill/ project directory.
 
     Creates:
-    - {raw_db_path.parent}/parquet/{schema_name}/{table}.parquet — one per table
+    - tycoon_data/{schema_name}/{table}.parquet — one per table
     - sources/{model_name}.yaml — reads from the parquet file via local_file connector
     - metrics/{model_name}_mv.yaml — metrics view
     - dashboards/{model_name}.yaml — explore dashboard
@@ -313,8 +319,7 @@ def generate_rill_config(
     # ------------------------------------------------------------------
     # 2. Export tables to Parquet
     # ------------------------------------------------------------------
-    parquet_dir = raw_db_path.parent / "parquet" / schema_name
-    parquet_dir.mkdir(parents=True, exist_ok=True)
+    parquet_dir = _rill_data_dir(output_dir, schema_name)
 
     table_parquet_paths: dict[str, Path] = {}
 
@@ -610,7 +615,7 @@ def refresh_usage_dashboards(project_root: Path, rill_dir: Path) -> list[str]:
     """Re-export metadata.duckdb → Parquet and emit Rill dashboard YAMLs.
 
     Reads ``.tycoon/metadata.duckdb`` at ``project_root``, re-exports
-    four Parquet files under ``data/parquet/_tycoon/``, and writes (or
+    four Parquet files under ``tycoon_data/_tycoon/`` in the Rill project, and writes (or
     overwrites) the sources/metrics_view/explore YAMLs for the dlt and
     dbt usage dashboards. Dashboards without any captured data are
     skipped so Rill doesn't show empty explores.
@@ -635,7 +640,7 @@ def refresh_usage_dashboards(project_root: Path, rill_dir: Path) -> list[str]:
     if not (has_dlt or has_dbt):
         return []
 
-    parquet_dir = project_root / "data" / "parquet" / _USAGE_PARQUET_SUBDIR
+    parquet_dir = _rill_data_dir(rill_dir, _USAGE_PARQUET_SUBDIR)
     parquet_paths = export_to_parquet(metadata_db, parquet_dir)
 
     written: list[str] = [str(p) for p in parquet_paths.values()]

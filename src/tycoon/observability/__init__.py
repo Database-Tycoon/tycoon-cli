@@ -27,7 +27,7 @@ Display
 -------
 
 ``export_to_parquet`` re-writes four Parquet files under
-``data/parquet/_tycoon/``. The Rill dashboard YAMLs emitted by
+``rill/tycoon_data/_tycoon/``. The Rill dashboard YAMLs emitted by
 ``rill_generator.refresh_usage_dashboards`` point at those Parquets via
 Rill's ``local_file`` connector.
 
