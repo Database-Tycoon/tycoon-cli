@@ -16,8 +16,11 @@ Quick start
        tycoon data sources run files
 
 3. The parsed rows are written to data/files_raw.duckdb under the
-   raw_files schema.  Each file becomes its own table named after the
-   file (without extension).
+   raw_files schema.  All the files are merged into one table named
+   "files", which suits files that share the same columns.  To load
+   files with different columns, give each its own table with
+   "resources:" in tycoon.yml, as in the CSV recipe:
+   https://database-tycoon.github.io/tycoon-cli/recipes/csv-to-dashboard/
 
 Loading Parquet files instead
 ------------------------------
@@ -39,8 +42,6 @@ Then re-run:
 Notes
 -----
 
-- Subdirectory globs (e.g. "**/*.csv") are also supported but will load
-  raw file metadata rather than parsed rows.  Use a flat glob ("*.csv"
-  or "*.parquet") to get row-level data.
+- Subdirectory globs (e.g. "**/*.csv") are also supported.
 - The path value can be an S3 or GCS URL (e.g. s3://my-bucket/prefix)
   if the appropriate credentials are configured in your environment.
