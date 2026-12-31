@@ -510,7 +510,7 @@ class TestGenerateRillConfig:
             output_dir=rill_dir,
         )
 
-        parquet_dir = test_db.parent / "parquet" / "test_schema"
+        parquet_dir = rill_dir / "tycoon_data" / "test_schema"
         assert (parquet_dir / "my_table.parquet").exists()
 
 
@@ -1233,7 +1233,7 @@ class TestRefreshUsageDashboards:
         assert (rill_dir / "dashboards" / "_tycoon_dlt_usage.yaml").exists()
         assert not (rill_dir / "dashboards" / "_tycoon_dbt_usage.yaml").exists()
 
-        parquet_dir = tmp_path / "data" / "parquet" / "_tycoon"
+        parquet_dir = rill_dir / "tycoon_data" / "_tycoon"
         assert (parquet_dir / "dlt_runs.parquet").exists()
         assert (parquet_dir / "dlt_rows_by_table.parquet").exists()
 

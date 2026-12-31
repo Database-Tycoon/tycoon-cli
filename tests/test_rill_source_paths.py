@@ -4,11 +4,13 @@ into Rill ``local_file`` source YAMLs.
 Regression cover for gh-275: these YAMLs are committed to the user's project
 repo, so an absolute path pins the generated project to one machine: it
 breaks on every other clone and in CI, and rewrites itself into the diff on
-each regeneration.
+each regeneration. gh-807 adds that the path can't leave the Rill project.
 """
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import warnings
 from pathlib import Path
 
@@ -18,9 +20,9 @@ import pytest
 from tycoon.cli import app
 from tycoon.config import TycoonConfig, activated
 from tycoon.deprecation import TycoonWarning
+from tycoon.observability import capture_dlt
 from tycoon.scaffolding.rill_generator import (
     _generate_source_yaml,
-    _source_yaml_path,
     _write_parquet_backed_source_set,
     generate_rill_config,
 )
@@ -34,91 +36,12 @@ def _path_line(yaml_text: str) -> str:
     raise AssertionError(f"no path: line in\n{yaml_text}")
 
 
-class TestSourceYamlPathIsRelative:
-    """The emitted path must be relative to the Rill project directory.
+class TestSourcePathStaysInsideTheRillProject:
+    """Rill refuses a ``local_file`` path outside its own project directory (gh-807)."""
 
-    Rill resolves ``local_file`` paths against its own project root, so the
-    relative form is what keeps the generated project portable.
-    """
-
-    def test_sibling_data_dir_becomes_a_parent_relative_path(self, tmp_path: Path) -> None:
-        # The real layout: <project>/rill/ alongside <project>/data/parquet/.
+    def test_written_source_points_at_the_export_with_a_portable_path(self, tmp_path: Path) -> None:
         rill_dir = tmp_path / "rill"
-        parquet = tmp_path / "data" / "parquet" / "_tycoon" / "dbt_nodes.parquet"
-
-        assert _source_yaml_path(parquet, rill_dir) == "../data/parquet/_tycoon/dbt_nodes.parquet"
-
-    def test_generated_yaml_carries_no_absolute_path(self, tmp_path: Path) -> None:
-        rill_dir = tmp_path / "rill"
-        parquet = tmp_path / "data" / "parquet" / "_tycoon" / "dbt_runs.parquet"
-
-        yaml_text = _generate_source_yaml(parquet, rill_dir)
-        path_value = _path_line(yaml_text)
-
-        assert not Path(path_value).is_absolute()
-        # The machine-specific prefix must not survive into the committed file.
-        assert str(tmp_path) not in yaml_text
-        assert yaml_text.startswith("type: source\nconnector: local_file\n")
-
-    def test_parquet_nested_under_the_rill_dir_needs_no_parent_hop(self, tmp_path: Path) -> None:
-        rill_dir = tmp_path / "rill"
-        parquet = rill_dir / "data" / "orders.parquet"
-
-        assert _source_yaml_path(parquet, rill_dir) == "data/orders.parquet"
-
-    def test_path_resolves_back_to_the_original_file(self, tmp_path: Path) -> None:
-        """The relative path must still point at the same file from rill_dir."""
-        rill_dir = tmp_path / "rill"
-        rill_dir.mkdir()
-        parquet = tmp_path / "data" / "parquet" / "_tycoon" / "dbt_nodes.parquet"
-        parquet.parent.mkdir(parents=True)
-        parquet.write_bytes(b"PAR1")
-
-        emitted = _source_yaml_path(parquet, rill_dir)
-
-        assert (rill_dir / emitted).resolve() == parquet.resolve()
-
-    def test_symlinked_data_dir_stays_inside_the_project(self, tmp_path: Path) -> None:
-        """A ``data/`` symlinked to another disk must not leak its target."""
-        project = tmp_path / "proj"
-        rill_dir = project / "rill"
-        rill_dir.mkdir(parents=True)
-        external = tmp_path / "ext" / "data"
-        (external / "parquet").mkdir(parents=True)
-        (project / "data").symlink_to(external, target_is_directory=True)
-        parquet = project / "data" / "parquet" / "orders.parquet"
-        parquet.write_bytes(b"PAR1")
-
-        emitted = _source_yaml_path(parquet, rill_dir)
-
-        assert emitted == "../data/parquet/orders.parquet"
-        assert (rill_dir / emitted).resolve() == parquet.resolve()
-
-    def test_emitted_path_uses_forward_slashes_only(self, tmp_path: Path) -> None:
-        """Committed YAML must not change when a Windows checkout regenerates it."""
-        rill_dir = tmp_path / "rill"
-        parquet = tmp_path / "data" / "parquet" / "_tycoon" / "dbt_nodes.parquet"
-
-        yaml_text = _generate_source_yaml(parquet, rill_dir)
-
-        assert "\\" not in yaml_text
-        assert _path_line(yaml_text) == "../data/parquet/_tycoon/dbt_nodes.parquet"
-
-
-class TestWrittenObservabilitySourcesArePortable:
-    """End-to-end cover through the writer that actually produced the bug.
-
-    This is the load-bearing regression test: it goes through
-    ``_write_parquet_backed_source_set``, the path that generated the
-    absolute-path YAMLs found in a real project, so it fails on the old
-    behaviour rather than merely failing to import.
-    """
-
-    def test_written_source_yaml_has_no_machine_specific_path(self, tmp_path: Path) -> None:
-        rill_dir = tmp_path / "rill"
-        parquet = tmp_path / "data" / "parquet" / "_tycoon" / "dbt_nodes.parquet"
-        parquet.parent.mkdir(parents=True)
-        parquet.write_bytes(b"PAR1")
+        parquet = rill_dir / "tycoon_data" / "_tycoon" / "dbt_nodes.parquet"
 
         _write_parquet_backed_source_set(
             {"dbt_nodes": parquet},
@@ -127,12 +50,36 @@ class TestWrittenObservabilitySourcesArePortable:
         )
 
         written = (rill_dir / "sources" / "_tycoon_dbt_nodes.yaml").read_text()
-        path_value = _path_line(written)
+        assert written.startswith("type: source\nconnector: local_file\n")
+        assert _path_line(written) == "tycoon_data/_tycoon/dbt_nodes.parquet"
+        assert "\\" not in written
 
-        assert not Path(path_value).is_absolute(), f"source YAML pins the project to this machine: {path_value!r}"
-        assert str(tmp_path) not in written
-        # And it still points at the real file from the Rill project root.
-        assert (rill_dir / path_value).resolve() == parquet.resolve()
+    def test_a_symlinked_rill_dir_does_not_leak_its_target(self, tmp_path: Path) -> None:
+        (tmp_path / "elsewhere").mkdir()
+        rill_dir = tmp_path / "rill"
+        rill_dir.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+
+        assert _path_line(_generate_source_yaml(rill_dir / "tycoon_data" / "t.parquet", rill_dir)) == (
+            "tycoon_data/t.parquet"
+        )
+
+
+def _dlt_raw_db(root: Path) -> Path:
+    """A raw database holding the load log dlt writes, which run history is captured from."""
+    path = root / "data" / "loads.duckdb"
+    con = duckdb.connect(str(path))
+    try:
+        con.execute("CREATE SCHEMA shop")
+        con.execute(
+            "CREATE TABLE shop._dlt_loads (load_id VARCHAR, schema_name VARCHAR, status BIGINT, "
+            "inserted_at TIMESTAMP, schema_version_hash VARCHAR)"
+        )
+        con.execute("INSERT INTO shop._dlt_loads VALUES ('1', 'shop', 0, now()::TIMESTAMP, 'x')")
+        con.execute("CREATE TABLE shop.orders (id INTEGER, _dlt_load_id VARCHAR)")
+        con.execute("INSERT INTO shop.orders VALUES (1, '1')")
+    finally:
+        con.close()
+    return path
 
 
 def _project_with_raw_table(root: Path) -> tuple[Path, Path]:
@@ -150,6 +97,41 @@ def _project_with_raw_table(root: Path) -> tuple[Path, Path]:
     rill_dir = root / "rill"
     rill_dir.mkdir()
     return raw_db, rill_dir
+
+
+def test_every_generated_source_resolves_inside_the_rill_dir(tmp_path: Path) -> None:
+    """Raw tables and usage dashboards alike, over the sources v0.2.7 left behind."""
+    raw_db, rill_dir = _project_with_raw_table(tmp_path)
+    capture_dlt(tmp_path / ".tycoon" / "metadata.duckdb", _dlt_raw_db(tmp_path))
+    old_source = rill_dir / "sources" / "_tycoon_dlt_runs.yaml"
+    old_source.parent.mkdir()
+    old_source.write_text("type: source\nconnector: local_file\npath: ../data/parquet/_tycoon/dlt_runs.parquet\n")
+
+    with activated(TycoonConfig(project_root=tmp_path)):
+        generate_rill_config(raw_db, "shop", "shop", rill_dir)
+
+    sources = {path.stem: _path_line(path.read_text()) for path in (rill_dir / "sources").glob("*.yaml")}
+    assert sources == {
+        "stg_shop__orders": "tycoon_data/shop/orders.parquet",
+        "_tycoon_dlt_runs": "tycoon_data/_tycoon/dlt_runs.parquet",
+        "_tycoon_dlt_rows_by_table": "tycoon_data/_tycoon/dlt_rows_by_table.parquet",
+    }
+    for path in sources.values():
+        assert (rill_dir / path).is_file()
+
+
+def test_git_skips_the_exports_in_a_project_with_no_rule_for_them(tmp_path: Path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    raw_db, rill_dir = _project_with_raw_table(tmp_path)
+    with activated(TycoonConfig(project_root=tmp_path)):
+        generate_rill_config(raw_db, "shop", "shop", rill_dir)
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    staged = subprocess.run(["git", "add", "-n", "rill"], cwd=tmp_path, check=True, capture_output=True, text=True)
+
+    assert "rill/sources/stg_shop__orders.yaml" in staged.stdout
+    assert "tycoon_data" not in staged.stdout
 
 
 class TestUsageDashboardRefreshDuringGenerate:

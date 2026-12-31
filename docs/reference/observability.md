@@ -165,10 +165,10 @@ The first snapshot in a project's history doesn't produce any rows here — ther
 
 ## Parquet exports
 
-After every capture, tycoon re-exports the same data to Parquet under `data/parquet/_tycoon/`:
+After every capture, tycoon re-exports the same data to Parquet under `rill/tycoon_data/_tycoon/`:
 
 ```
-data/parquet/_tycoon/
+rill/tycoon_data/_tycoon/
 ├── dlt_runs.parquet
 ├── dlt_rows_by_table.parquet
 ├── dlt_trace_runs.parquet
@@ -181,6 +181,8 @@ data/parquet/_tycoon/
 ```
 
 The auto-generated `_tycoon_dlt_usage` and `_tycoon_dbt_usage` Rill dashboards read these via Rill's `local_file` connector. The Parquet export is what keeps dashboards current without manual refresh.
+
+The files sit inside `rill/` because Rill only reads local files from its own project directory. `rill/tycoon_data/` has its own `.gitignore`, so git skips the exports. Up to v0.2.7 they were written to `data/parquet/`, which you can delete.
 
 ## Surfaces over this data
 
