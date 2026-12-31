@@ -5,10 +5,10 @@ Scaffold dbt staging models (and optionally Rill dashboards) for a registered so
 ## Synopsis
 
 ```
-tycoon data analyze SOURCE [OPTIONS]
+tycoon data analyze NAME [OPTIONS]
 
 Arguments:
-  SOURCE   Name of a registered source
+  NAME     Name of a registered source. With --rill, a dbt model also works.
 
 Options:
   --no-dbt          Don't generate dbt staging models
@@ -35,6 +35,24 @@ When `database.raw` in `tycoon.yml` is an `md:` or `motherduck:` database, `anal
 
 `tycoon data sources run` scaffolds the same staging models after a load into MotherDuck, when the source has none yet. Pass `--no-scaffold`, or set `transform.auto_scaffold: false` in `tycoon.yml`, to skip that step.
 
+## Dashboards for dbt models
+
+Name a dbt model instead of a source to get a dashboard on the table or view dbt built:
+
+```bash
+tycoon data transform run
+tycoon data analyze fct_orders --rill
+```
+
+This exports the model to `rill/tycoon_data/_marts/<schema>/<model>.parquet` and writes `rill/sources/<model>.yaml`, `rill/metrics/<model>_mv.yaml` and `rill/dashboards/<model>.yaml`. It doesn't write dbt files.
+
+- **The data follows dbt.** Each successful `tycoon data transform run`, `tycoon data transform build` and `tycoon data run-all` exports the model again. Tycoon finds the models to export from the files in `rill/sources/`, so commit those. A fresh clone gets its Parquet files from its first build.
+- **Your edits are kept.** Files that already exist are left alone, and `--force` overwrites them. If `rill/sources/<model>.yaml` already reads other data, the command stops and asks for `--force`.
+- **Names.** A registered source wins over a model with the same name. If the model exists in more than one schema, pass `schema.model`. Two models with the same name in different schemas can't both have a dashboard, because the Rill files are named after the model.
+- **Local warehouse only.** The command exits 1 when `database.warehouse` is on MotherDuck.
+
+Every column of the model is exported. Leave columns you don't want in a dashboard out of the model.
+
 ## Examples
 
 ```bash
@@ -43,6 +61,9 @@ tycoon data analyze github
 
 # dbt + Rill in one shot
 tycoon data analyze github --rill
+
+# A dashboard on a dbt model
+tycoon data analyze fct_orders --rill
 
 # Skip dbt (Rill only) — useful when you already wrote staging models by hand
 tycoon data analyze github --no-dbt --rill

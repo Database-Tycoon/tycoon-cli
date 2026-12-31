@@ -265,10 +265,34 @@ def _capture_dbt_and_refresh_safe(
     except (duckdb.Error, OSError, MetadataError) as exc:
         refresh_error = exc
 
+    if exit_code in (None, 0) and dbt_cmd in _DBT_COMMANDS_THAT_BUILD:
+        _refresh_mart_exports_safe()
+
     same_cause = isinstance(refresh_error, (duckdb.IOException, MetadataUnavailable)) and store_failure_reported
     if refresh_error is not None and not same_cause:
         warnings.warn(
             f"Could not refresh the Rill usage dashboards ({failure_summary(refresh_error)}).",
+            TycoonWarning,
+            stacklevel=2,
+        )
+
+
+_DBT_COMMANDS_THAT_BUILD = frozenset({"run", "build"})
+
+
+def _refresh_mart_exports_safe() -> None:
+    """Give the Rill dashboards on dbt models the data dbt just built; a failure only warns."""
+    from tycoon.scaffolding.mart_dashboards import refresh_mart_exports
+
+    raw = None if config.raw_is_motherduck else config.raw_db
+    try:
+        problems = refresh_mart_exports(config.local_db, config.rill_dir, raw=raw)
+    except (duckdb.Error, OSError) as exc:
+        problems = [failure_summary(exc)]
+    if problems:
+        warnings.warn(
+            f"Could not refresh the Rill export of {len(problems)} dbt model(s), so their dashboards show old data. "
+            + "; ".join(problems),
             TycoonWarning,
             stacklevel=2,
         )

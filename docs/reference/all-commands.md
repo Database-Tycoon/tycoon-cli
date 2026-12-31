@@ -322,10 +322,10 @@ No flags. Per-source freshness, row counts, and capture history.
 ### [`tycoon data analyze`](../commands/data/analyze.md)
 
 ```
-tycoon data analyze SOURCE [OPTIONS]
+tycoon data analyze NAME [OPTIONS]
 
 Arguments:
-  SOURCE                   Name of a registered source
+  NAME                     Name of a registered source, or of a dbt model with --rill
 
 Options:
   --no-dbt                 Don't generate dbt staging models
