@@ -13,7 +13,7 @@ Options:
   --list-templates         List available templates and exit
   -p, --param TEXT         Template parameter in 'name=value' form (repeatable)
   --upgrade                Migrate tycoon.yml to the current schema version, add
-                           missing secret rules to .gitignore, and exit
+                           missing secret and data rules to .gitignore, and exit
   --no-venv                Scaffold without building the project's own .venv
   -h, --help               Show this message and exit
 ```
@@ -50,7 +50,9 @@ my-project/
 └── .gitignore
 ```
 
-If the directory already has a `.gitignore`, `init` keeps your lines and appends any of its secret rules that are missing (`.env`, `.dlt/secrets.toml`, `**/profiles.yml`) under an `# Added by tycoon` comment. Running `init --upgrade` in an existing project does the same.
+If the directory already has a `.gitignore`, `init` keeps your lines and appends any of its secret rules (`.env`, `.dlt/secrets.toml`, `**/profiles.yml`) and generated-data rules (`data/parquet/`, `rill/tmp/`) that are missing, under `# Added by tycoon` comments. A generated-data rule is skipped if you have an exception under that folder, such as `!data/parquet/reference.parquet`. Running `init --upgrade` in an existing project does the same.
+
+A `.gitignore` that `init` creates also ignores the files you put in `data/input/`, apart from the sample. To commit your source files, delete the two `data/input` lines. An existing `.gitignore` doesn't get those lines, because the project may already commit files from there.
 
 Right after scaffolding, `init` builds the project's own `.venv` via [`tycoon setup`](setup.md)'s underlying flow: a `pyproject.toml` declaring `database-tycoon`, synced with `uv sync`. This is what makes a freshly added source actually runnable on the first try, its dependencies install into this environment, not wherever tycoon happens to be running.
 
