@@ -121,6 +121,56 @@ under the hood and stages the source files under the resolved sources
 dir, project-local once the project has its own `.venv`, otherwise the
 shared `~/.tycoon/sources/`).
 
+### CSV files
+
+By default every file the glob matches loads into one table named after the
+source. To load files with different columns, give each its own table. When
+the files are local, `table_per_file` does that for the whole folder and names
+each table after its file, so `Company Follows.csv` loads into
+`company_follows`:
+
+```yaml
+sources:
+  files:
+    type: filesystem
+    schema: raw_files
+    config:
+      path: data/input
+      file_glob: "*.csv"
+      table_per_file: true
+```
+
+To choose the names yourself, or to read files differently, list them under
+`resources` instead of `config`:
+
+```yaml
+sources:
+  files:
+    type: filesystem
+    schema: raw_files
+    resources:
+      - table_name: contacts
+        path: data/input
+        file_glob: contacts.csv
+        csv:
+          skiprows: 3
+      - table_name: orders
+        path: data/input
+        file_glob: orders.csv
+```
+
+The `csv` block describes CSV files that aren't plain comma-separated text with
+a header on the first line. It works on a resource and under `config`. An
+unknown option is an error.
+
+| Option | Default | Use it for |
+|---|---|---|
+| `delimiter` | `,` | Files separated by `;`, a tab or another character |
+| `skiprows` | `0` | Notes above the header row |
+| `quotechar` | `"` | Values quoted with another character |
+| `escapechar` | unset | Quotes inside a value written as `\"` instead of `""` |
+| `encoding` | `utf-8` | Files saved as `latin-1`, `cp1252` and similar |
+
 ## `sync`
 
 Configures defaults for `tycoon data sync` (cloud → local snapshots).

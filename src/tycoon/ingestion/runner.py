@@ -31,7 +31,7 @@ from tycoon.ingestion.source_manager import (
     is_source_installed,
     resolve_sources_dir,
 )
-from tycoon.project import SourceConfig
+from tycoon.project import CsvOptions, SourceConfig
 
 _UNEXPANDED_ENV_VAR = re.compile(r"\$\{[^}]+\}")
 
@@ -109,6 +109,16 @@ def _explain_missing_motherduck_database(exc: Exception) -> IngestionError | Non
         f'The MotherDuck database "{name}" in database.raw does not exist. dlt does not create it: run '
         f'CREATE DATABASE "{name}" in a MotherDuck session, then run this again.'
     )
+
+
+def _ingestion_error_behind(exc: Exception) -> IngestionError | None:
+    """The message we wrote for the user, when dlt has wrapped it in its own pipeline errors."""
+    cause: BaseException | None = exc.__cause__
+    while cause is not None:
+        if isinstance(cause, IngestionError):
+            return cause
+        cause = cause.__cause__
+    return None
 
 
 # Legacy pipeline modules keyed by source name (NYC transit demo)
@@ -267,7 +277,13 @@ def _unmatched_local_globs(name: str, source_config: SourceConfig) -> list[str]:
     return messages
 
 
-def _build_filesystem_resource(bucket_url: str, file_glob: str, table_name: str, default_glob: str = "") -> Any | None:
+def _build_filesystem_resource(
+    bucket_url: str,
+    file_glob: str,
+    table_name: str,
+    default_glob: str = "",
+    csv_options: CsvOptions | None = None,
+) -> Any | None:
     """Build one named dlt resource for a single (bucket_url, file_glob) pair.
 
     For CSV, Parquet, and JSONL globs the raw file metadata stream is piped
@@ -315,13 +331,15 @@ def _build_filesystem_resource(bucket_url: str, file_glob: str, table_name: str,
         )
         return None
 
-    from dlt.sources.filesystem import filesystem, read_csv, read_jsonl, read_parquet
+    from dlt.sources.filesystem import filesystem, read_jsonl, read_parquet
+
+    from tycoon.ingestion.csv_files import csv_reader
 
     files = filesystem(bucket_url=bucket_url, file_glob=file_glob)
 
     glob_lower = file_glob.lower()
     if glob_lower.endswith(".csv") or glob_lower.endswith("*.csv"):
-        piped = files | read_csv()
+        piped = files | csv_reader(csv_options)
     elif glob_lower.endswith(".parquet") or glob_lower.endswith("*.parquet"):
         piped = files | read_parquet()
     elif glob_lower.endswith(".jsonl") or glob_lower.endswith("*.jsonl"):
@@ -361,13 +379,64 @@ def _build_filesystem_source(source_config: SourceConfig) -> Any:
     (gh-240).
     """
     if source_config.resources:
-        built = [_build_filesystem_resource(r.path, r.file_glob, r.table_name) for r in source_config.resources]
+        built = [
+            _build_filesystem_resource(r.path, r.file_glob, r.table_name, csv_options=r.csv)
+            for r in source_config.resources
+        ]
         return [resource for resource in built if resource is not None]
 
     cfg = source_config.config
+    unknown = sorted(set(cfg) - _FILESYSTEM_CONFIG_KEYS)
+    if unknown:
+        from tycoon.utils.console import warn
+
+        warn(
+            f"Ignoring unknown filesystem config: {', '.join(unknown)}. "
+            f"Supported keys: {', '.join(sorted(_FILESYSTEM_CONFIG_KEYS))}. CSV options go under `csv:`."
+        )
     bucket_url = cfg.get("bucket_url") or cfg.get("path") or ""
     file_glob = cfg.get("file_glob") or ""
-    return _build_filesystem_resource(bucket_url, file_glob, "resource", default_glob="**/*")
+    csv_options = _flat_csv_options(cfg)
+    if cfg.get("table_per_file"):
+        return _build_table_per_file(bucket_url, file_glob, csv_options)
+    return _build_filesystem_resource(bucket_url, file_glob, "resource", default_glob="**/*", csv_options=csv_options)
+
+
+_FILESYSTEM_CONFIG_KEYS = frozenset({"bucket_url", "path", "file_glob", "csv", "table_per_file"})
+
+
+def _flat_csv_options(cfg: dict[str, Any]) -> CsvOptions | None:
+    """Validate ``config.csv``, which reaches us unchecked because ``config`` is a free-form dict."""
+    from pydantic import ValidationError
+
+    if not cfg.get("csv"):
+        return None
+    try:
+        return CsvOptions.model_validate(cfg["csv"])
+    except ValidationError as exc:
+        problems = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'csv'}: {e['msg']}" for e in exc.errors())
+        raise IngestionError(f"Invalid `csv:` options in tycoon.yml: {problems}") from exc
+
+
+def _build_table_per_file(bucket_url: str, file_glob: str, csv_options: CsvOptions | None) -> list[Any]:
+    """Build one resource per local file the glob matches, each named after its file. gh-812."""
+    from tycoon.ingestion.csv_files import files_by_table
+
+    bucket_url, file_glob = _split_single_file_path(bucket_url, file_glob)
+    directory = _local_fs_path(bucket_url) if bucket_url else None
+    if directory is None or not file_glob:
+        raise IngestionError("`table_per_file` needs a local `path` and a `file_glob`, e.g. `file_glob: '*.csv'`.")
+    if _local_glob_matches_nothing(bucket_url, file_glob):
+        # Warns, and returns None instead of building anything.
+        _build_filesystem_resource(bucket_url, file_glob, "table_per_file")
+        return []
+    built = [
+        _build_filesystem_resource(
+            str(directory), glob.escape(path.relative_to(directory).as_posix()), table, csv_options=csv_options
+        )
+        for table, path in files_by_table(directory, file_glob).items()
+    ]
+    return [resource for resource in built if resource is not None]
 
 
 # Table names dlt's read_csv()/read_parquet() produced before this fix
@@ -863,7 +932,7 @@ def run_source(
         _emit_event_safe(
             _metadata_db, RunFailed(source_id=name, runtime_id="dlt-managed", error=redact_secrets(str(exc)))
         )
-        friendly = _explain_missing_motherduck_database(exc)
+        friendly = _explain_missing_motherduck_database(exc) or _ingestion_error_behind(exc)
         if friendly is not None:
             raise friendly from exc
         raise
