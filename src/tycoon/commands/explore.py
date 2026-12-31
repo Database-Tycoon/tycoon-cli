@@ -21,7 +21,7 @@ from tycoon.utils.console import error, header, info, success, warn
 def analyze_cmd(
     source_name: Annotated[
         str | None,
-        typer.Argument(help="Name of the registered source to analyze."),
+        typer.Argument(help="Name of the registered source to analyze. With --rill, a dbt model also works."),
     ] = None,
     no_dbt: Annotated[
         bool,
@@ -43,7 +43,8 @@ def analyze_cmd(
             "--rill",
             help=(
                 "Generate Rill sources, metrics views, and explore dashboards "
-                "for the source (exports tables to Parquet, uses local_file connector)."
+                "for the source, or for one dbt model when you name a model instead "
+                "(exports to Parquet, uses local_file connector)."
             ),
         ),
     ] = False,
@@ -54,8 +55,8 @@ def analyze_cmd(
             "-f",
             help=(
                 "Overwrite hand-edited staging files (those whose tycoon "
-                "sentinel has been removed). Without --force, such files "
-                "are skipped with a warning."
+                "sentinel has been removed), or a dbt model's existing Rill "
+                "files. Without --force, such files are skipped with a warning."
             ),
         ),
     ] = False,
@@ -116,6 +117,12 @@ def analyze_cmd(
             type=click.Choice(list(sources.keys())),
             show_choices=True,
         )
+
+    if source_name not in sources and rill:
+        if build:
+            warn("--build has no effect on a dbt model: this only writes Rill files.")
+        _analyze_mart(cfg, source_name, force=force)
+        return
 
     if source_name not in sources:
         error(f"Source '{source_name}' not found in tycoon.yml. Available: {', '.join(sources.keys()) or '(none)'}")
@@ -323,6 +330,51 @@ def _analyze_all(*, cfg: TycoonConfig, raw: Destination, force: bool, no_dbt: bo
     # initial surface small. File a follow-up issue if needed.
     if rill or build:
         warn("--rill and --build are not yet supported with --all; skipped.")
+
+
+def _analyze_mart(cfg: TycoonConfig, name: str, *, force: bool) -> None:
+    """Generate a Rill dashboard for one model in the local warehouse."""
+    import duckdb
+
+    from tycoon.scaffolding.mart_dashboards import MartNotFound, RillNameTaken, generate_mart_dashboard
+    from tycoon.scaffolding.templates import scaffold_rill_dir
+
+    header(f"Analyzing: {name}")
+    warehouse = cfg.local_db
+    if warehouse is None:
+        error(
+            f"'{name}' isn't a registered source, and dashboards for dbt models need a local DuckDB warehouse. "
+            "This project's warehouse is MotherDuck."
+        )
+        raise typer.Exit(1)
+    if not warehouse.exists():
+        error(
+            f"'{escape(name)}' isn't a registered source, and there is no warehouse at {escape(str(warehouse))} to look "
+            "for a dbt model in. Run `tycoon data transform run` first."
+        )
+        raise typer.Exit(1)
+
+    scaffold_rill_dir(cfg.rill_dir)
+    raw = None if cfg.raw_is_motherduck else cfg.raw_db
+    try:
+        result = generate_mart_dashboard(warehouse, name, cfg.rill_dir, raw=raw, force=force)
+    except MartNotFound as exc:
+        error(escape(exc.message))
+        info(f"Registered sources: {', '.join(cfg.sources) or '(none)'}. `tycoon data schema` lists the dbt models.")
+        raise typer.Exit(1) from exc
+    except RillNameTaken as exc:
+        error(escape(exc.message))
+        raise typer.Exit(1) from exc
+    except (duckdb.Error, OSError) as exc:
+        error(f"Could not export '{escape(name)}' for Rill: {escape(str(exc))}")
+        raise typer.Exit(1) from exc
+
+    for path in result.written:
+        info(f"  {path.relative_to(cfg.rill_dir)}")
+    if result.kept:
+        kept = ", ".join(str(path.relative_to(cfg.rill_dir)) for path in result.kept)
+        warn(f"Kept {len(result.kept)} existing file(s): {kept}. Re-run with --force to overwrite.")
+    success(f"Dashboard ready for '{name}'. `tycoon data transform run` and `tycoon data run-all` refresh its data.")
 
 
 def _report_destination_error(exc: DestinationError) -> None:

@@ -38,6 +38,7 @@ default → `dev`.
 tycoon data analyze <source>            # scaffold stg_<source>__<table> models
 tycoon data analyze <source> --build    # + dbt build --select staging
 tycoon data analyze <source> --rill     # + Rill source/metrics/explore YAML
+tycoon data analyze <model> --rill      # Rill YAML for one dbt model; dbt runs refresh its data
 tycoon data analyze --all               # every source, but silently SKIPS --rill/--build
 ```
 
@@ -65,7 +66,7 @@ observability DB. Prefer them over raw `dbt` calls so history stays complete.
 
 ## Rill dashboards
 
-`--rill` exports each raw table to Parquet under `data/parquet/<schema>/` and
+`--rill` exports each raw table to Parquet under `rill/tycoon_data/<schema>/` and
 generates Rill source/metrics-view/explore YAML. The Parquet bridge is
 deliberate: Rill reading the DuckDB files directly would conflict with
 tycoon's locks. Start the dashboard with `tycoon start` (Rill + Quack;
