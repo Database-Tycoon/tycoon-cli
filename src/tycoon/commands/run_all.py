@@ -9,8 +9,11 @@ import typer
 from rich.markup import escape
 
 from tycoon.config import load_config, redact_secrets
+from tycoon.core.errors import DbtProfileInvalid
+from tycoon.core.metadata import MetadataLocation
 from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_token, resolve_profile
 from tycoon.motherduck import missing_token_message
+from tycoon.services.dbt_target import prepare_dbt_target
 from tycoon.utils.console import console, error, header, info, next_steps, success, warn
 
 
@@ -138,21 +141,36 @@ def run_all_cmd(
         else:
             import subprocess
 
-            resolved = resolve_profile(
-                project_root=cfg.root,
-                dbt_project_dir=project_dir,
-                overrides=ProfileOverrides(profiles_dir=project_dir, target=target),
-            )
             # dbt runs with --profiles-dir <dbt project>, so a profile found anywhere else is not the one it reads.
-            missing = (
-                motherduck_locations_without_token(resolved.raw_target)
+            try:
+                resolved = resolve_profile(
+                    project_root=cfg.root,
+                    dbt_project_dir=project_dir,
+                    overrides=ProfileOverrides(profiles_dir=project_dir, target=target),
+                )
+            except DbtProfileInvalid as exc:
+                if (project_dir / "profiles.yml").exists():
+                    error(escape(f"{exc} {exc.fix}" if exc.fix else str(exc)))
+                    _emit("error", "run-all failed: the dbt profile is invalid", stage="transform")
+                    raise typer.Exit(1) from None
+                resolved = None
+            raw_target = (
+                resolved.raw_target
                 if resolved is not None and resolved.profiles_yml.parent.resolve() == project_dir.resolve()
-                else []
+                else {}
             )
+            missing = motherduck_locations_without_token(raw_target)
             if missing:
                 error(missing_token_message(missing[0]))
                 _emit("error", "run-all failed: no MotherDuck token for dbt", stage="transform")
                 raise typer.Exit(1)
+            setup = prepare_dbt_target(
+                raw_target, dbt_project_dir=project_dir, metadata=MetadataLocation.default(cfg.root)
+            )
+            for problem in setup.problems:
+                warn(escape(problem))
+            for created in setup.created:
+                info(escape(created))
 
             console.rule("[bold cyan]dbt build")
             cmd = [dbt, "build", "--target", target, "--profiles-dir", str(project_dir)]
