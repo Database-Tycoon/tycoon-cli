@@ -10,8 +10,10 @@ from rich.markup import escape
 
 from tycoon.config import load_config, redact_secrets
 from tycoon.core.errors import DbtProfileInvalid
+from tycoon.core.metadata import MetadataLocation
 from tycoon.dbt_profiles import ProfileOverrides, motherduck_locations_without_token, resolve_profile
 from tycoon.motherduck import missing_token_message
+from tycoon.services.dbt_target import prepare_dbt_target
 from tycoon.utils.console import console, error, header, info, next_steps, success, warn
 
 
@@ -152,15 +154,23 @@ def run_all_cmd(
                     _emit("error", "run-all failed: the dbt profile is invalid", stage="transform")
                     raise typer.Exit(1) from None
                 resolved = None
-            missing = (
-                motherduck_locations_without_token(resolved.raw_target)
+            raw_target = (
+                resolved.raw_target
                 if resolved is not None and resolved.profiles_yml.parent.resolve() == project_dir.resolve()
-                else []
+                else {}
             )
+            missing = motherduck_locations_without_token(raw_target)
             if missing:
                 error(missing_token_message(missing[0]))
                 _emit("error", "run-all failed: no MotherDuck token for dbt", stage="transform")
                 raise typer.Exit(1)
+            setup = prepare_dbt_target(
+                raw_target, dbt_project_dir=project_dir, metadata=MetadataLocation.default(cfg.root)
+            )
+            for problem in setup.problems:
+                warn(escape(problem))
+            for created in setup.created:
+                info(escape(created))
 
             console.rule("[bold cyan]dbt build")
             cmd = [dbt, "build", "--target", target, "--profiles-dir", str(project_dir)]

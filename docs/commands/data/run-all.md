@@ -36,7 +36,7 @@ For each source in `tycoon.yml`'s `sources:` map:
 
 After every source has run:
 
-3. Runs `dbt build` against `--target` (skipped with `--skip-transform`). `--skip-ingest` skips step 1 and only builds.
+3. Runs `dbt build` against `--target` (skipped with `--skip-transform`). `--skip-ingest` skips step 1 and only builds. Before dbt starts, tycoon creates the directory of the target's local DuckDB file if it is missing, and `.tycoon/metadata.duckdb` if the dbt profile attaches it, as `tycoon data transform` does.
 
 With `--fail-on-empty`, a source whose local glob matches no files, or that loads zero rows with `replace`, counts as a failed source, so the command exits 1 before `dbt build` runs. See [`tycoon data sources run`](sources.md#run-ingest) for the details.
 
